@@ -1,9 +1,10 @@
 import asyncio
 import time
 from collections.abc import Callable
-from typing import Optional
 
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from services.task_worker.deps.system_info_manager import get_sys_info
 from services.task_worker.execution_slot import get_execution_slot_snapshot
@@ -14,6 +15,10 @@ from src.modules.task_execution.infra.transport.worker_heartbeat import Heartbea
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 import config
+
+# One attempt must end well inside the Orchestrator's heartbeat timeout, so that the worker
+# is heard again within one or two intervals after Valkey returns.
+SOCKET_TIMEOUT_SEC = 2.0
 
 
 class HeartbeatSender:
@@ -26,39 +31,24 @@ class HeartbeatSender:
             port=config.VALKEY.VALKEY_PORT,
             password=config.VALKEY.VALKEY_PASSWORD,
             decode_responses=True,
+            socket_connect_timeout=SOCKET_TIMEOUT_SEC,
+            socket_timeout=SOCKET_TIMEOUT_SEC,
+            # The send loop is the retry: the next interval publishes a fresh heartbeat.
+            retry=Retry(NoBackoff(), 0),
         )
+        self._publish_failing = False
 
-    async def _publish_with_retries(
-            self,
-            channel: str,
-            payload: str,
-            *,
-            retries: int = 5,
-            delay: float = 0.5,
-            backoff: float = 2.0,
-    ) -> None:
-        last_exc: Optional[Exception] = None
-
-        for attempt in range(1, retries + 1):
-            try:
-                await asyncio.to_thread(
-                    self._redis.publish,
-                    channel,
-                    payload,
-                )
-                if attempt > 1:
-                    logger.success(f"Successfully published after {attempt} attempts")
-                return
-            except Exception as exc:
-                last_exc = exc
-                logger.warning(f"VALKEY publish failed (attempt {attempt}/{retries}): {exc}")
-
-                if attempt < retries:
-                    await asyncio.sleep(delay)
-                    delay *= backoff
-
-        # если все попытки провалились
-        raise last_exc
+    async def _publish(self, channel: str, payload: str) -> None:
+        try:
+            await asyncio.to_thread(self._redis.publish, channel, payload)
+        except Exception as exc:
+            if not self._publish_failing:
+                self._publish_failing = True
+                logger.warning(f"Worker heartbeat cannot be published; will keep trying: {exc}")
+            return
+        if self._publish_failing:
+            self._publish_failing = False
+            logger.info("Worker heartbeat is published again")
 
     async def start(self):
         if self._task:
@@ -99,10 +89,7 @@ class HeartbeatSender:
                     system_info=system_info,
                 )
                 payload_json = payload.model_dump_json()
-                await self._publish_with_retries(
-                    config.CELERY.CELERY_HEARTBEAT_CHANNEL,
-                    payload_json,
-                )
+                await self._publish(config.CELERY.CELERY_HEARTBEAT_CHANNEL, payload_json)
             except Exception:
                 logger.exception("Failed to send heartbeat")
 
