@@ -15,6 +15,15 @@ TERMINAL = "('SUCCESS', 'ERROR', 'CANCELLED')"
 NO_OUTBOX = """
 NOT EXISTS (SELECT 1 FROM task_dispatch_outbox AS o WHERE o.task_id = tasks.task_id)
 """
+PARENT = "SELECT 1 FROM tasks AS parent WHERE parent.task_id = tasks.prepared_by_parent_id"
+PARENT_WORKER_LOST = f"""
+EXISTS ({PARENT} AND parent.status = 'ERROR' AND parent.termination_reason = 'WORKER_LOST')
+"""
+# True for a finished parent and for a parent row that no longer exists (deleted project).
+NO_ACTIVE_PARENT = f"NOT EXISTS ({PARENT} AND parent.status NOT IN {TERMINAL})"
+# A prepared child normally gets admitted within moments, even after its parent has finished.
+# One that is still not admitted this long after its last change has lost its enqueue command.
+ORPHAN_CHILD_GRACE = "60 seconds"
 
 
 def close_sql(operation_id: UUID) -> str:
@@ -44,13 +53,19 @@ def drain_sql(operation_id: UUID) -> str:
 BEGIN;
 {LOCK}
 UPDATE tasks
-SET status = 'ERROR', termination_reason = 'WORKER_LOST',
-    message = 'Worker lost before admitting the child',
+SET status = 'ERROR',
+    termination_reason = CASE WHEN {PARENT_WORKER_LOST} THEN 'WORKER_LOST' END,
+    message = CASE WHEN {PARENT_WORKER_LOST}
+        THEN 'Worker lost before admitting the child'
+        ELSE 'Parent task ended before the child was admitted' END,
     finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 WHERE status = 'PENDING' AND source = 'NODE' AND {NO_OUTBOX}
-  AND EXISTS (
-    SELECT 1 FROM tasks AS parent WHERE parent.task_id = tasks.prepared_by_parent_id
-      AND parent.status = 'ERROR' AND parent.termination_reason = 'WORKER_LOST'
+  AND (
+    {PARENT_WORKER_LOST}
+    OR (
+      {NO_ACTIVE_PARENT}
+      AND updated_at < CURRENT_TIMESTAMP - INTERVAL '{ORPHAN_CHILD_GRACE}'
+    )
   )
   AND EXISTS (
     SELECT 1 FROM task_admission_control
