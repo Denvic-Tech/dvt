@@ -19,7 +19,9 @@ class TaskCancellationGateway(Protocol):
 
     async def get_stop_reason(self, *, task_id: str) -> str | None: ...
 
-    async def wait_for_stop(self, *, task_id: str) -> str: ...
+    async def wait_for_stop(self, *, task_id: str) -> str:
+        """Wait until the task is stopped or finalized by someone else; return the reason."""
+        ...
 
 
 class NestedWaitReservationGateway(Protocol):
