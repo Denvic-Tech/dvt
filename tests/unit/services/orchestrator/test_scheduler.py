@@ -5,6 +5,10 @@ import pytest
 
 from services.orchestrator import scheduler as scheduler_module
 
+from src.modules.task_execution.domain.entities import LostDispatchOutcome
+from src.modules.task_execution.domain.types import TaskExecutionStatus
+from src.pipeline.execution_mode import PipelineExecutionMode
+
 
 class _Registry:
     def reap_dead_workers(self, _now):
@@ -50,7 +54,7 @@ class _FailingUseCase:
 def _facade(*, stop_result=None, kill_result=None):
     return SimpleNamespace(
         publish_pending_dispatches=_Publisher(),
-        republish_lost_dispatches=_UseCase(0),
+        republish_lost_dispatches=_UseCase(LostDispatchOutcome()),
         request_stop=_UseCase(stop_result),
         kill_task=_UseCase(kill_result),
         terminate_execution=_SyncUseCase(),
@@ -167,3 +171,42 @@ def test_stop_escalation_delegates_to_terminate_use_case(monkeypatch):
     scheduler.terminate_execution(task_id="task")
 
     assert facade.terminate_execution.calls == [{"task_id": "task"}]
+
+
+@pytest.mark.asyncio
+async def test_expired_lost_task_is_announced_without_holding_up_the_publisher(monkeypatch):
+    import asyncio
+
+    expired = SimpleNamespace(
+        task_id="queued-last-week",
+        user_id="user-1",
+        project_id="project-1",
+        mode=PipelineExecutionMode.FULL,
+        message="Task was not run",
+    )
+    facade = _facade()
+    facade.republish_lost_dispatches = _UseCase(LostDispatchOutcome(expired=(expired,)))
+    gateway_reachable = asyncio.Event()
+    published: list[dict] = []
+
+    async def _publish(**kwargs):
+        await gateway_reachable.wait()
+        published.append(kwargs)
+
+    monkeypatch.setattr(scheduler_module, "build_task_execution_facade", lambda **_kwargs: facade)
+    monkeypatch.setattr(scheduler_module, "publish_task_terminal_event", _publish)
+
+    scheduler = scheduler_module.TaskScheduler(registry=_Registry())
+    await scheduler._tick()
+
+    # The tick finished and published dispatches although the event is still waiting.
+    assert facade.publish_pending_dispatches.calls == 1
+    assert published == []
+
+    gateway_reachable.set()
+    await asyncio.gather(*scheduler._background_tasks)
+
+    assert facade.release_nested_wait.calls == [{"child_task_id": "queued-last-week"}]
+    assert [(item["task_id"], item["status"]) for item in published] == [
+        ("queued-last-week", TaskExecutionStatus.ERROR)
+    ]

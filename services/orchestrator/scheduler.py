@@ -28,6 +28,7 @@ class TaskScheduler:
         self._shutdown_event = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._next_lost_dispatch_check: float | None = None
+        self._background_tasks: set[asyncio.Task] = set()
         self._log = logger.bind(component="TaskDispatchPublisher")
 
     async def handle_task_cancel(self, task_id: str) -> bool:
@@ -123,9 +124,33 @@ class TaskScheduler:
             now + config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_CHECK_INTERVAL_SEC
         )
         try:
-            rearmed = await self._execution.republish_lost_dispatches.execute()
+            outcome = await self._execution.republish_lost_dispatches.execute()
         except Exception:
             self._log.exception("Lost task dispatch check failed")
             return
-        if rearmed:
-            self._log.warning("Re-armed task dispatches lost by the broker", count=rearmed)
+        if outcome.rearmed:
+            self._log.warning("Re-armed task dispatches lost by the broker", count=outcome.rearmed)
+        if outcome.expired:
+            self._log.warning(
+                "Failed tasks whose dispatch was lost by the broker and that are too old to re-send",
+                task_ids=[task.task_id for task in outcome.expired],
+            )
+            # Event delivery can wait for the Gateway; it must not hold up the publisher.
+            notification = asyncio.create_task(self._announce_expired_tasks(outcome.expired))
+            self._background_tasks.add(notification)
+            notification.add_done_callback(self._background_tasks.discard)
+
+    async def _announce_expired_tasks(self, tasks) -> None:
+        for task in tasks:
+            try:
+                await self._execution.release_nested_wait.execute(child_task_id=task.task_id)
+                await publish_task_terminal_event(
+                    task_id=task.task_id,
+                    user_id=task.user_id,
+                    project_id=task.project_id,
+                    mode=PipelineExecutionMode(task.mode),
+                    status=TaskExecutionStatus.ERROR,
+                    error_message=task.message,
+                )
+            except Exception:
+                self._log.exception("Failed to announce an expired task", task_id=task.task_id)

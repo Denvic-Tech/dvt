@@ -57,6 +57,14 @@ class EnqueueTaskResult:
 
 
 @dataclass(frozen=True, slots=True)
+class LostDispatchOutcome:
+    """What was done about dispatches whose broker message no longer exists."""
+
+    rearmed: int = 0
+    expired: tuple[TaskExecution, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class NestedWaitReservation:
     """One worker slot occupied by a parent waiting synchronously for a child task."""
 

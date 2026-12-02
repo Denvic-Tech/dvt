@@ -273,7 +273,9 @@ async def test_rearms_only_lost_dispatches_of_claimable_tasks(
             )
         session.commit()
 
-    assert await repo.rearm_dispatches_published_before(cutoff=cutoff, limit=100) == 1
+    assert await repo.rearm_dispatches_published_before(
+        cutoff=cutoff, queued_since=now - timedelta(days=1), limit=100,
+    ) == 1
 
     pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
     assert task_ids["lost"] in pending_ids
@@ -1170,3 +1172,61 @@ async def test_unadmitted_children_lists_only_old_prepared_children_without_a_di
     assert admitted.task_id not in listed
     # The root parent itself is never a candidate.
     assert parent.task_id not in listed
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_lost_dispatch_of_a_task_queued_too_long_ago_is_failed_not_resent(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    now = datetime.now(tz=UTC)
+    cutoff = now - timedelta(minutes=30)
+    oldest_runnable = now - timedelta(hours=6)
+    published_at = now - timedelta(hours=1)
+    queued_at = {"stale": now - timedelta(days=3), "recent": now - timedelta(hours=2)}
+    task_ids = {name: f"expire-{name}-{uuid4().hex}" for name in queued_at}
+    with Session(test_db_engine) as session:
+        for name, when in queued_at.items():
+            session.add(
+                TaskRecord(
+                    task_id=task_ids[name],
+                    mode=PipelineExecutionMode.FULL,
+                    status=TaskExecutionStatus.QUEUED,
+                    source=TaskSource.API,
+                    user_id=user_id,
+                    organization_id=org_id,
+                    project_id=project_id,
+                    queued_at=when,
+                )
+            )
+        session.flush()
+        for name in queued_at:
+            session.add(
+                TaskDispatchOutboxRecord(
+                    task_id=task_ids[name],
+                    payload={"task_id": task_ids[name]},
+                    status="PUBLISHED",
+                    published_at=published_at,
+                )
+            )
+        session.commit()
+
+    expired = await repo.expire_dispatches_published_before(
+        cutoff=cutoff, queued_before=oldest_runnable, message="too old", limit=100,
+    )
+    rearmed = await repo.rearm_dispatches_published_before(
+        cutoff=cutoff, queued_since=oldest_runnable, limit=100,
+    )
+
+    assert task_ids["stale"] in {task.task_id for task in expired}
+    assert task_ids["recent"] not in {task.task_id for task in expired}
+    assert rearmed >= 1
+    stale = await repo.get(task_id=task_ids["stale"])
+    assert (stale.status, stale.message) == (TaskExecutionStatus.ERROR, "too old")
+    # A worker that still holds the old message can no longer claim the failed task.
+    assert await repo.claim(task_id=task_ids["stale"], worker_id="worker-1") is False
+    assert (await repo.get(task_id=task_ids["recent"])).status == TaskExecutionStatus.QUEUED
+    pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
+    assert task_ids["recent"] in pending_ids
+    assert task_ids["stale"] not in pending_ids

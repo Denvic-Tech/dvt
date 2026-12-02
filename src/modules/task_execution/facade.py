@@ -63,6 +63,7 @@ class TaskExecutionFacade:
             empty_queue_confirm_sec=(
                 config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_EMPTY_QUEUE_CONFIRM_SEC
             ),
+            max_task_age_sec=config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_MAX_TASK_AGE_SEC,
         )
         self.claim_task = ClaimTaskUseCase(repository)
         self.mark_task_running = MarkTaskRunningUseCase(repository)

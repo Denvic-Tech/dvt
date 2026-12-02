@@ -22,6 +22,7 @@ from ..admission import task_admission_state
 from ..db_models import TaskDispatchOutboxRecord, TaskRecord
 
 _REARMED_NOTE = "republished: broker lost the message"
+_EXPIRED_NOTE = "not republished: broker lost the message and the task is too old"
 
 
 class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
@@ -494,7 +495,13 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             )
             await session.commit()
 
-    async def rearm_dispatches_published_before(self, *, cutoff: datetime, limit: int) -> int:
+    async def rearm_dispatches_published_before(
+        self,
+        *,
+        cutoff: datetime,
+        queued_since: datetime,
+        limit: int,
+    ) -> int:
         lost_ids = (
             sa.select(TaskDispatchOutboxRecord.id)
             .join(TaskRecord, TaskRecord.task_id == TaskDispatchOutboxRecord.task_id)
@@ -502,6 +509,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 TaskDispatchOutboxRecord.status == "PUBLISHED",
                 TaskDispatchOutboxRecord.published_at < cutoff,
                 TaskRecord.status.in_(tuple(CLAIMABLE_STATUSES)),
+                TaskRecord.queued_at >= queued_since,
             )
             .order_by(TaskDispatchOutboxRecord.published_at)
             .limit(limit)
@@ -517,6 +525,48 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             )
             await session.commit()
             return int(result.rowcount or 0)
+
+    async def expire_dispatches_published_before(
+        self,
+        *,
+        cutoff: datetime,
+        queued_before: datetime,
+        message: str,
+        limit: int,
+    ) -> Sequence[TaskExecution]:
+        async with self._session_factory() as session:
+            # The row lock makes a concurrent worker claim wait and then find a finished task.
+            tasks = list((await session.scalars(
+                sa.select(TaskRecord)
+                .join(
+                    TaskDispatchOutboxRecord,
+                    TaskDispatchOutboxRecord.task_id == TaskRecord.task_id,
+                )
+                .where(
+                    TaskDispatchOutboxRecord.status == "PUBLISHED",
+                    TaskDispatchOutboxRecord.published_at < cutoff,
+                    TaskRecord.status.in_(tuple(CLAIMABLE_STATUSES)),
+                    TaskRecord.queued_at < queued_before,
+                )
+                .order_by(TaskRecord.queued_at, TaskRecord.task_id)
+                .limit(limit)
+                .with_for_update(of=TaskRecord)
+            )).all())
+            if not tasks:
+                return ()
+            now = datetime.now(tz=UTC)
+            for task in tasks:
+                task.status = TaskExecutionStatus.ERROR
+                task.message = message
+                task.finished_at = now
+                task.updated_at = now
+            await session.execute(
+                sa.update(TaskDispatchOutboxRecord)
+                .where(TaskDispatchOutboxRecord.task_id.in_([task.task_id for task in tasks]))
+                .values(status="CANCELLED", last_error=_EXPIRED_NOTE)
+            )
+            await session.commit()
+            return tuple(_to_entity(task) for task in tasks)
 
     async def record_dispatch_failure(self, *, dispatch_id: str, error: str) -> None:
         async with self._session_factory() as session:

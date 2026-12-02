@@ -272,6 +272,10 @@ class ORCHESTRATOR:
     # The task queue must have stayed empty this long before the fallback applies: a worker
     # that has just taken the last message needs a moment before its claim is visible.
     ORCHESTRATOR_LOST_DISPATCH_EMPTY_QUEUE_CONFIRM_SEC = 10
+    # A task whose message is lost is sent again only if it was queued within this time;
+    # an older one is failed, because starting it now would surprise whoever queued it.
+    # Long enough that an ordinary backlog behind busy workers is not affected.
+    ORCHESTRATOR_LOST_DISPATCH_MAX_TASK_AGE_SEC = 6 * 60 * 60
     # A prepared nested child is admitted within seconds, or about 15 s later when its
     # command is redelivered. One that is still PENDING this long after its last change, while
     # the command stream holds nothing for it, has lost its enqueue command.
