@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 
 import orjson
+from pydantic import TypeAdapter
 from redis import asyncio as redis
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
@@ -9,14 +10,19 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 
-from services.orchestrator.deps.commands import handle_nested_task_enqueue
+from services.orchestrator.deps.commands import handle_nested_task_enqueue, handle_task_stop
 
 from src.logger import logger
-from src.modules.task_execution.infra.transport import NestedTaskEnqueueCommand, OrchestratorCommand
+from src.modules.task_execution.infra.transport import (
+    NestedTaskEnqueueCommand,
+    OrchestratorCommand,
+    TaskStopCommand,
+)
 
 import config
 
 RECONNECT_DELAY_SEC = 1.0
+_COMMAND_ADAPTER: TypeAdapter[OrchestratorCommand] = TypeAdapter(OrchestratorCommand)
 
 
 class CommandsStreamListener:
@@ -87,6 +93,9 @@ class CommandsStreamListener:
         if isinstance(command, NestedTaskEnqueueCommand):
             await handle_nested_task_enqueue(command)
             return
+        if isinstance(command, TaskStopCommand):
+            await handle_task_stop(command)
+            return
         logger.warning("Unhandled orchestrator command", command_type=type(command))
 
     async def _listen(self) -> None:
@@ -118,7 +127,7 @@ class CommandsStreamListener:
                     for message_id, fields in messages:
                         try:
                             payload = fields.get("payload")
-                            command = NestedTaskEnqueueCommand.model_validate(orjson.loads(payload))
+                            command = _COMMAND_ADAPTER.validate_python(orjson.loads(payload))
                             await self._handle_command(command)
                         except asyncio.CancelledError:
                             raise

@@ -38,7 +38,7 @@ class TaskScheduler:
         """Persist cooperative cancellation and wake the execution child through Valkey."""
         task = await self._execution.request_stop.execute(task_id=task_id, reason=reason)
         if task is None:
-            raise TaskNotFoundException(status_code=404, detail=f"Task ID={task_id} not found.")
+            raise TaskNotFoundException(f"Task ID={task_id} not found.")
         if task.status == "CANCELLED" and task.termination_reason == reason:
             await self._execution.release_nested_wait.execute(child_task_id=task_id)
             await publish_task_terminal_event(
@@ -53,7 +53,7 @@ class TaskScheduler:
     async def request_task_hard_stop(self, *, task_id: str, reason: str) -> bool:
         task = await self._execution.kill_task.execute(task_id=task_id, reason=reason)
         if task is None:
-            raise TaskNotFoundException(status_code=404, detail=f"Task ID={task_id} not found.")
+            raise TaskNotFoundException(f"Task ID={task_id} not found.")
         if task.status == "CANCELLED" and task.termination_reason == reason:
             await self._execution.release_nested_wait.execute(child_task_id=task_id)
             await publish_task_terminal_event(

@@ -10,13 +10,17 @@ from src.crud import project as project_crud
 from src.crud.admin import user as user_crud
 from src.db import AsyncSessionLocal
 from src.infra.orchestrator_commands import publish_orchestrator_command
+from src.logger import logger
 from src.modules.task_execution.domain.entities import NestedTaskParent
 from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskSource
 from src.modules.task_execution.facade import build_task_lifecycle_commands
 from src.modules.task_execution.infra.queries import get_task_by_id
-from src.modules.task_execution.infra.transport import NestedTaskEnqueueCommand, TaskInternal
+from src.modules.task_execution.infra.transport import (
+    NestedTaskEnqueueCommand,
+    TaskInternal,
+    TaskStopCommand,
+)
 from src.node_dsl.variables import build_variable_output, is_unresolved_value
-from src.runtime.async_runtime import shared_orchestrator
 from src.schemas.http.project_variable import ProjectVariableBase
 from src.utils.access_control import get_access_scope
 
@@ -187,8 +191,16 @@ async def wait_for_task_terminal_state(
 
         if timeout_sec is not None and (time.monotonic() - started_at) >= timeout_sec:
             if cancel_on_timeout:
-                orchestrator = await shared_orchestrator.get()
-                await orchestrator.cancel_task(task_id=child_task_id)
+                # A worker reaches the Orchestrator only through the command stream.
+                try:
+                    await publish_orchestrator_command(TaskStopCommand(task_id=child_task_id))
+                except Exception as exc:
+                    # The timeout below is the outcome of this wait either way.
+                    logger.warning(
+                        "Failed to request a stop of the timed-out child task",
+                        child_task_id=child_task_id,
+                        error=str(exc),
+                    )
             raise TimeoutError(
                 f"Timed out while waiting for child task {child_task_id} "
                 f"after {timeout_sec} seconds"

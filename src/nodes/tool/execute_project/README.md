@@ -35,4 +35,4 @@ The north run finishes before south starts; the signal follows both successful r
 
 ## Common errors
 
-Using variables_df without waiting fails validation. Duplicate/blank column names are invalid. For an inaccessible project or insufficient nested-wait capacity, correct access/capacity before retrying. A timeout with cancel_on_timeout=false is not proof that the child stopped; check its task before rerunning.
+Using variables_df without waiting fails validation. Duplicate/blank column names are invalid. For an inaccessible project or insufficient nested-wait capacity, correct access/capacity before retrying. A timeout with cancel_on_timeout=false is not proof that the child stopped; check its task before rerunning. With cancel_on_timeout=true the node requests a cooperative stop of the child and still fails with the timeout; the child stops asynchronously, so check its task as well.

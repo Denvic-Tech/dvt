@@ -11,6 +11,7 @@ class OrchestratorCommandType(StrEnum):
     """Transport discriminator; intentionally not a task domain enum."""
 
     NESTED_TASK_ENQUEUE = "NESTED_TASK_ENQUEUE"
+    TASK_STOP = "TASK_STOP"
 
 
 class OrchestratorCommandBase(BaseModel):
@@ -33,7 +34,14 @@ class NestedTaskEnqueueCommand(OrchestratorCommandBase):
     )
 
 
+class TaskStopCommand(OrchestratorCommandBase):
+    """Кооперативная остановка задачи, запрошенная воркером (как пользовательский STOP)."""
+
+    type: Literal[OrchestratorCommandType.TASK_STOP] = OrchestratorCommandType.TASK_STOP
+    task_id: str = Field(..., description="Идентификатор останавливаемой задачи")
+
+
 OrchestratorCommand = Annotated[
-    NestedTaskEnqueueCommand,
+    NestedTaskEnqueueCommand | TaskStopCommand,
     Field(discriminator="type"),
 ]

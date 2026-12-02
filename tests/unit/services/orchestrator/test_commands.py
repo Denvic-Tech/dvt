@@ -8,6 +8,7 @@ import pytest
 from services.orchestrator.deps import commands as commands_module
 
 from src import enums
+from src.exception_registry import TaskNotFoundException
 from src.modules.task_execution.domain.entities import (
     EnqueueTaskResult,
     NestedWaitDecision,
@@ -19,6 +20,7 @@ from src.modules.task_execution.domain.types import (
     TaskTerminationReason,
 )
 from src.modules.task_execution.flow.use_cases import FailPendingExecutionUseCase
+from src.modules.task_execution.infra.transport import TaskStopCommand
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 
@@ -180,3 +182,27 @@ async def test_handle_nested_task_enqueue_allows_fire_and_forget_without_other_a
     await commands_module.handle_nested_task_enqueue(command)
 
     accept_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_task_stop_requests_the_same_stop_as_a_user(monkeypatch):
+    scheduler = SimpleNamespace(handle_task_cancel=AsyncMock(return_value=True))
+    monkeypatch.setattr(commands_module, "get_task_scheduler", lambda: scheduler)
+
+    await commands_module.handle_task_stop(TaskStopCommand(task_id="child-task-1"))
+
+    scheduler.handle_task_cancel.assert_awaited_once_with(task_id="child-task-1")
+
+
+@pytest.mark.asyncio
+async def test_handle_task_stop_acknowledges_a_command_for_an_unknown_task(monkeypatch):
+    scheduler = SimpleNamespace(
+        handle_task_cancel=AsyncMock(
+            side_effect=TaskNotFoundException("Task ID=missing-task not found.")
+        )
+    )
+    monkeypatch.setattr(commands_module, "get_task_scheduler", lambda: scheduler)
+
+    # An exception would leave the command pending and replay it forever.
+    await commands_module.handle_task_stop(TaskStopCommand(task_id="missing-task"))
+
