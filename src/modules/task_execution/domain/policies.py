@@ -1,4 +1,5 @@
 from collections.abc import Collection
+from datetime import datetime, timedelta
 
 from .entities import NestedWaitDecision
 from .types import (
@@ -9,6 +10,7 @@ from .types import (
     TaskSource,
     TaskTerminationReason,
 )
+from .value_objects import BrokerSnapshot
 
 _TERMINATION_REASON_PRIORITY = {
     TaskTerminationReason.SUPERSEDED_BY_NEWER_EXECUTION: 10,
@@ -103,6 +105,33 @@ def heartbeat_absence_proves_worker_loss(
     if not 0 <= now_ts - last_traffic_ts <= listener_stale_after_sec:
         return False
     return now_ts - hearing_since_ts >= heartbeat_timeout_sec
+
+
+def lost_dispatch_cutoff(
+    *,
+    now: datetime,
+    broker: BrokerSnapshot,
+    queue_empty_since: datetime | None,
+    fallback_age_sec: float,
+    empty_queue_confirm_sec: float,
+) -> datetime | None:
+    """Return the time before which a published, still-claimable dispatch has lost its message.
+
+    A broker that started after the publish has certainly lost the message. Otherwise an
+    empty task queue is the fallback: a worker has one slot and takes no message in
+    advance, so the message of a waiting task sits in the queue; a queue that stayed empty
+    and an old claimable task mean the message is gone. ``None`` means nothing is known lost.
+    """
+    cutoffs: list[datetime] = []
+    if broker.started_at is not None:
+        cutoffs.append(broker.started_at)
+    if (
+        broker.task_queue_depth == 0
+        and queue_empty_since is not None
+        and (now - queue_empty_since).total_seconds() >= empty_queue_confirm_sec
+    ):
+        cutoffs.append(now - timedelta(seconds=fallback_age_sec))
+    return max(cutoffs) if cutoffs else None
 
 
 def decide_nested_wait_reservation(

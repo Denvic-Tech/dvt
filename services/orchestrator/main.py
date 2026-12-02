@@ -15,9 +15,10 @@ from src.utils.waiting import wait_for_alembic_migrations, wait_for_db
 import config
 
 from .deps.execution_registry import get_task_execution_registry
+from .deps.heartbeat_listener import get_heartbeat_listener
 from .deps.scheduler import init_task_scheduler
 from .execution_supervisor import TaskExecutionSupervisor
-from .listeners import CommandsStreamListener, EventsStreamListener, HeartbeatListener
+from .listeners import CommandsStreamListener, EventsStreamListener
 from .servicers.orchestrator import OrchestratorServicer
 
 GRACE_SECONDS = 2
@@ -125,14 +126,16 @@ async def serve() -> None:
     _wait_for_database_schema()
 
     scheduler = init_task_scheduler()
-    heartbeat_listener = HeartbeatListener()
+    # The command handlers read the same listener's health through this getter.
+    heartbeat_listener = get_heartbeat_listener()
+    commands_listener = CommandsStreamListener()
     execution_supervisor = TaskExecutionSupervisor(
         registry=get_task_execution_registry(),
         scheduler=scheduler,
         heartbeat_health=heartbeat_listener.health,
+        commands_backlog_is_clear=commands_listener.backlog_is_clear,
     )
     events_listener = EventsStreamListener()
-    commands_listener = CommandsStreamListener()
 
     await scheduler.start()
     await execution_supervisor.start()

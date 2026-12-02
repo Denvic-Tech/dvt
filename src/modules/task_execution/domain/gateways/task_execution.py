@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from ..entities import NestedWaitReservation
+from ..value_objects import BrokerSnapshot
 
 
 class TaskTransport(Protocol):
@@ -10,6 +11,12 @@ class TaskTransport(Protocol):
     def publish(self, *, task_id: str, payload: Mapping[str, object]) -> None: ...
 
     def revoke(self, *, task_id: str, terminate: bool = False) -> None: ...
+
+
+class BrokerFacts(Protocol):
+    """Read-only facts about the message broker; an unreachable broker yields unknowns."""
+
+    async def snapshot(self) -> BrokerSnapshot: ...
 
 
 class TaskCancellationGateway(Protocol):

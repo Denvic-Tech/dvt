@@ -38,9 +38,19 @@ class _SyncUseCase:
         self.calls.append(kwargs)
 
 
+class _FailingUseCase:
+    def __init__(self):
+        self.calls = 0
+
+    async def execute(self, **_kwargs):
+        self.calls += 1
+        raise ConnectionError("broker unavailable")
+
+
 def _facade(*, stop_result=None, kill_result=None):
     return SimpleNamespace(
         publish_pending_dispatches=_Publisher(),
+        republish_lost_dispatches=_UseCase(0),
         request_stop=_UseCase(stop_result),
         kill_task=_UseCase(kill_result),
         terminate_execution=_SyncUseCase(),
@@ -58,6 +68,38 @@ async def test_tick_publishes_durable_outbox_without_selecting_worker(monkeypatc
 
     assert facade.publish_pending_dispatches.calls == 1
     assert not hasattr(scheduler, "_pending_tasks")
+
+
+@pytest.mark.asyncio
+async def test_failing_lost_dispatch_check_does_not_stop_publishing(monkeypatch):
+    facade = _facade()
+    facade.republish_lost_dispatches = _FailingUseCase()
+    monkeypatch.setattr(scheduler_module, "build_task_execution_facade", lambda **_kwargs: facade)
+
+    scheduler = scheduler_module.TaskScheduler(registry=_Registry())
+    await scheduler._tick()
+
+    assert facade.republish_lost_dispatches.calls == 1
+    assert facade.publish_pending_dispatches.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_lost_dispatch_check_runs_at_most_once_per_interval(monkeypatch):
+    facade = _facade()
+    clock = [1000.0]
+    monkeypatch.setattr(scheduler_module, "build_task_execution_facade", lambda **_kwargs: facade)
+    monkeypatch.setattr(scheduler_module.time, "monotonic", lambda: clock[0])
+    interval = scheduler_module.config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_CHECK_INTERVAL_SEC
+
+    scheduler = scheduler_module.TaskScheduler(registry=_Registry())
+    await scheduler._tick()
+    clock[0] += interval - 0.5
+    await scheduler._tick()
+    clock[0] += 0.5
+    await scheduler._tick()
+
+    assert len(facade.republish_lost_dispatches.calls) == 2
+    assert facade.publish_pending_dispatches.calls == 3
 
 
 @pytest.mark.asyncio

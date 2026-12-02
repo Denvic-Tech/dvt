@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import time
 
 import orjson
 from pydantic import TypeAdapter
@@ -10,7 +11,11 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 
-from services.orchestrator.deps.commands import handle_nested_task_enqueue, handle_task_stop
+from services.orchestrator.deps.commands import (
+    CommandPostponed,
+    handle_nested_task_enqueue,
+    handle_task_stop,
+)
 
 from src.logger import logger
 from src.modules.task_execution.infra.transport import (
@@ -22,6 +27,13 @@ from src.modules.task_execution.infra.transport import (
 import config
 
 RECONNECT_DELAY_SEC = 1.0
+# A command whose handler keeps failing is retried for this long, then dropped. The time
+# counts from this listener's first failed attempt, never from when the command was sent:
+# after a long Orchestrator stop every waiting command is old but has not been tried once.
+COMMAND_RETRY_MAX_AGE_SEC = 600.0
+# The backlog state is trusted only this long after the poll that produced it.
+BACKLOG_STATE_MAX_AGE_SEC = 10.0
+_LOGGED_PAYLOAD_CHARS = 500
 _COMMAND_ADAPTER: TypeAdapter[OrchestratorCommand] = TypeAdapter(OrchestratorCommand)
 
 
@@ -31,6 +43,16 @@ class CommandsStreamListener:
         self._task: asyncio.Task | None = None
         self._shutdown_event = asyncio.Event()
         self._group_ready = False
+        self._backlog_clear = False
+        self._backlog_checked_mono = 0.0
+        self._first_failure_mono: dict[str, float] = {}
+
+    def backlog_is_clear(self) -> bool:
+        """True while a recent poll found no command delivered or waiting for redelivery."""
+        return (
+            self._backlog_clear
+            and time.monotonic() - self._backlog_checked_mono <= BACKLOG_STATE_MAX_AGE_SEC
+        )
 
     def _create_redis(self) -> redis.Redis:
         return redis.Redis(
@@ -81,6 +103,7 @@ class CommandsStreamListener:
         client = self._redis
         self._redis = None
         self._group_ready = False
+        self._backlog_clear = False
         if client is not None:
             with contextlib.suppress(Exception):
                 await client.close()
@@ -97,6 +120,71 @@ class CommandsStreamListener:
             await handle_task_stop(command)
             return
         logger.warning("Unhandled orchestrator command", command_type=type(command))
+
+    def _retrying_for_sec(self, message_id: str) -> float:
+        now = time.monotonic()
+        # Entries trimmed from the stream never come back to be removed here.
+        for stale_id in [
+            key for key, first in self._first_failure_mono.items()
+            if now - first > 2 * COMMAND_RETRY_MAX_AGE_SEC
+        ]:
+            del self._first_failure_mono[stale_id]
+        return now - self._first_failure_mono.setdefault(message_id, now)
+
+    async def _process_entry(self, message_id: str, fields: dict) -> bool:
+        """Handle one stream entry; True means it must be acknowledged."""
+        payload = fields.get("payload")
+        try:
+            command = _COMMAND_ADAPTER.validate_python(orjson.loads(payload))
+        except (ValueError, TypeError) as exc:
+            # Redelivery cannot make an unreadable entry readable.
+            logger.error(
+                "Dropping an orchestrator command that cannot be read",
+                message_id=message_id,
+                error=str(exc),
+                payload=str(payload)[:_LOGGED_PAYLOAD_CHARS],
+            )
+            return True
+
+        try:
+            await self._handle_command(command)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            retrying_for_sec = self._retrying_for_sec(message_id)
+            if retrying_for_sec > COMMAND_RETRY_MAX_AGE_SEC:
+                self._first_failure_mono.pop(message_id, None)
+                logger.exception(
+                    "Dropping an orchestrator command that kept failing",
+                    message_id=message_id,
+                    command_type=command.type,
+                    retrying_for_sec=retrying_for_sec,
+                )
+                return True
+            if isinstance(exc, CommandPostponed):
+                logger.info(
+                    "Orchestrator command postponed",
+                    message_id=message_id,
+                    command_type=command.type,
+                    reason=str(exc),
+                )
+            else:
+                logger.exception("Failed to handle orchestrator command", message_id=message_id)
+            return False
+        self._first_failure_mono.pop(message_id, None)
+        return True
+
+    async def _record_backlog_state(self, *, delivered: bool) -> None:
+        assert self._redis is not None
+        clear = False
+        if not delivered:
+            summary = await self._redis.xpending(
+                config.ORCHESTRATOR.ORCH_COMMANDS_STREAM,
+                config.ORCHESTRATOR.ORCH_COMMANDS_GROUP,
+            )
+            clear = not int((summary or {}).get("pending") or 0)
+        self._backlog_clear = clear
+        self._backlog_checked_mono = time.monotonic()
 
     async def _listen(self) -> None:
         while not self._shutdown_event.is_set():
@@ -123,19 +211,14 @@ class CommandsStreamListener:
 
                 batches = [(config.ORCHESTRATOR.ORCH_COMMANDS_STREAM, claimed_messages)]
                 batches.extend(entries)
+                delivered = any(messages for _stream, messages in batches)
+                if delivered:
+                    # Not clear from the moment an entry is delivered, not only after
+                    # its handler has finished.
+                    self._backlog_clear = False
                 for _stream, messages in batches:
                     for message_id, fields in messages:
-                        try:
-                            payload = fields.get("payload")
-                            command = _COMMAND_ADAPTER.validate_python(orjson.loads(payload))
-                            await self._handle_command(command)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            logger.exception(
-                                "Failed to handle orchestrator command",
-                                message_id=message_id,
-                            )
+                        if not await self._process_entry(message_id, fields):
                             continue
 
                         await self._redis.xack(
@@ -143,6 +226,7 @@ class CommandsStreamListener:
                             config.ORCHESTRATOR.ORCH_COMMANDS_GROUP,
                             message_id,
                         )
+                await self._record_backlog_state(delivered=delivered)
 
             except asyncio.CancelledError:
                 raise

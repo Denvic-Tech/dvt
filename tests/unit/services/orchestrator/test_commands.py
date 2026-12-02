@@ -60,6 +60,14 @@ class _FakeWorkerRegistry:
         return self._alive_workers
 
 
+@pytest.fixture(autouse=True)
+def _worker_liveness_is_known(monkeypatch):
+    monkeypatch.setattr(
+        commands_module, "get_heartbeat_listener", lambda: SimpleNamespace(health=lambda: None)
+    )
+    monkeypatch.setattr(commands_module, "worker_loss_is_provable", lambda _health, _now_ts: True)
+
+
 @pytest.mark.asyncio
 async def test_accept_task_enqueue_persists_durable_dispatch_without_memory_scheduler(monkeypatch):
     execution = TaskExecution(
@@ -206,3 +214,36 @@ async def test_handle_task_stop_acknowledges_a_command_for_an_unknown_task(monke
     # An exception would leave the command pending and replay it forever.
     await commands_module.handle_task_stop(TaskStopCommand(task_id="missing-task"))
 
+
+
+@pytest.mark.asyncio
+async def test_handle_nested_task_enqueue_postpones_a_waiting_child_while_liveness_is_unknown(
+    monkeypatch,
+):
+    reserve = AsyncMock()
+    fail_pending = AsyncMock()
+    accept_mock = AsyncMock()
+    facade = SimpleNamespace(
+        reserve_nested_wait=SimpleNamespace(execute=reserve),
+        fail_pending_execution=SimpleNamespace(execute=fail_pending),
+    )
+    monkeypatch.setattr(commands_module, "build_task_execution_facade", lambda **_kwargs: facade)
+    monkeypatch.setattr(commands_module, "accept_task_enqueue", accept_mock)
+    # E.g. the heartbeat listener subscribed a moment ago: the alive set is still incomplete.
+    monkeypatch.setattr(commands_module, "worker_loss_is_provable", lambda _health, _now_ts: False)
+
+    command = SimpleNamespace(
+        request_id="child-task-1",
+        origin_worker_id="worker-1",
+        parent_task_id="parent-task-1",
+        wait_for_completion=True,
+        task=SimpleNamespace(task_id="child-task-1"),
+    )
+
+    with pytest.raises(commands_module.CommandPostponed):
+        await commands_module.handle_nested_task_enqueue(command)
+
+    # Nothing was decided: the child is neither rejected nor admitted.
+    reserve.assert_not_awaited()
+    fail_pending.assert_not_awaited()
+    accept_mock.assert_not_awaited()

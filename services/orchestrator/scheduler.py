@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from services.orchestrator.celery_app import celery_app
 from services.orchestrator.task_finalizer import publish_task_terminal_event
@@ -26,6 +27,7 @@ class TaskScheduler:
         self._loop_task: asyncio.Task | None = None
         self._shutdown_event = asyncio.Event()
         self._tick_lock = asyncio.Lock()
+        self._next_lost_dispatch_check: float | None = None
         self._log = logger.bind(component="TaskDispatchPublisher")
 
     async def handle_task_cancel(self, task_id: str) -> bool:
@@ -107,6 +109,23 @@ class TaskScheduler:
                     "Detected offline workers",
                     worker_ids=[item.worker_id for item in dead_workers],
                 )
+            await self._republish_lost_dispatches()
             published = await self._execution.publish_pending_dispatches.execute()
             if published:
                 self._log.info("Published durable task dispatches", count=published)
+
+    async def _republish_lost_dispatches(self) -> None:
+        """Re-arm dispatches whose Celery message the broker lost; never blocks publishing."""
+        now = time.monotonic()
+        if self._next_lost_dispatch_check is not None and now < self._next_lost_dispatch_check:
+            return
+        self._next_lost_dispatch_check = (
+            now + config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_CHECK_INTERVAL_SEC
+        )
+        try:
+            rearmed = await self._execution.republish_lost_dispatches.execute()
+        except Exception:
+            self._log.exception("Lost task dispatch check failed")
+            return
+        if rearmed:
+            self._log.warning("Re-armed task dispatches lost by the broker", count=rearmed)

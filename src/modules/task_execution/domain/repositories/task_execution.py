@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from ..entities import EnqueueTaskResult, TaskExecution
@@ -64,3 +65,12 @@ class TaskExecutionRepository(Protocol):
     ) -> TaskExecution | None: ...
 
     async def list_worker_owned_active(self, *, limit: int = 1000) -> Sequence[TaskExecution]: ...
+
+    async def list_unadmitted_children(
+        self,
+        *,
+        older_than: datetime,
+        limit: int = 100,
+    ) -> Sequence[TaskExecution]:
+        """Prepared nested executions without a dispatch, unchanged since ``older_than``."""
+        ...

@@ -18,10 +18,12 @@ from .flow.use_cases import (
     GetTaskExecutionUseCase,
     KillTaskUseCase,
     ListExecutionsForReconciliationUseCase,
+    ListUnadmittedChildExecutionsUseCase,
     ListWorkerOwnedActiveExecutionsUseCase,
     MarkTaskRunningUseCase,
     PublishPendingDispatchesUseCase,
     ReleaseNestedWaitUseCase,
+    RepublishLostDispatchesUseCase,
     RequestStopUseCase,
     ReserveNestedWaitUseCase,
     TerminateExecutionUseCase,
@@ -29,6 +31,7 @@ from .flow.use_cases import (
 from .infra.gateways import (
     CeleryTaskTransport,
     RedisNestedWaitReservationGateway,
+    ValkeyBrokerFacts,
     ValkeyTaskCancellationGateway,
 )
 from .infra.repositories import SQLTaskExecutionRepository
@@ -44,11 +47,23 @@ class TaskExecutionFacade:
             poll_interval_sec=config.TASK_WORKER.TASK_CANCELLATION_POLL_INTERVAL_SEC,
         )
         nested_wait_gateway = RedisNestedWaitReservationGateway(config.CELERY.CELERY_BROKER_URL)
+        broker_facts = ValkeyBrokerFacts(
+            redis_url=config.CELERY.CELERY_BROKER_URL,
+            task_queue=config.CELERY.CELERY_TASKS_QUEUE,
+        )
 
         self.enqueue_task = EnqueueTaskUseCase(repository, transport)
         self.create_pending_execution = CreatePendingExecutionUseCase(repository)
         self.fail_pending_execution = FailPendingExecutionUseCase(repository)
         self.publish_pending_dispatches = PublishPendingDispatchesUseCase(repository, transport)
+        self.republish_lost_dispatches = RepublishLostDispatchesUseCase(
+            repository,
+            broker_facts,
+            fallback_age_sec=config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_FALLBACK_AGE_SEC,
+            empty_queue_confirm_sec=(
+                config.ORCHESTRATOR.ORCHESTRATOR_LOST_DISPATCH_EMPTY_QUEUE_CONFIRM_SEC
+            ),
+        )
         self.claim_task = ClaimTaskUseCase(repository)
         self.mark_task_running = MarkTaskRunningUseCase(repository)
         self.finalize_task = FinalizeTaskUseCase(repository)
@@ -58,6 +73,7 @@ class TaskExecutionFacade:
         self.request_stop = RequestStopUseCase(repository, cancellation, transport)
         self.kill_task = KillTaskUseCase(repository, cancellation, transport)
         self.list_worker_owned_active = ListWorkerOwnedActiveExecutionsUseCase(repository)
+        self.list_unadmitted_children = ListUnadmittedChildExecutionsUseCase(repository)
         self.terminate_execution = TerminateExecutionUseCase(transport)
         self.reserve_nested_wait = ReserveNestedWaitUseCase(nested_wait_gateway)
         self.release_nested_wait = ReleaseNestedWaitUseCase(nested_wait_gateway)

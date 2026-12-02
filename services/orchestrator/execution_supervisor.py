@@ -3,6 +3,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,21 +15,21 @@ from services.orchestrator.task_finalizer import (
     finalize_task_terminal_status,
     publish_task_terminal_event,
 )
+from services.orchestrator.worker_liveness import worker_loss_is_provable
 
 from src import enums
 from src.clients.gateway_sdk.generated.models import OOMGuardConfig
 from src.db.session import AsyncSessionLocal
 from src.logger import logger
 from src.modules.app_settings import get_app_settings
-from src.modules.task_execution.domain.policies import (
-    heartbeat_absence_proves_worker_loss,
-    terminal_status_for_termination_reason,
-)
+from src.modules.task_execution.domain.policies import terminal_status_for_termination_reason
 from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskTerminationReason
 from src.modules.task_execution.facade import build_task_execution_facade
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 import config
+
+UNADMITTED_CHILD_MESSAGE = "Nested task was never admitted: its enqueue command was lost"
 
 
 class TaskExecutionSupervisor:
@@ -38,10 +39,12 @@ class TaskExecutionSupervisor:
         registry: TaskExecutionRegistry,
         scheduler: TaskScheduler,
         heartbeat_health: Callable[[], HeartbeatListenerHealth],
+        commands_backlog_is_clear: Callable[[], bool] | None = None,
     ) -> None:
         self._registry = registry
         self._scheduler = scheduler
         self._heartbeat_health = heartbeat_health
+        self._commands_backlog_is_clear = commands_backlog_is_clear
         self._worker_loss_detection_paused = False
         self._task: asyncio.Task | None = None
         self._shutdown_event = asyncio.Event()
@@ -119,6 +122,11 @@ class TaskExecutionSupervisor:
                     iteration=iteration,
                 ),
                 await self._run_step(
+                    "reconcile_unadmitted_children",
+                    self._reconcile_unadmitted_children(),
+                    iteration=iteration,
+                ),
+                await self._run_step(
                     "apply_oom_guard",
                     self._apply_oom_guard(session=session),
                     iteration=iteration,
@@ -128,16 +136,7 @@ class TaskExecutionSupervisor:
             return all(step_results)
 
     def _heartbeat_absence_proves_worker_loss(self, now_ts: float) -> bool:
-        health = self._heartbeat_health()
-        return heartbeat_absence_proves_worker_loss(
-            now_ts=now_ts,
-            hearing_since_ts=health.hearing_since,
-            last_traffic_ts=health.last_traffic_at,
-            heartbeat_timeout_sec=config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC,
-            listener_stale_after_sec=(
-                config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC
-            ),
-        )
+        return worker_loss_is_provable(self._heartbeat_health(), now_ts)
 
     async def _reconcile_stale_executions(self) -> None:
         """Recover worker-owned executions from PostgreSQL, independent of telemetry memory."""
@@ -212,6 +211,39 @@ class TaskExecutionSupervisor:
                     worker_id=record.worker_id,
                     execution=execution,
                 )
+
+    async def _reconcile_unadmitted_children(self) -> None:
+        """Fail prepared nested children whose enqueue command never arrived."""
+        # While a command is still waiting in the stream, an old PENDING child may be
+        # about to be admitted. Without the listener's word nothing is decided.
+        if self._commands_backlog_is_clear is None or not self._commands_backlog_is_clear():
+            return
+        grace = timedelta(seconds=config.ORCHESTRATOR.ORCHESTRATOR_UNADMITTED_CHILD_GRACE_SEC)
+        execution = build_task_execution_facade(celery_app=celery_app)
+        children = await execution.list_unadmitted_children.execute(
+            older_than=datetime.now(tz=UTC) - grace,
+        )
+        for child in children:
+            failed = await execution.fail_pending_execution.execute(
+                task_id=child.task_id,
+                message=UNADMITTED_CHILD_MESSAGE,
+            )
+            if failed is None or failed.status != TaskExecutionStatus.ERROR:
+                # Admitted or finished in the meantime.
+                continue
+            logger.warning(
+                "Failed a nested task whose enqueue command never arrived",
+                task_id=failed.task_id,
+                project_id=failed.project_id,
+            )
+            await publish_task_terminal_event(
+                task_id=failed.task_id,
+                user_id=failed.user_id,
+                project_id=failed.project_id,
+                mode=PipelineExecutionMode(failed.mode),
+                status=TaskExecutionStatus.ERROR,
+                error_message=UNADMITTED_CHILD_MESSAGE,
+            )
 
     async def _cleanup_execution_runtime(
         self,

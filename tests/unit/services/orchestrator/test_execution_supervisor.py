@@ -923,3 +923,72 @@ async def test_run_iteration_continues_when_one_step_fails(monkeypatch):
     assert success is False
     reconcile_mock.assert_awaited_once()
     apply_oom_mock.assert_awaited_once()
+
+
+def _unadmitted_child_facade(monkeypatch, *, admitted_meanwhile: bool = False):
+    child = SimpleNamespace(
+        task_id="child-1",
+        user_id="user-1",
+        project_id="project-1",
+        mode=PipelineExecutionMode.FULL,
+        status=TaskExecutionStatus.ERROR,
+    )
+    facade = SimpleNamespace(
+        list_unadmitted_children=SimpleNamespace(execute=AsyncMock(return_value=(child,))),
+        fail_pending_execution=SimpleNamespace(
+            execute=AsyncMock(return_value=None if admitted_meanwhile else child)
+        ),
+    )
+    publish_mock = AsyncMock()
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.publish_task_terminal_event", publish_mock
+    )
+    return facade, publish_mock
+
+
+@pytest.mark.asyncio
+async def test_unadmitted_child_is_failed_only_while_the_command_backlog_is_clear(monkeypatch):
+    facade, publish_mock = _unadmitted_child_facade(monkeypatch)
+    backlog_clear = False
+    supervisor = TaskExecutionSupervisor(
+        registry=TaskExecutionRegistry(),
+        scheduler=_FakeScheduler(),
+        heartbeat_health=_hearing_health,
+        commands_backlog_is_clear=lambda: backlog_clear,
+    )
+
+    # Its enqueue command may still be waiting in the stream.
+    await supervisor._reconcile_unadmitted_children()
+    facade.list_unadmitted_children.execute.assert_not_awaited()
+    publish_mock.assert_not_awaited()
+
+    backlog_clear = True
+    before = datetime.now(tz=UTC)
+    await supervisor._reconcile_unadmitted_children()
+
+    grace = timedelta(seconds=config.ORCHESTRATOR.ORCHESTRATOR_UNADMITTED_CHILD_GRACE_SEC)
+    older_than = facade.list_unadmitted_children.execute.await_args.kwargs["older_than"]
+    assert before - grace <= older_than <= datetime.now(tz=UTC) - grace
+    facade.fail_pending_execution.execute.assert_awaited_once()
+    assert facade.fail_pending_execution.execute.await_args.kwargs["task_id"] == "child-1"
+    publish_mock.assert_awaited_once()
+    assert publish_mock.await_args.kwargs["status"] == TaskExecutionStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_unadmitted_child_admitted_in_the_meantime_gets_no_terminal_event(monkeypatch):
+    _facade, publish_mock = _unadmitted_child_facade(monkeypatch, admitted_meanwhile=True)
+    supervisor = TaskExecutionSupervisor(
+        registry=TaskExecutionRegistry(),
+        scheduler=_FakeScheduler(),
+        heartbeat_health=_hearing_health,
+        commands_backlog_is_clear=lambda: True,
+    )
+
+    await supervisor._reconcile_unadmitted_children()
+
+    publish_mock.assert_not_awaited()

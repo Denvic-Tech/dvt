@@ -259,10 +259,23 @@ class ORCHESTRATOR:
     ORCHESTRATOR_SCHEDULER_INTERVAL_SEC = 1
     ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC = 10
     ORCHESTRATOR_HEARTBEAT_LISTENER_PROBE_INTERVAL_SEC = 2
-    # Two probe intervals. It must stay well below ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC: a
-    # worker retries a failed heartbeat with a growing delay, so after a longer interruption
-    # it can be heard again several seconds later than the listener.
+    # Two probe intervals. It must stay well below ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC: after
+    # an interruption a worker can be heard again a few seconds later than the listener
+    # (one bounded publish attempt plus one heartbeat interval).
     ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC = 4
+    # Each check asks Valkey for its uptime and queue lengths; a few seconds of delay
+    # before a lost task message is re-sent is acceptable.
+    ORCHESTRATOR_LOST_DISPATCH_CHECK_INTERVAL_SEC = 5
+    # How long a claimable task may wait with an empty task queue before its message is
+    # treated as lost; well above the time a worker needs to claim a fetched message.
+    ORCHESTRATOR_LOST_DISPATCH_FALLBACK_AGE_SEC = 120
+    # The task queue must have stayed empty this long before the fallback applies: a worker
+    # that has just taken the last message needs a moment before its claim is visible.
+    ORCHESTRATOR_LOST_DISPATCH_EMPTY_QUEUE_CONFIRM_SEC = 10
+    # A prepared nested child is admitted within seconds, or about 15 s later when its
+    # command is redelivered. One that is still PENDING this long after its last change, while
+    # the command stream holds nothing for it, has lost its enqueue command.
+    ORCHESTRATOR_UNADMITTED_CHILD_GRACE_SEC = 120
     ORCHESTRATOR_APP_CONFIG_CACHE_TTL_SEC = float(
         os.getenv("ORCHESTRATOR_APP_CONFIG_CACHE_TTL_SEC", "5")
     )

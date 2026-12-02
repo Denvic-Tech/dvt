@@ -1,11 +1,15 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from src.modules.task_execution.domain.policies import (
     choose_termination_reason,
     heartbeat_absence_proves_worker_loss,
+    lost_dispatch_cutoff,
     terminal_status_for_termination_reason,
 )
 from src.modules.task_execution.domain.types import TaskTerminationReason
+from src.modules.task_execution.domain.value_objects import BrokerSnapshot
 
 
 @pytest.mark.parametrize(
@@ -78,3 +82,64 @@ def test_heartbeat_absence_proves_worker_loss_only_while_listener_hears(
         heartbeat_timeout_sec=10.0,
         listener_stale_after_sec=6.0,
     ) is expected
+
+
+_NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("started_ago_sec", "queue_depth", "expected_cutoff_ago_sec"),
+    [
+        # Nothing known: no message can be declared lost.
+        (None, None, None),
+        # Certain loss: the broker started after anything published before it.
+        (30, None, 30),
+        (30, 4, 30),
+        # Fallback: an empty queue makes dispatches older than the fallback age lost.
+        (None, 0, 120),
+        # A non-empty queue disables the fallback.
+        (None, 1, None),
+        # Both apply: the later cutoff wins, whichever rule gives it.
+        (30, 0, 30),
+        (600, 0, 120),
+    ],
+)
+def test_lost_dispatch_cutoff_combines_broker_restart_and_empty_queue(
+    started_ago_sec,
+    queue_depth,
+    expected_cutoff_ago_sec,
+):
+    broker = BrokerSnapshot(
+        started_at=None if started_ago_sec is None else _NOW - timedelta(seconds=started_ago_sec),
+        task_queue_depth=queue_depth,
+    )
+
+    cutoff = lost_dispatch_cutoff(
+        now=_NOW,
+        broker=broker,
+        queue_empty_since=_NOW - timedelta(seconds=60),
+        fallback_age_sec=120,
+        empty_queue_confirm_sec=10,
+    )
+
+    if expected_cutoff_ago_sec is None:
+        assert cutoff is None
+    else:
+        assert cutoff == _NOW - timedelta(seconds=expected_cutoff_ago_sec)
+
+
+@pytest.mark.parametrize("queue_empty_for_sec", [None, 0, 9])
+def test_lost_dispatch_cutoff_ignores_a_queue_that_only_just_became_empty(queue_empty_for_sec):
+    broker = BrokerSnapshot(started_at=None, task_queue_depth=0)
+
+    cutoff = lost_dispatch_cutoff(
+        now=_NOW,
+        broker=broker,
+        queue_empty_since=(
+            None if queue_empty_for_sec is None else _NOW - timedelta(seconds=queue_empty_for_sec)
+        ),
+        fallback_age_sec=120,
+        empty_queue_confirm_sec=10,
+    )
+
+    assert cutoff is None

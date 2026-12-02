@@ -50,7 +50,8 @@ from src.modules.task_execution.flow.use_cases import (
     RequestStopUseCase,
     ReserveNestedWaitUseCase,
 )
-from src.modules.task_execution.infra.db_models import TaskRecord
+from src.modules.task_execution.infra.db_models import TaskDispatchOutboxRecord, TaskRecord
+from src.modules.task_execution.infra.gateways.broker_facts import ValkeyBrokerFacts
 from src.modules.task_execution.infra.gateways.cancellation import ValkeyTaskCancellationGateway
 from src.modules.task_execution.infra.gateways.nested_wait import RedisNestedWaitReservationGateway
 from src.modules.task_execution.infra.repositories import SQLTaskExecutionRepository
@@ -226,6 +227,112 @@ async def test_duplicate_delivery_has_single_atomic_claim(repository, execution_
     )
 
     assert sorted([first, second]) == [False, True]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rearms_only_lost_dispatches_of_claimable_tasks(
+    repository,
+    execution_identity,
+    test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    now = datetime.now(tz=UTC)
+    cutoff = now - timedelta(minutes=30)
+    old = now - timedelta(hours=1)
+    rows = {
+        "lost": (TaskExecutionStatus.QUEUED, old),
+        "fresh": (TaskExecutionStatus.QUEUED, now - timedelta(minutes=1)),
+        "started": (TaskExecutionStatus.STARTED, old),
+        "finished": (TaskExecutionStatus.SUCCESS, old),
+    }
+    task_ids = {name: f"rearm-{name}-{uuid4().hex}" for name in rows}
+    with Session(test_db_engine) as session:
+        for name, (status, _published_at) in rows.items():
+            session.add(
+                TaskRecord(
+                    task_id=task_ids[name],
+                    mode=PipelineExecutionMode.FULL,
+                    status=status,
+                    source=TaskSource.API,
+                    user_id=user_id,
+                    organization_id=org_id,
+                    project_id=project_id,
+                )
+            )
+        session.flush()
+        for name, (_status, published_at) in rows.items():
+            session.add(
+                TaskDispatchOutboxRecord(
+                    task_id=task_ids[name],
+                    payload={"task_id": task_ids[name]},
+                    status="PUBLISHED",
+                    published_at=published_at,
+                    attempts=2,
+                )
+            )
+        session.commit()
+
+    assert await repo.rearm_dispatches_published_before(cutoff=cutoff, limit=100) == 1
+
+    pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
+    assert task_ids["lost"] in pending_ids
+    assert pending_ids.isdisjoint({task_ids["fresh"], task_ids["started"], task_ids["finished"]})
+    with Session(test_db_engine) as session:
+        outbox = {
+            row.task_id: row
+            for row in session.exec(
+                sa.select(TaskDispatchOutboxRecord).where(
+                    TaskDispatchOutboxRecord.task_id.in_(tuple(task_ids.values()))
+                )
+            ).scalars()
+        }
+    lost = outbox[task_ids["lost"]]
+    assert (lost.status, lost.published_at, lost.attempts) == ("PENDING", None, 2)
+    assert lost.last_error
+    assert {outbox[task_ids[name]].status for name in ("fresh", "started", "finished")} == {
+        "PUBLISHED"
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_broker_facts_sum_all_kombu_priority_lists(redis_container):
+    from celery import Celery
+
+    queue = f"tasks.facts-{uuid4().hex}"
+    app = Celery("broker-facts-test", broker=_redis_url(redis_container))
+    try:
+        app.send_task("noop", queue=queue)
+        app.send_task("noop", queue=queue, priority=5)
+        app.send_task("noop", queue=queue, priority=9)
+    finally:
+        app.close()
+
+    snapshot = await ValkeyBrokerFacts(
+        redis_url=_redis_url(redis_container),
+        task_queue=queue,
+    ).snapshot()
+
+    assert snapshot.task_queue_depth == 3
+    now = datetime.now(tz=UTC)
+    assert snapshot.started_at is not None
+    assert now - timedelta(hours=1) < snapshot.started_at <= now
+    empty = await ValkeyBrokerFacts(
+        redis_url=_redis_url(redis_container),
+        task_queue=f"tasks.empty-{uuid4().hex}",
+    ).snapshot()
+    assert empty.task_queue_depth == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_broker_facts_are_unknown_when_valkey_is_unreachable():
+    snapshot = await ValkeyBrokerFacts(
+        redis_url=_unavailable_redis_url(),
+        task_queue="tasks.worker",
+        timeout_sec=0.5,
+    ).snapshot()
+
+    assert (snapshot.started_at, snapshot.task_queue_depth) == (None, None)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1021,3 +1128,45 @@ def test_admission_migration_cycle_keeps_closed_gate_and_previous_layout(test_db
             "SELECT maintenance_worker_lost, prepared_by_parent_id FROM tasks"
         ).all() == [(False, None), (False, None)]
         connection.exec_driver_sql(f'DROP SCHEMA "{fixture_schema}" CASCADE')
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_unadmitted_children_lists_only_old_prepared_children_without_a_dispatch(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    await repo.enqueue_with_dispatch(parent, {"valid": True})
+    assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+
+    def _child(name: str) -> TaskExecution:
+        return replace(
+            parent,
+            task_id=f"{name}-{uuid4().hex}",
+            source=TaskSource.NODE,
+            nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+        )
+
+    lost, fresh, admitted = _child("lost"), _child("fresh"), _child("admitted")
+    for child in (lost, fresh, admitted):
+        await repo.create_pending(child)
+    # Its command arrived: the child is queued with a dispatch.
+    await repo.enqueue_with_dispatch(admitted, {"valid": True})
+    with test_db_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP - INTERVAL '10 minutes' "
+            "WHERE task_id IN (%s, %s)",
+            (lost.task_id, admitted.task_id),
+        )
+
+    older_than = datetime.now(tz=UTC) - timedelta(minutes=2)
+    listed = {task.task_id for task in await repo.list_unadmitted_children(older_than=older_than)}
+
+    assert lost.task_id in listed
+    assert fresh.task_id not in listed
+    assert admitted.task_id not in listed
+    # The root parent itself is never a candidate.
+    assert parent.task_id not in listed

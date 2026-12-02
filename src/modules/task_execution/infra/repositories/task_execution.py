@@ -21,6 +21,8 @@ from ...domain.types import (
 from ..admission import task_admission_state
 from ..db_models import TaskDispatchOutboxRecord, TaskRecord
 
+_REARMED_NOTE = "republished: broker lost the message"
+
 
 class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
     """SQL adapter over the legacy ``tasks`` table and the dispatch outbox."""
@@ -448,6 +450,31 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             )).all())
             return tuple(_to_entity(record) for record in records)
 
+    async def list_unadmitted_children(
+        self,
+        *,
+        older_than: datetime,
+        limit: int = 100,
+    ) -> Sequence[TaskExecution]:
+        has_dispatch = (
+            sa.select(TaskDispatchOutboxRecord.id)
+            .where(TaskDispatchOutboxRecord.task_id == TaskRecord.task_id)
+            .exists()
+        )
+        async with self._session_factory() as session:
+            records = list((await session.scalars(
+                sa.select(TaskRecord)
+                .where(
+                    TaskRecord.status == TaskExecutionStatus.PENDING,
+                    TaskRecord.source == TaskSource.NODE,
+                    TaskRecord.updated_at < older_than,
+                    ~has_dispatch,
+                )
+                .order_by(TaskRecord.updated_at, TaskRecord.task_id)
+                .limit(limit)
+            )).all())
+            return tuple(_to_entity(record) for record in records)
+
     async def pending_dispatches(self, *, limit: int) -> Sequence[DispatchOutboxItem]:
         async with self._session_factory() as session:
             records = list((await session.scalars(
@@ -466,6 +493,30 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 .values(status="PUBLISHED", published_at=datetime.now(tz=UTC), last_error=None)
             )
             await session.commit()
+
+    async def rearm_dispatches_published_before(self, *, cutoff: datetime, limit: int) -> int:
+        lost_ids = (
+            sa.select(TaskDispatchOutboxRecord.id)
+            .join(TaskRecord, TaskRecord.task_id == TaskDispatchOutboxRecord.task_id)
+            .where(
+                TaskDispatchOutboxRecord.status == "PUBLISHED",
+                TaskDispatchOutboxRecord.published_at < cutoff,
+                TaskRecord.status.in_(tuple(CLAIMABLE_STATUSES)),
+            )
+            .order_by(TaskDispatchOutboxRecord.published_at)
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            result = await session.execute(
+                sa.update(TaskDispatchOutboxRecord)
+                .where(
+                    TaskDispatchOutboxRecord.id.in_(lost_ids),
+                    TaskDispatchOutboxRecord.status == "PUBLISHED",
+                )
+                .values(status="PENDING", published_at=None, last_error=_REARMED_NOTE)
+            )
+            await session.commit()
+            return int(result.rowcount or 0)
 
     async def record_dispatch_failure(self, *, dispatch_id: str, error: str) -> None:
         async with self._session_factory() as session:

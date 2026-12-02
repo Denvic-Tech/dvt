@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from unittest.mock import AsyncMock
 
 import orjson
@@ -359,3 +360,158 @@ async def test_commands_listener_dispatches_stop_command_from_its_wire_form(monk
 
     assert [item.task_id for item in handled] == ["child-task-1"]
 
+
+
+class _FakeCommandsRedis:
+    def __init__(self, *, entries: list[tuple[str, dict]], pending: int = 0, on_read=None) -> None:
+        self._entries = list(entries)
+        self._on_read = on_read
+        self.pending = pending
+        self.xack_ids: list[str] = []
+
+    async def xgroup_create(self, **_kwargs) -> None:
+        return None
+
+    async def xautoclaim(self, **_kwargs):
+        return "0-0", [], []
+
+    async def xreadgroup(self, **_kwargs):
+        if self._on_read is not None:
+            self._on_read()
+        entries, self._entries = self._entries, []
+        return [("orchestrator.commands", entries)] if entries else []
+
+    async def xack(self, _stream, _group, message_id) -> None:
+        self.xack_ids.append(message_id)
+
+    async def xpending(self, _stream, _group) -> dict:
+        return {"pending": self.pending, "min": None, "max": None, "consumers": []}
+
+    async def close(self) -> None:
+        return None
+
+
+def _stream_id(age_sec: float) -> str:
+    return f"{int((time.time() - age_sec) * 1000)}-0"
+
+
+def _stop_command_fields() -> dict:
+    wire = orjson.dumps(TaskStopCommand(task_id="child-task-1").model_dump(mode="json"))
+    return {"payload": wire.decode()}
+
+
+async def _run_commands_listener_once(monkeypatch, client) -> commands_module.CommandsStreamListener:
+    listener = commands_module.CommandsStreamListener()
+    reads = 0
+
+    def _stop_after_second_read() -> None:
+        nonlocal reads
+        reads += 1
+        if reads >= 2:
+            listener._shutdown_event.set()
+
+    client._on_read = _stop_after_second_read
+    monkeypatch.setattr(commands_module.redis, "Redis", lambda **_kwargs: client)
+    await listener._listen()
+    return listener
+
+
+@pytest.mark.asyncio
+async def test_commands_listener_drops_an_entry_that_cannot_be_read(monkeypatch):
+    handler = AsyncMock()
+    monkeypatch.setattr(commands_module, "handle_task_stop", handler)
+    client = _FakeCommandsRedis(
+        entries=[
+            (_stream_id(0), {"payload": "not json"}),
+            (_stream_id(0), {"payload": '{"type": "FROM_A_NEWER_BUILD"}'}),
+            (_stream_id(0), {}),
+        ]
+    )
+
+    await _run_commands_listener_once(monkeypatch, client)
+
+    assert len(client.xack_ids) == 3
+    handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_commands_listener_gives_up_a_failing_command_only_after_retrying_long_enough(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        commands_module,
+        "handle_task_stop",
+        AsyncMock(side_effect=RuntimeError("database is down")),
+    )
+    # Sent long ago, e.g. before a long Orchestrator stop, but never tried by this listener.
+    entry_id = _stream_id(commands_module.COMMAND_RETRY_MAX_AGE_SEC * 3)
+    listener = commands_module.CommandsStreamListener()
+
+    assert await listener._process_entry(entry_id, _stop_command_fields()) is False
+
+    # Still failing after the whole retry period: acknowledged, i.e. given up.
+    listener._first_failure_mono[entry_id] -= commands_module.COMMAND_RETRY_MAX_AGE_SEC + 1
+    assert await listener._process_entry(entry_id, _stop_command_fields()) is True
+    assert entry_id not in listener._first_failure_mono
+
+
+@pytest.mark.asyncio
+async def test_commands_listener_keeps_an_old_postponed_command_for_redelivery(monkeypatch):
+    handler = AsyncMock(side_effect=commands_module.CommandPostponed("liveness unknown"))
+    monkeypatch.setattr(commands_module, "handle_task_stop", handler)
+    entry_id = _stream_id(commands_module.COMMAND_RETRY_MAX_AGE_SEC * 3)
+    client = _FakeCommandsRedis(entries=[(entry_id, _stop_command_fields())], pending=1)
+
+    listener = await _run_commands_listener_once(monkeypatch, client)
+
+    assert client.xack_ids == []
+    assert listener.backlog_is_clear() is False
+
+    # Once the handler can decide, the retry bookkeeping is dropped.
+    handler.side_effect = None
+    assert await listener._process_entry(entry_id, _stop_command_fields()) is True
+    assert listener._first_failure_mono == {}
+
+
+@pytest.mark.asyncio
+async def test_commands_listener_backlog_is_not_clear_while_a_delivered_entry_is_handled(
+    monkeypatch,
+):
+    listener = commands_module.CommandsStreamListener()
+    seen_during_handling: list[bool] = []
+
+    async def _slow_handler(_command) -> None:
+        seen_during_handling.append(listener.backlog_is_clear())
+        listener._shutdown_event.set()
+
+    monkeypatch.setattr(commands_module, "handle_task_stop", _slow_handler)
+    client = _FakeCommandsRedis(entries=[(_stream_id(0), _stop_command_fields())])
+    monkeypatch.setattr(commands_module.redis, "Redis", lambda **_kwargs: client)
+    # The previous poll was empty.
+    listener._backlog_clear = True
+    listener._backlog_checked_mono = time.monotonic()
+
+    await listener._listen()
+
+    assert seen_during_handling == [False]
+
+
+@pytest.mark.asyncio
+async def test_commands_listener_reports_a_clear_backlog_only_after_an_empty_poll(monkeypatch):
+    monkeypatch.setattr(commands_module, "handle_task_stop", AsyncMock())
+
+    assert commands_module.CommandsStreamListener().backlog_is_clear() is False
+
+    # Second poll is empty and nothing waits for redelivery.
+    client = _FakeCommandsRedis(entries=[(_stream_id(0), _stop_command_fields())])
+    listener = await _run_commands_listener_once(monkeypatch, client)
+    assert listener.backlog_is_clear() is True
+
+    # The state expires when the listener stops polling.
+    listener._backlog_checked_mono -= commands_module.BACKLOG_STATE_MAX_AGE_SEC + 1
+    assert listener.backlog_is_clear() is False
+
+    # An empty poll is not enough while an entry waits for redelivery.
+    client = _FakeCommandsRedis(entries=[], pending=1)
+    listener = await _run_commands_listener_once(monkeypatch, client)
+    assert listener.backlog_is_clear() is False
