@@ -1,5 +1,7 @@
 import asyncio
 
+from pydantic import ValidationError
+
 from services.task_worker.celery_app import (
     celery_app,
     ensure_extension_runtime_for_task_process,
@@ -38,9 +40,51 @@ def _run_in_loop(coro):
     return get_async_runner().run(coro)
 
 
-def _handle_task_payload(task_payload: TaskInternal | dict) -> None:
-    ensure_log_sinks_for_task_process()
-    task = _coerce_task(task_payload)
+def _fail_unreadable_task(task_payload: object, error: ValidationError) -> None:
+    """Claim and fail a task whose payload this worker cannot read.
+
+    Celery acknowledges the message either way; without a claim the row would stay
+    QUEUED forever.
+    """
+    task_id = task_payload.get("task_id") if isinstance(task_payload, dict) else None
+    if not isinstance(task_id, str) or not task_id:
+        logger.error("Dropping a task message without a task ID", error=str(error))
+        return
+
+    worker_id = get_worker_id()
+    execution = build_task_execution_facade(celery_app=celery_app)
+    message = (
+        f"Task payload is not valid for this worker ({error.error_count()} validation errors)"
+    )
+    log = logger.bind(task_id=task_id)
+
+    async def _claim_and_fail() -> None:
+        if not await execution.claim_task.execute(task_id=task_id, worker_id=worker_id):
+            log.info("Skipping non-claimable task with an unreadable payload")
+            return
+        if not await execution.finalize_task.execute(
+            task_id=task_id,
+            worker_id=worker_id,
+            status="ERROR",
+            message=message,
+        ):
+            return
+        try:
+            # The persisted row carries the identity fields the terminal event needs.
+            row = await execution.get_task.execute(task_id=task_id)
+            if row is not None:
+                await on_task_error(row, message)
+        except Exception:
+            log.exception("Failed to publish terminal task event after DB finalization")
+
+    try:
+        _run_in_loop(_claim_and_fail())
+    except Exception:
+        log.exception("Failed to persist task terminal state in DB")
+    log.error("Task payload is not valid for this worker", error=str(error))
+
+
+def _handle_task_payload(task: TaskInternal) -> None:
     worker_id = get_worker_id()
     execution = build_task_execution_facade(celery_app=celery_app)
     context = {
@@ -251,7 +295,13 @@ def _coerce_task(payload: TaskInternal | dict) -> TaskInternal:
 @celery_app.task(name="task_worker.handle_task", queue=config.CELERY.CELERY_TASKS_QUEUE)
 def handle_task(task_payload: TaskInternal | dict) -> None:
     try:
-        _handle_task_payload(task_payload)
+        ensure_log_sinks_for_task_process()
+        try:
+            task = _coerce_task(task_payload)
+        except ValidationError as error:
+            _fail_unreadable_task(task_payload, error)
+        else:
+            _handle_task_payload(task)
     finally:
         # Safety net for failures before the task-scoped cleanup object is created.
         cleanup_tmp_partd_artifacts()

@@ -282,3 +282,47 @@ async def _async_value(value):
 
 async def _forever(*_args, **_kwargs):
     await asyncio.Event().wait()
+
+
+def _install_unreadable_payload(monkeypatch, *, facade):
+    monkeypatch.setattr(worker_tasks, "build_task_execution_facade", lambda **_kwargs: facade)
+    monkeypatch.setattr(worker_tasks, "ensure_log_sinks_for_task_process", lambda: None)
+    monkeypatch.setattr(worker_tasks, "finalize_task_process_logging", lambda: None)
+    monkeypatch.setattr(worker_tasks, "cleanup_tmp_partd_artifacts", lambda: None)
+    monkeypatch.setattr(worker_tasks, "on_task_error", AsyncMock())
+
+
+def test_handle_task_claims_and_fails_task_with_unreadable_payload(monkeypatch):
+    row = SimpleNamespace(task_id="t1", user_id="u1", project_id="p1", mode="FULL")
+    facade = _facade()
+    facade.get_task = _UseCase(row)
+    _install_unreadable_payload(monkeypatch, facade=facade)
+
+    # The payload has an ID but none of the fields the pipeline needs.
+    worker_tasks.handle_task({"task_id": "t1"})
+
+    assert facade.claim_task.calls == [{"task_id": "t1", "worker_id": ANY}]
+    assert facade.finalize_task.calls == [
+        {"task_id": "t1", "worker_id": ANY, "status": "ERROR", "message": ANY}
+    ]
+    worker_tasks.on_task_error.assert_awaited_once_with(row, ANY)
+
+
+def test_handle_task_leaves_unclaimable_task_with_unreadable_payload_alone(monkeypatch):
+    facade = _facade(claim=False)
+    _install_unreadable_payload(monkeypatch, facade=facade)
+
+    worker_tasks.handle_task({"task_id": "t1"})
+
+    assert facade.finalize_task.calls == []
+    worker_tasks.on_task_error.assert_not_awaited()
+
+
+def test_handle_task_drops_unreadable_payload_without_task_id(monkeypatch):
+    facade = _facade()
+    _install_unreadable_payload(monkeypatch, facade=facade)
+
+    worker_tasks.handle_task({"pipeline": {}})
+
+    assert facade.claim_task.calls == []
+
