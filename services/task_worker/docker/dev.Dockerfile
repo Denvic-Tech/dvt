@@ -29,4 +29,5 @@ COPY services/task_worker /app/services/task_worker
 
 ENV SERVICE_NAME=task-worker
 
-CMD bash -c "python3 -m services.task_worker.main"
+# Exec form: the service process must receive SIGTERM itself (no shell in between).
+CMD ["python3", "-m", "services.task_worker.main"]

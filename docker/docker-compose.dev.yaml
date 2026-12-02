@@ -70,6 +70,8 @@ services:
   orchestrator:
     <<: *default-logging
     image: dvt/orchestrator-dev:latest
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
     build:
       context: .
       dockerfile: services/orchestrator/docker/dev.Dockerfile
@@ -114,6 +116,10 @@ services:
   task-worker:
     <<: *default-logging
     image: dvt/task-worker-dev:latest
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
+    # Warm shutdown lets the running task finish; Docker kills the worker after this period.
+    stop_grace_period: 90s
     build:
       context: .
       dockerfile: services/task_worker/docker/dev.Dockerfile
@@ -170,6 +176,8 @@ services:
   project-scheduler:
     <<: *default-logging
     image: dvt/project-scheduler-dev:latest
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
     build:
       context: .
       dockerfile: services/project_scheduler/docker/dev.Dockerfile

@@ -76,6 +76,8 @@ services:
     <<: *default-logging
     image: cr.distribution.denvic.tech/dvt/orchestrator:${DVT_VERSION:-latest}
     container_name: dvt-orchestrator
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
     environment:
       POSTGRES_HOST: ${DVT_POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${DVT_POSTGRES_PORT:-5432}
@@ -110,6 +112,10 @@ services:
   task-worker:
     <<: *default-logging
     image: cr.distribution.denvic.tech/dvt/task-worker:${DVT_VERSION:-latest}
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
+    # Warm shutdown lets the running task finish; Docker kills the worker after this period.
+    stop_grace_period: 90s
     environment:
       LOG_TO_DB: ${DVT_LOG_TO_DB:-false}
 
@@ -163,6 +169,8 @@ services:
     <<: *default-logging
     image: cr.distribution.denvic.tech/dvt/project-scheduler:${DVT_VERSION:-latest}
     container_name: dvt-project-scheduler
+    # docker-init as PID 1: forwards signals to the service and reaps orphaned children.
+    init: true
     environment:
       POSTGRES_HOST: ${DVT_POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${DVT_POSTGRES_PORT:-5432}

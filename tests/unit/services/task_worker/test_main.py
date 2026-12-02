@@ -16,6 +16,8 @@ def test_run_initializes_worker_identity_and_uses_it_as_celery_hostname(monkeypa
         "services.task_worker.celery_app",
         SimpleNamespace(celery_app=celery_app),
     )
+    # The real call would lower the limit of the test process itself.
+    monkeypatch.setattr(main, "_disable_core_dumps", lambda: None)
 
     main.run()
 
