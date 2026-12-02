@@ -418,18 +418,29 @@ async def _read_extension_runtime_generation(
     )
 
 
+def _require_database_schema() -> None:
+    """Fail closed: never consume tasks without the database or on a foreign schema revision."""
+    try:
+        with Session(engine) as session:
+            wait_for_db(session)
+            wait_for_alembic_migrations(
+                session,
+                release_path=config.PROJECT.RELEASE_FILE,
+                timeout=config.POSTGRES.MIGRATION_WAIT_TIMEOUT_SEC,
+            )
+    except Exception as exc:
+        # Celery only logs an ordinary exception raised by a signal receiver and then starts
+        # consuming. SystemExit is not swallowed: the process ends with a non-zero exit code
+        # and the container restart policy makes the failure visible.
+        logger.critical(f"Task worker cannot start: the database schema is not ready: {exc}")
+        raise SystemExit(1) from exc
+
+
 async def _initialize_extension_runtime_before_pool() -> None:
     """Load extension nodes before task execution; parent preload is fork-inheritable."""
     global _extension_runtime_initialized, _extension_runtime_generation
     if _extension_runtime_initialized:
         return
-    with Session(engine) as session:
-        wait_for_db(session)
-        wait_for_alembic_migrations(
-            session,
-            release_path=config.PROJECT.RELEASE_FILE,
-            timeout=config.POSTGRES.MIGRATION_WAIT_TIMEOUT_SEC,
-        )
 
     try:
         await ensure_extension_deps_installed(raise_on_failure=True, publish_status=False)
@@ -629,6 +640,9 @@ def _prepare_log_bridge_before_child_fork(**_kwargs) -> None:
 @worker_init.connect
 def _init_extension_runtime_before_pool(**_kwargs) -> None:
     try:
+        _require_database_schema()
+        # An extension failure stays non-fatal here: Celery logs it, and the per-task
+        # readiness barrier decides whether a task that needs the extension may run.
         asyncio.run(_initialize_extension_runtime_before_pool())
     finally:
         # The synchronous health-check pool must not be inherited either.

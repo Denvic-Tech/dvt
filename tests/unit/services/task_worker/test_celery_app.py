@@ -36,6 +36,9 @@ def test_extension_runtime_is_initialized_before_prefork_pool(monkeypatch) -> No
             events.append("engine.disposed")
 
     monkeypatch.setattr(
+        celery_app, "_require_database_schema", lambda: events.append("schema.ready")
+    )
+    monkeypatch.setattr(
         celery_app,
         "_initialize_extension_runtime_before_pool",
         _fake_initialize_extension_runtime,
@@ -44,21 +47,52 @@ def test_extension_runtime_is_initialized_before_prefork_pool(monkeypatch) -> No
 
     celery_app._init_extension_runtime_before_pool()
 
-    assert events == ["extensions.initialized", "engine.disposed"]
+    assert events == ["schema.ready", "extensions.initialized", "engine.disposed"]
+
+
+def test_worker_start_is_aborted_when_database_schema_is_not_ready(monkeypatch) -> None:
+    events: list[str] = []
+
+    class _FakeSessionContext:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+    class _FakeEngine:
+        def dispose(self) -> None:
+            events.append("engine.disposed")
+
+    async def _fake_initialize_extension_runtime() -> None:
+        events.append("extensions.initialized")
+
+    def _schema_never_ready(_session, **_kwargs) -> None:
+        raise TimeoutError("Database did not reach the expected Alembic revision")
+
+    monkeypatch.setattr(celery_app, "Session", lambda _engine: _FakeSessionContext())
+    monkeypatch.setattr(celery_app, "wait_for_db", lambda _session: events.append("db.ready"))
+    monkeypatch.setattr(celery_app, "wait_for_alembic_migrations", _schema_never_ready)
+    monkeypatch.setattr(
+        celery_app,
+        "_initialize_extension_runtime_before_pool",
+        _fake_initialize_extension_runtime,
+    )
+    monkeypatch.setattr(celery_app, "engine", _FakeEngine())
+
+    # Celery swallows ordinary exceptions from signal receivers, so only SystemExit
+    # keeps a worker without a usable schema from consuming tasks.
+    with pytest.raises(SystemExit) as exit_info:
+        celery_app._init_extension_runtime_before_pool()
+
+    assert exit_info.value.code == 1
+    assert events == ["db.ready", "engine.disposed"]
 
 
 @pytest.mark.asyncio
 async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch) -> None:
     events: list[str] = []
     monkeypatch.setattr(celery_app, "_extension_runtime_initialized", False)
-
-    class _FakeSyncSessionContext:
-        def __enter__(self):
-            events.append("db.session.open")
-            return object()
-
-        def __exit__(self, *_args) -> None:
-            events.append("db.session.close")
 
     class _FakeAsyncSessionContext:
         async def __aenter__(self):
@@ -93,13 +127,6 @@ async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch
         events.append("extensions.manager")
         return _FakeManager()
 
-    monkeypatch.setattr(celery_app, "Session", lambda _engine: _FakeSyncSessionContext())
-    monkeypatch.setattr(celery_app, "wait_for_db", lambda _session: events.append("db.ready"))
-    monkeypatch.setattr(
-        celery_app,
-        "wait_for_alembic_migrations",
-        lambda _session, **_kwargs: events.append("migrations.ready"),
-    )
     monkeypatch.setattr(
         celery_app,
         "ensure_extension_deps_installed",
@@ -122,10 +149,6 @@ async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch
 
     assert celery_app._extension_runtime_initialized is True
     assert events == [
-        "db.session.open",
-        "db.ready",
-        "migrations.ready",
-        "db.session.close",
         "extensions.deps",
         "async_db.session.open",
         "extensions.manager",
