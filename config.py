@@ -258,6 +258,11 @@ class ORCHESTRATOR:
     ORCHESTRATOR_TOKEN = os.getenv("ORCHESTRATOR_TOKEN", "secret-orchestrator-token-123")
     ORCHESTRATOR_SCHEDULER_INTERVAL_SEC = 1
     ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC = 10
+    ORCHESTRATOR_HEARTBEAT_LISTENER_PROBE_INTERVAL_SEC = 2
+    # Two probe intervals. It must stay well below ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC: a
+    # worker retries a failed heartbeat with a growing delay, so after a longer interruption
+    # it can be heard again several seconds later than the listener.
+    ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC = 4
     ORCHESTRATOR_APP_CONFIG_CACHE_TTL_SEC = float(
         os.getenv("ORCHESTRATOR_APP_CONFIG_CACHE_TTL_SEC", "5")
     )

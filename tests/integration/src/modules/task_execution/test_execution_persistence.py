@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -25,6 +26,7 @@ from services.installation_manager.infrastructure.maintenance_database import (
 from services.orchestrator import task_finalizer
 from services.orchestrator.execution_registry import TaskExecutionRegistry
 from services.orchestrator.execution_supervisor import TaskExecutionSupervisor
+from services.orchestrator.listeners import HeartbeatListenerHealth
 
 from src import enums
 from src.models.organization import OrganizationRecord
@@ -54,8 +56,6 @@ from src.modules.task_execution.infra.gateways.nested_wait import RedisNestedWai
 from src.modules.task_execution.infra.repositories import SQLTaskExecutionRepository
 from src.modules.user.infra.db_models import UserRecord
 from src.pipeline.execution_mode import PipelineExecutionMode
-
-import config
 
 pytestmark = pytest.mark.docker_required
 
@@ -412,6 +412,12 @@ async def test_postgres_termination_precedence_upgrades_stop_to_oom_error(
     assert row.termination_reason == TaskTerminationReason.OOM_GUARD
 
 
+def _hearing_listener_health() -> HeartbeatListenerHealth:
+    """A listener that has been hearing long enough for heartbeat absence to count."""
+    now = time.time()
+    return HeartbeatListenerHealth(hearing_since=now - 3600, last_traffic_at=now - 1)
+
+
 class _SupervisorWorker:
     def __init__(self, *, alive: bool) -> None:
         self.alive = alive
@@ -474,6 +480,7 @@ async def test_postgres_active_claim_without_telemetry_reconciles_worker_lost(
     supervisor = TaskExecutionSupervisor(
         registry=TaskExecutionRegistry(),
         scheduler=_SupervisorScheduler(_SupervisorWorker(alive=False)),
+        heartbeat_health=_hearing_listener_health,
     )
 
     await supervisor._reconcile_stale_executions()
@@ -517,8 +524,8 @@ async def test_postgres_running_recovers_after_orchestrator_restart_with_empty_r
     supervisor = TaskExecutionSupervisor(
         registry=TaskExecutionRegistry(),
         scheduler=_SupervisorScheduler(None),
+        heartbeat_health=_hearing_listener_health,
     )
-    supervisor._started_at -= config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC + 1
 
     await supervisor._reconcile_stale_executions()
 
@@ -917,6 +924,66 @@ async def test_maintenance_drains_persisted_children_and_worker_loss(
         fresh = SQLTaskExecutionRepository(factory)
         with pytest.raises(TaskAdmissionClosed):
             await fresh.enqueue_with_dispatch(child, {})
+    finally:
+        _reset_maintenance_gate(test_db_engine)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_maintenance_fails_unadmitted_child_of_finished_parent_after_grace(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    child = replace(
+        parent,
+        task_id=f"child-{uuid4().hex}",
+        source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.enqueue_with_dispatch(parent, {"valid": True})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(child)
+        # The parent was stopped while the child's enqueue command never reached admission.
+        assert await repo.finalize(
+            task_id=parent.task_id,
+            worker_id="worker-1",
+            status=TaskExecutionStatus.CANCELLED,
+            termination_reason=TaskTerminationReason.USER_STOP,
+        )
+        assert _maintenance_sql(test_db_engine, close_sql(operation)) == str(operation)
+
+        # A freshly prepared child may still be admitted, so maintenance keeps waiting.
+        assert _maintenance_sql(test_db_engine, drain_sql(operation)) != "frozen"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.PENDING
+
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP - INTERVAL '5 minutes' "
+                "WHERE task_id = %s",
+                (child.task_id,),
+            )
+        # The same holds for a child whose parent row is gone (its project was deleted).
+        orphan = replace(child, task_id=f"orphan-{uuid4().hex}")
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO tasks (task_id, user_id, organization_id, project_id, mode, "
+                "force_exec, source, status, queued_at, updated_at, prepared_by_parent_id, "
+                "maintenance_worker_lost) "
+                "SELECT %s, user_id, organization_id, project_id, mode, force_exec, source, "
+                "'PENDING', queued_at, CURRENT_TIMESTAMP - INTERVAL '5 minutes', %s, false "
+                "FROM tasks WHERE task_id = %s",
+                (orphan.task_id, f"deleted-{uuid4().hex}", child.task_id),
+            )
+        assert _maintenance_sql(test_db_engine, drain_sql(operation)) == "frozen"
+        for task_id in (child.task_id, orphan.task_id):
+            expired = await repo.get(task_id=task_id)
+            assert expired.status == TaskExecutionStatus.ERROR
+            assert expired.termination_reason is None
     finally:
         _reset_maintenance_gate(test_db_engine)
 

@@ -125,11 +125,12 @@ async def serve() -> None:
     _wait_for_database_schema()
 
     scheduler = init_task_scheduler()
+    heartbeat_listener = HeartbeatListener()
     execution_supervisor = TaskExecutionSupervisor(
         registry=get_task_execution_registry(),
         scheduler=scheduler,
+        heartbeat_health=heartbeat_listener.health,
     )
-    heartbeat_listener = HeartbeatListener()
     events_listener = EventsStreamListener()
     commands_listener = CommandsStreamListener()
 

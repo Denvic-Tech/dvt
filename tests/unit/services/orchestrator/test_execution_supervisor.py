@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,6 +7,7 @@ import pytest
 
 from services.orchestrator.execution_registry import TaskExecutionRecord, TaskExecutionRegistry
 from services.orchestrator.execution_supervisor import TaskExecutionSupervisor
+from services.orchestrator.listeners.heartbeat import HeartbeatListenerHealth
 
 from src import enums
 from src.modules.app_settings.public.dvt_app_settings import OOMGuardConfig
@@ -14,6 +16,12 @@ from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskTer
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 import config
+
+
+def _hearing_health() -> HeartbeatListenerHealth:
+    # Last traffic slightly in the past: the supervisor samples its clock before this.
+    now = time.time()
+    return HeartbeatListenerHealth(hearing_since=now - 3600.0, last_traffic_at=now - 1.0)
 
 
 class _FakeAsyncSession:
@@ -114,6 +122,7 @@ async def test_reconcile_cancel_requested_marks_canceled_for_user_hard_stop(monk
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     task = SimpleNamespace(
         task_id="task-1",
@@ -149,6 +158,7 @@ async def test_reconcile_cancel_requested_marks_error_for_oom_guard(monkeypatch)
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     task = SimpleNamespace(
         task_id="task-2",
@@ -182,7 +192,11 @@ async def test_reconcile_cancel_requested_marks_error_for_oom_guard(monkeypatch)
 async def test_user_stop_escalates_then_finishes_cancelled_without_worker_lost(monkeypatch):
     registry = TaskExecutionRegistry()
     scheduler = _FakeScheduler()
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     task = SimpleNamespace(
         task_id="task-stop",
         user_id="user-1",
@@ -224,7 +238,11 @@ async def test_stale_record_does_not_block_cancellation_owner(
 ):
     registry = TaskExecutionRegistry()
     scheduler = _FakeScheduler()
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     await registry.upsert(
         TaskExecutionRecord(
             task_id="task-cancel-owner",
@@ -281,7 +299,11 @@ async def test_stale_telemetry_alone_does_not_infer_child_loss_without_worker_lo
     worker = _FakeWorker(alive=True, worker_id="worker-live")
     scheduler = _FakeScheduler()
     scheduler.registry = _FakeWorkerRegistry(worker)
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     record = TaskExecutionRecord(
         task_id="task-live",
         worker_id="worker-live",
@@ -332,7 +354,11 @@ async def test_worker_dies_after_claim_before_first_telemetry(monkeypatch):
     worker = _FakeWorker(alive=False, worker_id="worker-dead")
     scheduler = _FakeScheduler()
     scheduler.registry = _FakeWorkerRegistry(worker)
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     task = SimpleNamespace(
         task_id="task-claimed",
         user_id="user-1",
@@ -375,9 +401,10 @@ async def test_orchestrator_restart_empty_registry_recovers_running_dead_worker(
     registry = TaskExecutionRegistry()
     scheduler = _FakeScheduler()
     scheduler.registry = _FakeWorkerRegistry(None)
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
-    supervisor._started_at -= (
-        config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC + 1.0
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     task = SimpleNamespace(
         task_id="task-restart",
@@ -415,7 +442,11 @@ async def test_terminal_task_is_not_reconciled_again_and_stale_telemetry_is_clea
     worker = _FakeWorker(alive=True, worker_id="worker-terminal")
     scheduler = _FakeScheduler()
     scheduler.registry = _FakeWorkerRegistry(worker)
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     await registry.upsert(
         TaskExecutionRecord(
             task_id="task-terminal",
@@ -472,7 +503,11 @@ async def test_nested_wait_capacity_reduction_hard_stops_newest_evicted_parent(m
             return workers
 
     scheduler.registry = _Registry()
-    supervisor = TaskExecutionSupervisor(registry=registry, scheduler=scheduler)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=_hearing_health,
+    )
     evicted = NestedWaitReservation(
         parent_task_id="parent-newest",
         child_task_id="child-newest",
@@ -503,6 +538,193 @@ async def test_nested_wait_capacity_reduction_hard_stops_newest_evicted_parent(m
     ]
 
 
+def _not_hearing_health_snapshots() -> list[HeartbeatListenerHealth]:
+    now = time.time()
+    timeout = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC
+    stale_after = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC
+    return [
+        # Disconnected, e.g. Valkey is down.
+        HeartbeatListenerHealth(hearing_since=None, last_traffic_at=None),
+        # Subscribed connection stopped delivering frames.
+        HeartbeatListenerHealth(
+            hearing_since=now - 3600.0,
+            last_traffic_at=now - stale_after - 1.0,
+        ),
+        # Hearing again, but not yet for a full heartbeat timeout (also after a restart).
+        HeartbeatListenerHealth(hearing_since=now - timeout + 2.0, last_traffic_at=now - 1.0),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot_index", [0, 1, 2])
+@pytest.mark.parametrize("worker_alive", [False, None])
+async def test_worker_loss_is_not_declared_while_heartbeat_listener_is_not_hearing(
+    monkeypatch,
+    snapshot_index,
+    worker_alive,
+):
+    registry = TaskExecutionRegistry()
+    scheduler = _FakeScheduler()
+    worker = None if worker_alive is None else _FakeWorker(alive=False, worker_id="worker-silent")
+    scheduler.registry = _FakeWorkerRegistry(worker)
+    health = _not_hearing_health_snapshots()[snapshot_index]
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=lambda: health,
+    )
+    task = SimpleNamespace(
+        task_id="task-silent",
+        user_id="user-1",
+        project_id="project-1",
+        mode=PipelineExecutionMode.FULL.value,
+        status=TaskExecutionStatus.RUNNING.value,
+        assigned_worker_id="worker-silent",
+        termination_reason=None,
+    )
+    finalize = AsyncMock(return_value=task)
+    facade = SimpleNamespace(
+        list_worker_owned_active=SimpleNamespace(execute=AsyncMock(return_value=(task,))),
+        finalize_reconciled=SimpleNamespace(execute=finalize),
+        release_nested_wait=SimpleNamespace(execute=AsyncMock()),
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+    publish = AsyncMock()
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.publish_task_terminal_event",
+        publish,
+    )
+
+    await supervisor._reconcile_stale_executions()
+
+    finalize.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_alive_worker_is_still_marked_busy_while_listener_is_not_hearing(monkeypatch):
+    registry = TaskExecutionRegistry()
+    worker = _FakeWorker(alive=True, worker_id="worker-live")
+    worker.is_busy = False
+    worker.active_task_id = None
+    scheduler = _FakeScheduler()
+    scheduler.registry = _FakeWorkerRegistry(worker)
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=lambda: HeartbeatListenerHealth(None, None),
+    )
+    task = SimpleNamespace(task_id="task-live", assigned_worker_id="worker-live")
+    facade = SimpleNamespace(
+        list_worker_owned_active=SimpleNamespace(execute=AsyncMock(return_value=(task,))),
+        finalize_reconciled=SimpleNamespace(execute=AsyncMock()),
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+
+    await supervisor._reconcile_stale_executions()
+
+    assert worker.is_busy is True
+    assert worker.active_task_id == "task-live"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener_hearing", [False, True])
+async def test_nested_wait_of_silent_worker_is_released_only_while_listener_hears(
+    monkeypatch,
+    listener_hearing,
+):
+    registry = TaskExecutionRegistry()
+    scheduler = _FakeScheduler()
+    scheduler.registry = _FakeWorkerRegistry(_FakeWorker(alive=False, worker_id="worker-silent"))
+    health = _hearing_health() if listener_hearing else _not_hearing_health_snapshots()[0]
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=lambda: health,
+    )
+    reservation = NestedWaitReservation(
+        parent_task_id="parent",
+        child_task_id="child",
+        origin_worker_id="worker-silent",
+        created_at=datetime.now(tz=UTC),
+    )
+    running = SimpleNamespace(status=TaskExecutionStatus.RUNNING.value)
+    gateway = SimpleNamespace(
+        list=AsyncMock(return_value=(reservation,)),
+        rebalance=AsyncMock(return_value=(reservation,)),
+    )
+    release = AsyncMock()
+    facade = SimpleNamespace(
+        nested_wait_gateway=gateway,
+        get_task=SimpleNamespace(execute=AsyncMock(return_value=running)),
+        release_nested_wait=SimpleNamespace(execute=release),
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+
+    await supervisor._reconcile_nested_wait_reservations()
+
+    if listener_hearing:
+        release.assert_awaited_once_with(parent_task_id="parent")
+        gateway.rebalance.assert_awaited_once_with(max_waiters=0)
+        assert len(scheduler.calls) == 1
+    else:
+        release.assert_not_awaited()
+        gateway.rebalance.assert_not_awaited()
+        assert scheduler.calls == []
+
+
+@pytest.mark.asyncio
+async def test_nested_wait_with_terminal_parent_is_released_while_listener_is_not_hearing(
+    monkeypatch,
+):
+    registry = TaskExecutionRegistry()
+    scheduler = _FakeScheduler()
+    scheduler.registry = _FakeWorkerRegistry(_FakeWorker(alive=True, worker_id="worker-a"))
+    supervisor = TaskExecutionSupervisor(
+        registry=registry,
+        scheduler=scheduler,
+        heartbeat_health=lambda: HeartbeatListenerHealth(None, None),
+    )
+    reservation = NestedWaitReservation(
+        parent_task_id="parent",
+        child_task_id="child",
+        origin_worker_id="worker-a",
+        created_at=datetime.now(tz=UTC),
+    )
+    tasks = {
+        "parent": SimpleNamespace(status=TaskExecutionStatus.ERROR.value),
+        "child": SimpleNamespace(status=TaskExecutionStatus.RUNNING.value),
+    }
+    gateway = SimpleNamespace(
+        list=AsyncMock(return_value=(reservation,)),
+        rebalance=AsyncMock(return_value=()),
+    )
+    release = AsyncMock()
+    facade = SimpleNamespace(
+        nested_wait_gateway=gateway,
+        get_task=SimpleNamespace(execute=AsyncMock(side_effect=lambda *, task_id: tasks[task_id])),
+        release_nested_wait=SimpleNamespace(execute=release),
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+
+    await supervisor._reconcile_nested_wait_reservations()
+
+    release.assert_awaited_once_with(parent_task_id="parent")
+    gateway.rebalance.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_apply_oom_guard_selects_task_with_max_rss_in_host_pressure_mode(monkeypatch):
     registry = TaskExecutionRegistry()
@@ -510,6 +732,7 @@ async def test_apply_oom_guard_selects_task_with_max_rss_in_host_pressure_mode(m
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     fake_session = _FakeAsyncSession()
 
@@ -566,6 +789,7 @@ async def test_apply_oom_guard_selects_worker_exceeding_percent_threshold(monkey
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     fake_session = _FakeAsyncSession()
 
@@ -623,6 +847,7 @@ async def test_apply_oom_guard_selects_worker_exceeding_absolute_threshold(monke
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
     fake_session = _FakeAsyncSession()
 
@@ -680,6 +905,7 @@ async def test_run_iteration_continues_when_one_step_fails(monkeypatch):
     supervisor = TaskExecutionSupervisor(
         registry=registry,
         scheduler=scheduler,
+        heartbeat_health=_hearing_health,
     )
 
     async def fake_get_stale(*_args, **_kwargs):

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import time
+from dataclasses import dataclass
 
 from redis import asyncio as redis
 from redis.exceptions import (
@@ -18,6 +19,14 @@ import config
 RECONNECT_DELAY_SEC = 1.0
 
 
+@dataclass(frozen=True)
+class HeartbeatListenerHealth:
+    """Wall-clock evidence that the subscribed connection is delivering frames."""
+
+    hearing_since: float | None
+    last_traffic_at: float | None
+
+
 class HeartbeatListener:
     def __init__(self) -> None:
         self._redis: redis.Redis | None = None
@@ -27,6 +36,27 @@ class HeartbeatListener:
         self._window_started_at: float | None = None
         self._messages_in_window = 0
         self._workers_in_window: set[str] = set()
+        self._hearing_since: float | None = None
+        self._last_traffic_at: float | None = None
+
+    def health(self) -> HeartbeatListenerHealth:
+        return HeartbeatListenerHealth(
+            hearing_since=self._hearing_since,
+            last_traffic_at=self._last_traffic_at,
+        )
+
+    def _record_traffic(self, received_at: float, *, subscribed: bool = False) -> None:
+        stale_after = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC
+        last_traffic_at = self._last_traffic_at
+        if (
+            # The client library can reconnect and subscribe again on its own. Heartbeats
+            # published before that confirmation may have been missed, however short the gap.
+            subscribed
+            or last_traffic_at is None
+            or not 0 <= received_at - last_traffic_at <= stale_after
+        ):
+            self._hearing_since = received_at
+        self._last_traffic_at = received_at
 
     def _create_redis(self) -> redis.Redis:
         return redis.Redis(
@@ -71,6 +101,8 @@ class HeartbeatListener:
         client = self._redis
         self._pubsub = None
         self._redis = None
+        self._hearing_since = None
+        self._last_traffic_at = None
 
         if pubsub is not None:
             with contextlib.suppress(Exception):
@@ -108,16 +140,45 @@ class HeartbeatListener:
 
     async def _listen(self) -> None:
         registry = get_worker_registry()
+        probe_interval = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_LISTENER_PROBE_INTERVAL_SEC
+        stale_after = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_LISTENER_STALE_AFTER_SEC
 
         while not self._shutdown_event.is_set():
             try:
                 await self._connect()
                 assert self._pubsub is not None
 
-                async for message in self._pubsub.listen():
+                # Loop timing uses the monotonic clock; health keeps time.time() so it
+                # is comparable with the registry's heartbeat received_at.
+                last_frame_mono = time.monotonic()
+                last_probe_mono = last_frame_mono
+                while True:
                     if self._shutdown_event.is_set():
                         return
-                    if message.get("type") != "message":
+                    now_mono = time.monotonic()
+                    if now_mono - last_frame_mono > stale_after:
+                        logger.warning(
+                            "Worker heartbeat subscription is silent; reconnecting",
+                            channel=config.CELERY.CELERY_HEARTBEAT_CHANNEL,
+                            silent_for_sec=now_mono - last_frame_mono,
+                        )
+                        break
+                    if now_mono - last_probe_mono >= probe_interval:
+                        # The PONG arrives on this subscribed connection, proving it
+                        # delivers frames even while no worker publishes heartbeats.
+                        await self._pubsub.ping()
+                        last_probe_mono = now_mono
+
+                    message = await self._pubsub.get_message(
+                        ignore_subscribe_messages=False,
+                        timeout=max(probe_interval - (now_mono - last_probe_mono), 0.05),
+                    )
+                    if message is None:
+                        continue
+                    last_frame_mono = time.monotonic()
+                    message_type = message.get("type")
+                    self._record_traffic(time.time(), subscribed=message_type == "subscribe")
+                    if message_type != "message":
                         continue
                     data = message.get("data")
                     try:
@@ -158,14 +219,6 @@ class HeartbeatListener:
                         raise
                     except Exception:
                         logger.exception("Failed to process heartbeat message")
-
-                if self._shutdown_event.is_set():
-                    return
-
-                logger.warning(
-                    "Worker heartbeat subscription ended unexpectedly; reconnecting",
-                    channel=config.CELERY.CELERY_HEARTBEAT_CHANNEL,
-                )
             except asyncio.CancelledError:
                 raise
             except (RedisConnectionError, RedisTimeoutError, OSError):

@@ -84,6 +84,27 @@ def terminal_status_for_termination_reason(
     )
 
 
+def heartbeat_absence_proves_worker_loss(
+    *,
+    now_ts: float,
+    hearing_since_ts: float | None,
+    last_traffic_ts: float | None,
+    heartbeat_timeout_sec: float,
+    listener_stale_after_sec: float,
+) -> bool:
+    """Tell whether a missing worker heartbeat is evidence that the worker is gone.
+
+    Absence counts only if the listener could have heard the heartbeat: its subscribed
+    connection is delivering frames right now, and it has been delivering without
+    interruption for at least one full heartbeat timeout.
+    """
+    if hearing_since_ts is None or last_traffic_ts is None:
+        return False
+    if not 0 <= now_ts - last_traffic_ts <= listener_stale_after_sec:
+        return False
+    return now_ts - hearing_since_ts >= heartbeat_timeout_sec
+
+
 def decide_nested_wait_reservation(
     *,
     origin_worker_id: str,
