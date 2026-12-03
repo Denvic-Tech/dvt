@@ -77,8 +77,10 @@ class ExtensionRuntimeRefresh:
         *,
         submit_reload: Callable[[], Future],
         on_refreshed: Callable[[], None],
-        on_failure: Callable[[str], NoReturn] = exit_unusable_idle_worker,
+        # May return when the process exits later; it is then called again on every tick.
+        on_failure: Callable[[str], object] = exit_unusable_idle_worker,
         clock: Callable[[], float] = time.monotonic,
+        may_resume: Callable[[], bool] = lambda: True,
     ) -> None:
         self.consumer = consumer
         self.queue_names = queue_names
@@ -86,6 +88,7 @@ class ExtensionRuntimeRefresh:
         self.on_refreshed = on_refreshed
         self.on_failure = on_failure
         self.clock = clock
+        self.may_resume = may_resume
         self.phase = "idle"
         self.deadline: float | None = None
         self.failure: str | None = None
@@ -244,7 +247,8 @@ class ExtensionRuntimeRefresh:
             if self._expired():
                 self._fail("replacement child did not become ready")
             return
-        resume_task_queues(self.consumer, self.queue_names)
+        if self.may_resume():
+            resume_task_queues(self.consumer, self.queue_names)
         self._retiring_children = ()
         self._set_phase("idle")
 

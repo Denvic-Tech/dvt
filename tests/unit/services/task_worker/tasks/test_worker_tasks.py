@@ -1,7 +1,11 @@
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 
+import pytest
+
+from services.task_worker import final_write, supervisor
 from services.task_worker.tasks import worker_tasks
 
 from src import enums
@@ -101,9 +105,9 @@ def _install_common(monkeypatch, *, facade, task=None, processor=None):
     )
     monkeypatch.setattr(worker_tasks, "run_task_telemetry_loop", _forever)
     monkeypatch.setattr(worker_tasks, "get_pipeline_processor", lambda **_kwargs: processor)
-    monkeypatch.setattr(worker_tasks, "on_task_success", AsyncMock())
-    monkeypatch.setattr(worker_tasks, "on_task_error", AsyncMock())
-    monkeypatch.setattr(worker_tasks, "on_task_canceled", AsyncMock())
+    monkeypatch.setattr(final_write, "on_task_success", AsyncMock())
+    monkeypatch.setattr(final_write, "on_task_error", AsyncMock())
+    monkeypatch.setattr(final_write, "on_task_canceled", AsyncMock())
     return processor
 
 
@@ -127,7 +131,7 @@ def test_handle_task_claims_runs_and_finalizes_success(monkeypatch):
     assert facade.finalize_task.calls == [
         {"task_id": "t1", "worker_id": worker_tasks.get_worker_id(), "status": "SUCCESS"}
     ]
-    worker_tasks.on_task_success.assert_awaited_once()
+    final_write.on_task_success.assert_awaited_once()
 
 
 def test_duplicate_delivery_skips_pipeline_after_rejected_claim(monkeypatch):
@@ -160,7 +164,7 @@ def test_processor_unsuccessful_finalizes_error(monkeypatch):
 
     assert facade.finalize_task.calls[-1]["status"] == "ERROR"
     assert facade.finalize_task.calls[-1]["message"] == "node failed"
-    worker_tasks.on_task_error.assert_awaited_once()
+    final_write.on_task_error.assert_awaited_once()
 
 
 def test_processor_exception_finalizes_error(monkeypatch):
@@ -187,7 +191,7 @@ def test_stop_during_task_finalizes_cancelled(monkeypatch):
         "status": "CANCELLED",
         "termination_reason": TaskTerminationReason.USER_STOP.value,
     }
-    worker_tasks.on_task_canceled.assert_awaited_once()
+    final_write.on_task_canceled.assert_awaited_once()
 
 
 def test_oom_cancellation_reason_finalizes_error_not_cancelled(monkeypatch):
@@ -203,8 +207,8 @@ def test_oom_cancellation_reason_finalizes_error_not_cancelled(monkeypatch):
         "status": "ERROR",
         "message": "Task terminated: OOM_GUARD",
     }
-    worker_tasks.on_task_error.assert_awaited_once()
-    worker_tasks.on_task_canceled.assert_not_awaited()
+    final_write.on_task_error.assert_awaited_once()
+    final_write.on_task_canceled.assert_not_awaited()
 
 
 def test_success_finalize_race_with_stop_becomes_cancelled(monkeypatch):
@@ -234,7 +238,7 @@ def test_success_finalize_race_with_stop_becomes_cancelled(monkeypatch):
     worker_tasks.handle_task({})
 
     assert any(call["status"] == "CANCELLED" for call in finalize.calls)
-    worker_tasks.on_task_canceled.assert_awaited_once()
+    final_write.on_task_canceled.assert_awaited_once()
 
 
 def test_graph_dirty_cleanup_only_after_success(monkeypatch):
@@ -245,7 +249,7 @@ def test_graph_dirty_cleanup_only_after_success(monkeypatch):
         graph_revision=7,
     )
     clear = AsyncMock()
-    monkeypatch.setattr(worker_tasks.project_crud, "clear_project_graph_dirty_if_revision", clear)
+    monkeypatch.setattr(final_write.project_crud, "clear_project_graph_dirty_if_revision", clear)
 
     class _Session:
         async def __aenter__(self): return self
@@ -326,3 +330,87 @@ def test_handle_task_drops_unreadable_payload_without_task_id(monkeypatch):
 
     assert facade.claim_task.calls == []
 
+
+
+# --- final write retries and hand-over ---------------------------------------------------------
+
+
+@pytest.fixture
+def handover_channel(monkeypatch):
+    channel = supervisor.ExecutionChannel.open()
+    # This test process plays the execution process of another MainProcess.
+    channel.owner_pid = os.getpid() + 1
+    monkeypatch.setattr(supervisor, "_channel", channel)
+    monkeypatch.setattr(worker_tasks, "_FINAL_WRITE_RETRY_PAUSES_SEC", (0.0, 0.0))
+    yield channel
+    os.close(channel.read_fd)
+    os.close(channel.write_fd)
+
+
+def _intents(channel) -> list[dict]:
+    return [record for record in channel.read_records() if record["kind"] == "intent"]
+
+
+def _database_down_after_running(facade, statuses: list[str]) -> None:
+    async def _down(**kwargs):
+        if "status" in kwargs:
+            statuses.append(kwargs["status"])
+        raise OSError("database is down")
+
+    facade.finalize_task.execute = _down
+    facade.cancellation.get_stop_reason = _down
+
+
+def test_success_that_cannot_be_written_is_handed_over_never_written_as_error(
+    monkeypatch, handover_channel
+):
+    facade = _facade()
+    statuses: list[str] = []
+    _database_down_after_running(facade, statuses)
+    _install_common(monkeypatch, facade=facade)
+
+    worker_tasks.handle_task({})
+
+    [record] = _intents(handover_channel)
+    assert (record["task_id"], record["pid"]) == ("t1", os.getpid())
+    assert record["outcome"] == "success"
+    assert "ERROR" not in statuses
+    final_write.on_task_error.assert_not_awaited()
+
+
+def test_crash_without_a_database_is_handed_over_with_its_message(monkeypatch, handover_channel):
+    facade = _facade()
+    statuses: list[str] = []
+    _database_down_after_running(facade, statuses)
+    _install_common(monkeypatch, facade=facade, processor=_Processor(error=RuntimeError("boom")))
+
+    worker_tasks.handle_task({})
+
+    [record] = _intents(handover_channel)
+    assert (record["outcome"], record["message"]) == ("crashed", "boom")
+    assert statuses == []
+
+
+def test_retry_after_an_ambiguous_commit_sends_the_event_without_hand_over(
+    monkeypatch, handover_channel
+):
+    facade = _facade()
+    attempts: list[str] = []
+
+    async def _finalize(**kwargs):
+        attempts.append(kwargs["status"])
+        if len(attempts) == 1:
+            raise OSError("connection lost during commit")
+        return False
+
+    facade.finalize_task.execute = _finalize
+    facade.get_task = _UseCase(SimpleNamespace(
+        status="SUCCESS", assigned_worker_id=worker_tasks.get_worker_id(), message=None
+    ))
+    _install_common(monkeypatch, facade=facade)
+
+    worker_tasks.handle_task({})
+
+    assert attempts == ["SUCCESS", "SUCCESS"]
+    final_write.on_task_success.assert_awaited_once()
+    assert _intents(handover_channel) == []

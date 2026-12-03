@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import queue
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from billiard.exceptions import WorkerLostError
 
 from services.task_worker import celery_app
 
@@ -418,52 +418,6 @@ def test_heartbeat_readiness_is_false_while_refresh_is_in_progress(monkeypatch) 
     assert celery_app._execution_consumer_is_ready() is False
 
 
-def test_main_process_worker_lost_signal_finalizes_authoritative_execution(monkeypatch) -> None:
-    events: list[tuple[str, str]] = []
-
-    async def _finalize(task_id: str) -> None:
-        events.append(("finalize", task_id))
-
-    class _Runner:
-        def run(self, coro):
-            return asyncio.run(coro)
-
-    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
-    monkeypatch.setattr(
-        celery_app,
-        "mark_execution_slot_idle",
-        lambda *, task_id=None: events.append(("idle", task_id)),
-    )
-    monkeypatch.setattr(celery_app, "get_async_runner", lambda: _Runner())
-    monkeypatch.setattr(celery_app, "_finalize_worker_lost_execution", _finalize)
-
-    celery_app._handle_execution_child_failure(
-        sender=SimpleNamespace(name="task_worker.handle_task"),
-        task_id="task-crashed",
-        exception=WorkerLostError("child exited with signal 9"),
-    )
-
-    assert events == [("idle", "task-crashed"), ("finalize", "task-crashed")]
-
-
-def test_main_process_intentional_or_regular_failure_is_not_worker_lost(monkeypatch) -> None:
-    events: list[str] = []
-    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
-    monkeypatch.setattr(
-        celery_app,
-        "mark_execution_slot_idle",
-        lambda **_kwargs: events.append("idle"),
-    )
-
-    celery_app._handle_execution_child_failure(
-        sender=SimpleNamespace(name="task_worker.handle_task"),
-        task_id="task-failed",
-        exception=RuntimeError("normal task failure"),
-    )
-
-    assert events == []
-
-
 def test_prefork_child_uses_only_fork_safe_initialization(monkeypatch) -> None:
     events: list[str] = []
 
@@ -832,3 +786,105 @@ def test_runtime_inspect_reports_idle_pool_without_creating_refresh(monkeypatch)
     assert result["refresh"]["pool_target_size"] == 1
     assert result["refresh"]["children"] == []
     assert celery_app._extension_parent_refresh is None
+
+
+def test_closing_worker_is_not_ready_and_starts_or_resumes_no_refresh(monkeypatch) -> None:
+    monkeypatch.setattr(celery_app, "is_closing", lambda: True)
+    monkeypatch.setattr(celery_app, "consumer_is_ready", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(celery_app, "_extension_parent_refresh", None)
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
+
+    assert celery_app._execution_consumer_is_ready() is False
+    assert celery_app._get_extension_parent_refresh(object()).may_resume() is False
+
+    get_refresh = MagicMock()
+    monkeypatch.setattr(celery_app, "_get_extension_parent_refresh", get_refresh)
+    result = celery_app._refresh_extension_runtime_control(
+        SimpleNamespace(consumer=object()), local_failures={}, generation=None
+    )
+    assert "closing" in result["ok"]
+    get_refresh.assert_not_called()
+
+
+def test_unclean_death_hook_cancels_both_task_queues(monkeypatch) -> None:
+    consumer = MagicMock()
+    monkeypatch.setattr(celery_app, "_worker_consumer", consumer)
+
+    celery_app._stop_taking_tasks()
+
+    names = celery_app._extension_queue_names()
+    consumer.app.amqp.queues.deselect.assert_called_once_with(names)
+    assert [call.args[0] for call in consumer.cancel_task_queue.call_args_list] == list(names)
+
+
+def test_stop_hook_deselects_and_cancels_every_queue_before_raising(monkeypatch) -> None:
+    consumer = MagicMock()
+    first_error = ConnectionError("connection is dropping")
+    consumer.cancel_task_queue.side_effect = [first_error, None]
+    monkeypatch.setattr(celery_app, "_worker_consumer", consumer)
+
+    with pytest.raises(ConnectionError) as raised:
+        celery_app._stop_taking_tasks()
+
+    assert raised.value is first_error
+    consumer.app.amqp.queues.deselect.assert_called_once()
+    assert consumer.cancel_task_queue.call_count == 2
+
+
+@pytest.mark.parametrize("owes_a_write", [True, False])
+def test_refresh_failure_exits_only_when_no_final_write_is_owed(monkeypatch, owes_a_write):
+    exits: list[str] = []
+    monkeypatch.setattr(celery_app, "close_when_settled", lambda _reason: owes_a_write)
+    monkeypatch.setattr(celery_app, "exit_unusable_idle_worker", exits.append)
+    monkeypatch.setattr(celery_app, "_extension_parent_refresh", None)
+
+    refresh = celery_app._get_extension_parent_refresh(object())
+    refresh.on_failure("reload timed out")
+
+    assert exits == ([] if owes_a_write else ["reload timed out"])
+
+
+def test_worker_exits_when_the_supervisor_cannot_start(monkeypatch) -> None:
+    class _Exited(BaseException):
+        pass
+
+    def _exit(reason: str):
+        raise _Exited(reason)
+
+    def _broken_ports(**_kwargs):
+        raise OSError("no file descriptors left")
+
+    runner = MagicMock()
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "DatabaseLostExecutionPorts", _broken_ports)
+    monkeypatch.setattr(celery_app, "exit_process", _exit)
+    monkeypatch.setattr(celery_app, "get_async_runner", lambda: runner)
+
+    with pytest.raises(_Exited, match="no file descriptors left"):
+        celery_app._init_worker_main(sender=object())
+    runner.run.assert_not_called()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_forked_execution_process_drops_handlers_queued_to_the_main_process() -> None:
+    queued_id = celery_app.logger.add(lambda _message: None, enqueue=True)
+    read_fd, write_fd = os.pipe()
+    try:
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked child
+            try:
+                celery_app._drop_inherited_queued_log_handlers()
+                remaining = set(celery_app.logger._core.handlers)
+                celery_app.logger.info("logged by the child")
+                celery_app.logger.complete()
+                os.write(write_fd, b"dropped" if queued_id not in remaining and remaining else b"kept")
+            finally:
+                os._exit(0)
+        os.waitpid(pid, 0)
+        os.close(write_fd)
+        assert os.read(read_fd, 16) == b"dropped"
+        assert queued_id in celery_app.logger._core.handlers
+    finally:
+        os.close(read_fd)
+        celery_app.logger.remove(queued_id)

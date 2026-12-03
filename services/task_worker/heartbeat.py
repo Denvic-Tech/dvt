@@ -7,8 +7,8 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from services.task_worker.deps.system_info_manager import get_sys_info
-from services.task_worker.execution_slot import get_execution_slot_snapshot
 from services.task_worker.helpers import get_worker_id
+from services.task_worker.supervisor import execution_slot_view
 
 from src.logger import logger
 from src.modules.task_execution.infra.transport.worker_heartbeat import HeartbeatPayload
@@ -74,7 +74,7 @@ class HeartbeatSender:
                     logger.exception("Failed to get system info for heartbeat")
                     system_info = None
 
-                execution_slot = get_execution_slot_snapshot(is_ready=self._is_ready())
+                execution_slot = execution_slot_view(is_ready=self._is_ready())
                 payload = HeartbeatPayload(
                     worker_id=get_worker_id(),
                     capabilities=[

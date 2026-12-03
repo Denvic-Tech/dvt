@@ -1,8 +1,14 @@
 import pytest
 
-from services.task_worker import heartbeat as heartbeat_module
-from services.task_worker.execution_slot import mark_execution_slot_busy, mark_execution_slot_idle
+from services.task_worker import heartbeat as heartbeat_module, supervisor
 from services.task_worker.schemas import HeartbeatPayload
+
+
+@pytest.fixture
+def record(monkeypatch) -> supervisor.ExecutionRecord:
+    record = supervisor.ExecutionRecord()
+    monkeypatch.setattr(supervisor, "_record", record)
+    return record
 
 
 async def _capture_single_heartbeat(monkeypatch, *, is_ready=True):
@@ -22,9 +28,7 @@ async def _capture_single_heartbeat(monkeypatch, *, is_ready=True):
 
 
 @pytest.mark.asyncio
-async def test_idle_heartbeat_reports_one_available_execution_slot(monkeypatch):
-    mark_execution_slot_idle()
-
+async def test_idle_heartbeat_reports_one_available_execution_slot(monkeypatch, record):
     payload = await _capture_single_heartbeat(monkeypatch)
 
     assert payload.active_task_id is None
@@ -33,12 +37,11 @@ async def test_idle_heartbeat_reports_one_available_execution_slot(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_busy_heartbeat_reports_active_task_and_no_available_slots(monkeypatch):
-    mark_execution_slot_busy("task-running")
-    try:
-        payload = await _capture_single_heartbeat(monkeypatch)
-    finally:
-        mark_execution_slot_idle(task_id="task-running")
+async def test_busy_heartbeat_reports_active_task_and_no_available_slots(monkeypatch, record):
+    record.accept(request_id="task-running", task_name="task_worker.handle_task", child_pid=7)
+    record.claim(task_id="task-running", child_pid=7)
+
+    payload = await _capture_single_heartbeat(monkeypatch)
 
     assert payload.active_task_id == "task-running"
     assert payload.is_busy is True
@@ -46,11 +49,23 @@ async def test_busy_heartbeat_reports_active_task_and_no_available_slots(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_idle_worker_without_ready_consumer_reports_no_capacity(monkeypatch):
-    mark_execution_slot_idle()
+async def test_idle_worker_without_ready_consumer_reports_no_capacity(monkeypatch, record):
     payload = await _capture_single_heartbeat(monkeypatch, is_ready=False)
     assert payload.active_task_id is None
     assert payload.is_busy is False
+    assert payload.available_slots == 0
+
+
+@pytest.mark.asyncio
+async def test_dependency_install_heartbeat_is_busy_without_an_active_task(monkeypatch, record):
+    record.accept(
+        request_id="celery-id", task_name="task_worker.install_extension_deps", child_pid=7
+    )
+
+    payload = await _capture_single_heartbeat(monkeypatch)
+
+    assert payload.active_task_id is None
+    assert payload.is_busy is True
     assert payload.available_slots == 0
 
 

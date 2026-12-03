@@ -1,15 +1,14 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import sys
 import time
 from typing import Any
 
 import redis
-from billiard.exceptions import WorkerLostError
 from celery import current_task
 from celery.signals import (
-    task_failure,
     worker_before_create_process,
     worker_init,
     worker_process_init,
@@ -25,15 +24,24 @@ from core.db.connect import close_clickhouse_pool_managers
 
 from services.task_worker.deps import get_extension_manager
 from services.task_worker.deps.pipeline_callbacks import close_redis_clients
-from services.task_worker.execution_slot import mark_execution_slot_idle
 from services.task_worker.extension_refresh import (
     ExtensionRuntimeRefresh,
     consumer_is_ready,
+    exit_unusable_idle_worker,
     pool_snapshot,
     resume_task_queues,
 )
 from services.task_worker.heartbeat import HeartbeatSender
 from services.task_worker.helpers import get_async_runner, get_worker_id
+from services.task_worker.supervisor import (
+    DatabaseLostExecutionPorts,
+    close_when_settled,
+    exit_process,
+    is_closing,
+    open_execution_channel,
+    start_supervisor,
+    stop_supervisor,
+)
 
 from src.db import AsyncSessionLocal, async_engine, engine
 from src.enums import ExtensionDepsStatus
@@ -56,7 +64,6 @@ from src.modules.extension_management.infra.dependency_bootstrap import (
 from src.modules.extension_management.infra.dependency_manager import (
     ExtensionDependencyManager,
 )
-from src.modules.task_execution.domain.types import TaskTerminationReason
 from src.runtime.async_runtime import shared_ws_forward
 from src.utils.waiting import wait_for_alembic_migrations, wait_for_db
 
@@ -637,6 +644,12 @@ def _resume_extension_refresh_queues(consumer) -> None:
     resume_task_queues(consumer, _extension_queue_names())
 
 
+def _exit_after_refresh_failure(reason: str) -> None:
+    """Exit at once unless the supervisor still owes a final write; then it exits later."""
+    if not close_when_settled(f"extension runtime refresh failed: {reason}"):
+        exit_unusable_idle_worker(reason)
+
+
 def _get_extension_parent_refresh(consumer) -> ExtensionRuntimeRefresh:
     global _extension_parent_refresh  # noqa: PLW0603 - Parent process runtime binding.
     if _extension_parent_refresh is None or _extension_parent_refresh.consumer is not consumer:
@@ -647,11 +660,16 @@ def _get_extension_parent_refresh(consumer) -> ExtensionRuntimeRefresh:
                 _ensure_extension_runtime_for_task_process_async(install_dependencies=False)
             ),
             on_refreshed=lambda: logger.info("Task worker warm extension runtime refreshed"),
+            on_failure=_exit_after_refresh_failure,
+            # A worker closing after an unclean death takes no task again.
+            may_resume=lambda: not is_closing(),
         )
     return _extension_parent_refresh
 
 
 def _execution_consumer_is_ready() -> bool:
+    if is_closing():
+        return False
     if _extension_parent_refresh is not None and _extension_parent_refresh.in_progress:
         return False
     return consumer_is_ready(
@@ -665,6 +683,8 @@ def _refresh_extension_runtime_control(state, local_failures=None, generation=No
     global _extension_child_report  # noqa: PLW0603 - Parent process runtime binding.
     if not _is_prefork_pool() or not _is_main_process():
         return {"ok": "extension runtime refresh is not required for this pool"}
+    if is_closing():
+        return {"ok": "worker is closing after an unclean execution process death"}
     if local_failures is not None:
         _extension_child_report = (
             # The message transport turns the tuples into lists.
@@ -751,6 +771,9 @@ def _prepare_log_bridge_before_child_fork(**_kwargs) -> None:
 
 @worker_init.connect
 def _init_extension_runtime_before_pool(**_kwargs) -> None:
+    if _is_prefork_pool() and _is_main_process():
+        # Before the pool exists: every execution process inherits the channel by fork.
+        open_execution_channel()
     try:
         _require_database_schema()
         # A failure stays non-fatal here: Celery logs it, and the per-task readiness
@@ -761,12 +784,63 @@ def _init_extension_runtime_before_pool(**_kwargs) -> None:
         engine.dispose()
 
 
+def _stop_taking_tasks() -> None:
+    """Runs on the hub thread when the worker closes; raises the first error at the end."""
+    consumer = _worker_consumer
+    if consumer is None:
+        return
+    names = _extension_queue_names()
+    errors: list[Exception] = []
+    # Deselect every queue first, so that a reconnect never consumes from one again.
+    try:
+        consumer.app.amqp.queues.deselect(names)
+    except Exception as exc:
+        errors.append(exc)
+    for name in names:
+        try:
+            consumer.cancel_task_queue(name)
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[0]
+
+
 @worker_ready.connect
 def _init_worker_main(sender=None, **_kwargs) -> None:
     global _worker_consumer  # noqa: PLW0603 - Worker ready signal.
     _worker_consumer = sender
+    if _is_prefork_pool():
+        try:
+            start_supervisor(
+                DatabaseLostExecutionPorts(celery_app=celery_app),
+                stop_taking_tasks=_stop_taking_tasks,
+            )
+        except Exception as exc:
+            # Celery only logs an exception raised here. Without the supervisor no finished
+            # task is reported and no final state can be handed over: let the restart
+            # policy try again.
+            exit_process(f"the task worker supervisor cannot start: {exc!r}")
     runner = get_async_runner()
     runner.run(_startup())
+
+
+def _drop_inherited_queued_log_handlers() -> None:
+    """Remove loguru handlers whose queue and writer thread belong to the MainProcess.
+
+    A process killed while it writes to such a queue leaves the queue's lock held for every
+    process that shares it. The execution process logs through the bridge sink instead,
+    added when its task starts. In a process that does not own the handler, loguru's
+    ``remove`` neither writes to the queue nor joins the writer thread.
+    """
+    pid = os.getpid()
+    # loguru has no public view of handler ownership.
+    for handler_id, handler in tuple(logger._core.handlers.items()):
+        if getattr(handler, "_enqueue", False) and handler._owner_process_pid != pid:
+            logger.remove(handler_id)
+            if handler_id == logger_db_sink.DB_SINK_HANDLER_ID:
+                # The sink object belongs to the MainProcess as well.
+                logger_db_sink.DB_SINK_HANDLER_ID = None
+                logger_db_sink.DB_SINK = None
 
 
 @worker_process_init.connect
@@ -777,6 +851,7 @@ def _init_worker_child(**_kwargs) -> None:
     ValueError: not enough values to unpack (expected 3, got 0)
     in celery.app.trace.fast_trace_task.
     """
+    _drop_inherited_queued_log_handlers()
     engine.dispose()
 
     # Так как dispose() у AsyncEngine возвращает корутину,
@@ -822,59 +897,6 @@ def _init_worker_child(**_kwargs) -> None:
     # Child must become "UP" quickly; sink init is done lazily inside task execution.
 
 
-async def _finalize_worker_lost_execution(task_id: str) -> None:
-    from src.modules.task_execution.facade import build_task_execution_facade
-
-    execution = build_task_execution_facade(celery_app=celery_app)
-    finalized = await execution.finalize_reconciled.execute(
-        task_id=task_id,
-        termination_reason=TaskTerminationReason.WORKER_LOST,
-        message="Celery execution child exited unexpectedly",
-    )
-    if finalized is None:
-        logger.info(
-            "WorkerLostError did not change authoritative task lifecycle",
-            task_id=task_id,
-        )
-        return
-    logger.error(
-        "Finalized task after unexpected Celery execution child loss",
-        task_id=task_id,
-        status=finalized.status,
-        termination_reason=finalized.termination_reason,
-    )
-
-
-@task_failure.connect
-def _handle_execution_child_failure(
-    *,
-    sender=None,
-    task_id: str | None = None,
-    exception: BaseException | None = None,
-    **_kwargs,
-) -> None:
-    """Handle prefork child loss in MainProcess without enabling Celery redelivery."""
-    if not _is_main_process():
-        return
-    if getattr(sender, "name", None) != "task_worker.handle_task":
-        return
-    if task_id is None or not isinstance(exception, WorkerLostError):
-        return
-
-    # SIGTERM-based STOP/HARD_STOP revocation is reported by Celery as Terminated
-    # and does not enter this signal branch. If a system kill races with an
-    # existing PostgreSQL termination reason, task_execution precedence remains
-    # authoritative in finalize_reconciled.
-    mark_execution_slot_idle(task_id=task_id)
-    try:
-        get_async_runner().run(_finalize_worker_lost_execution(task_id))
-    except Exception:
-        logger.exception(
-            "Failed to persist WORKER_LOST after Celery execution child loss",
-            task_id=task_id,
-        )
-
-
 @worker_process_shutdown.connect
 def _shutdown_worker_child(**_kwargs) -> None:
     runner = get_async_runner()
@@ -889,6 +911,7 @@ def _shutdown_worker_child(**_kwargs) -> None:
 
 @worker_shutdown.connect
 def _shutdown_worker_main(**_kwargs) -> None:
+    stop_supervisor()
     runner = get_async_runner()
     runner.run(_shutdown())
     runner.stop()

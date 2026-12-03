@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from pydantic import ValidationError
 
@@ -8,32 +9,41 @@ from services.task_worker.celery_app import (
     ensure_log_sinks_for_task_process,
     finalize_task_process_logging,
 )
-from services.task_worker.deps.pipeline_callbacks import (
-    on_task_canceled,
-    on_task_error,
-    on_task_success,
-)
+from services.task_worker.deps.pipeline_callbacks import on_task_error
 from services.task_worker.deps.pipeline_processor import get_pipeline_processor
-from services.task_worker.execution_slot import mark_execution_slot_busy, mark_execution_slot_idle
+from services.task_worker.final_write import (
+    OUTCOME_CRASHED,
+    OUTCOME_ERROR,
+    OUTCOME_SUCCESS,
+    OUTCOME_TERMINATED,
+    FinalWriteDeps,
+    TaskOutcome,
+    persist_task_outcome,
+)
 from services.task_worker.helpers import get_async_runner, get_worker_id
+from services.task_worker.supervisor import (
+    SupervisedRequest,
+    report_claimed,
+    report_finished,
+    report_intent,
+)
 from services.task_worker.task_cleanup import TaskExecutionCleanup, cleanup_tmp_partd_artifacts
 from services.task_worker.telemetry import run_task_telemetry_loop
 
-from src.crud import project as project_crud
 from src.db import AsyncSessionLocal
 from src.logger import logger
 from src.modules.app_settings.public import helpers as app_settings_helpers
 from src.modules.extension_management.infra.dependency_manager import (
     ExtensionDependencyManager,
 )
-from src.modules.task_execution.domain.policies import terminal_status_for_termination_reason
-from src.modules.task_execution.domain.types import TaskTerminationReason
 from src.modules.task_execution.facade import build_task_execution_facade
 from src.node_dsl import ExecutionSettings
-from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.internal import TaskInternal
 
 import config
+
+_FINAL_WRITE_ATTEMPT_TIMEOUT_SEC = 15.0
+_FINAL_WRITE_RETRY_PAUSES_SEC = (1.0, 2.0)
 
 
 def _run_in_loop(coro):
@@ -84,6 +94,68 @@ def _fail_unreadable_task(task_payload: object, error: ValidationError) -> None:
     log.error("Task payload is not valid for this worker", error=str(error))
 
 
+def _persist_final_state(
+    task: TaskInternal,
+    *,
+    execution,
+    worker_id: str,
+    outcome: TaskOutcome,
+    log,
+    context: dict,
+) -> None:
+    """Write the task's final state; hand it to the worker supervisor if PostgreSQL is away."""
+    deps = FinalWriteDeps(
+        execution=execution,
+        session_factory=AsyncSessionLocal,
+        worker_id=worker_id,
+        log=log,
+    )
+
+    async def _attempt(check_committed: bool) -> None:
+        with logger.contextualize(**context):
+            await asyncio.wait_for(
+                persist_task_outcome(
+                    outcome,
+                    task_id=task.task_id,
+                    task=task,
+                    deps=deps,
+                    check_committed=check_committed,
+                ),
+                timeout=_FINAL_WRITE_ATTEMPT_TIMEOUT_SEC,
+            )
+
+    pauses = (*_FINAL_WRITE_RETRY_PAUSES_SEC, None)
+    for attempt, pause in enumerate(pauses):
+        try:
+            # A failed attempt may still have committed; later attempts check the row.
+            _run_in_loop(_attempt(check_committed=attempt > 0))
+        except Exception as exc:
+            error = exc
+        else:
+            return
+        if pause is not None:
+            log.warning(
+                "Final state write failed; retrying",
+                outcome=outcome.kind,
+                retry_in_sec=pause,
+                error=str(error),
+            )
+            time.sleep(pause)
+
+    if report_intent(task.task_id, outcome):
+        log.error(
+            "Final state could not be written; handed over to the worker supervisor",
+            outcome=outcome.kind,
+            error=str(error),
+        )
+    else:
+        log.error(
+            "Final state could not be written and no worker supervisor can take it",
+            outcome=outcome.kind,
+            error=str(error),
+        )
+
+
 def _handle_task_payload(task: TaskInternal) -> None:
     worker_id = get_worker_id()
     execution = build_task_execution_facade(celery_app=celery_app)
@@ -95,64 +167,15 @@ def _handle_task_payload(task: TaskInternal) -> None:
     }
     log = logger.bind(**context)
 
-    async def _emit_terminal(status: str, message: str | None = None) -> None:
-        try:
-            if status == "SUCCESS":
-                await on_task_success(task)
-            elif status == "CANCELLED":
-                await on_task_canceled(task)
-            elif status == "ERROR":
-                await on_task_error(task, message or "Task execution failed")
-        except Exception:
-            log.exception("Failed to publish terminal task event after DB finalization")
-
-    async def _mark_success() -> bool:
-        with logger.contextualize(**context):
-            if not await execution.finalize_task.execute(
-                task_id=task.task_id,
-                worker_id=worker_id,
-                status="SUCCESS",
-            ):
-                return False
-            async with AsyncSessionLocal() as session:
-                if (
-                    task.mode == PipelineExecutionMode.FULL
-                    and task.changed_node_ids
-                    and task.graph_revision is not None
-                ):
-                    await project_crud.clear_project_graph_dirty_if_revision(
-                        session,
-                        project_id=task.project_id,
-                        graph_revision=task.graph_revision,
-                        node_ids=task.changed_node_ids,
-                    )
-                await session.commit()
-            await _emit_terminal("SUCCESS")
-            return True
-
-    async def _mark_error(message: str) -> bool:
-        with logger.contextualize(**context):
-            finalized = await execution.finalize_task.execute(
-                task_id=task.task_id,
-                worker_id=worker_id,
-                status="ERROR",
-                message=message,
-            )
-            if finalized:
-                await _emit_terminal("ERROR", message)
-            return finalized
-
-    async def _mark_cancelled(reason: str) -> bool:
-        with logger.contextualize(**context):
-            finalized = await execution.finalize_task.execute(
-                task_id=task.task_id,
-                worker_id=worker_id,
-                status="CANCELLED",
-                termination_reason=reason,
-            )
-            if finalized:
-                await _emit_terminal("CANCELLED")
-            return finalized
+    def _persist(outcome: TaskOutcome) -> None:
+        _persist_final_state(
+            task,
+            execution=execution,
+            worker_id=worker_id,
+            outcome=outcome,
+            log=log,
+            context=context,
+        )
 
     async def _prepare_task() -> bool:
         with logger.contextualize(**context):
@@ -164,15 +187,13 @@ def _handle_task_payload(task: TaskInternal) -> None:
     async def _current_cancellation_reason() -> str | None:
         return await execution.cancellation.get_stop_reason(task_id=task.task_id)
 
-    slot_owned = False
     with logger.contextualize(**context):
         try:
             if not _run_in_loop(_prepare_task()):
                 log.info(f"Skipping non-claimable task ID={task.task_id}")
                 return
 
-            mark_execution_slot_busy(task.task_id)
-            slot_owned = True
+            report_claimed(task.task_id)
 
             # Claim first so runtime/readiness failures have an authoritative
             # worker owner and can be persisted as ERROR. Pipeline execution
@@ -218,10 +239,7 @@ def _handle_task_payload(task: TaskInternal) -> None:
                             execution_settings=execution_settings,
                         )
                         result = await processor.process()
-                        # Close the race where STOP commits after the last node but
-                        # before the watcher has observed the notification/poll.
-                        if cancellation_reason["value"] is None:
-                            cancellation_reason["value"] = await _current_cancellation_reason()
+                        # A STOP the watcher has not seen yet is read by the final write.
                         return result, cancellation_reason["value"]
                     finally:
                         await TaskExecutionCleanup().execute(
@@ -231,55 +249,23 @@ def _handle_task_payload(task: TaskInternal) -> None:
 
             result, cancellation_reason = _run_in_loop(_run_task())
             if cancellation_reason is not None:
-                terminal_status = terminal_status_for_termination_reason(cancellation_reason)
-                if terminal_status == "ERROR":
-                    _run_in_loop(_mark_error(f"Task terminated: {cancellation_reason}"))
-                    log.warning(
-                        f"Task ID={task.task_id} terminated with failure reason={cancellation_reason}"
-                    )
-                else:
-                    _run_in_loop(_mark_cancelled(cancellation_reason))
-                    log.info(f"Task ID={task.task_id} cancelled cooperatively")
-                return
-
-            if result is None:
+                outcome = TaskOutcome(OUTCOME_TERMINATED, reason=cancellation_reason)
+            elif result is None:
                 log.info(f"Skipping task whose RUNNING transition was rejected ID={task.task_id}")
                 return
-
-            if result.success:
-                if _run_in_loop(_mark_success()):
-                    log.success(f"Task ID={task.task_id} done successfully")
-                    return
-
-                # SUCCESS is intentionally rejected from CANCEL_REQUESTED. Re-read
-                # PostgreSQL so a STOP racing with finalization becomes CANCELLED.
-                late_reason = _run_in_loop(_current_cancellation_reason())
-                if late_reason is not None and _run_in_loop(_mark_cancelled(late_reason)):
-                    log.info(f"Task ID={task.task_id} cancelled during success finalization")
-                    return
-                log.warning(f"Task ID={task.task_id} terminal SUCCESS transition was rejected")
-                return
-
-            error_message = result.error_message or "Task processing finished unsuccessfully"
-            _run_in_loop(_mark_error(error_message))
-            log.error(f"Task ID={task.task_id} done unsuccessfully")
-
+            elif result.success:
+                outcome = TaskOutcome(OUTCOME_SUCCESS)
+            else:
+                outcome = TaskOutcome(
+                    OUTCOME_ERROR,
+                    message=result.error_message or "Task processing finished unsuccessfully",
+                )
         except Exception as exc:
-            try:
-                reason = _run_in_loop(_current_cancellation_reason())
-                if reason in {
-                    TaskTerminationReason.USER_STOP.value,
-                    TaskTerminationReason.USER_HARD_STOP.value,
-                }:
-                    _run_in_loop(_mark_cancelled(reason))
-                else:
-                    _run_in_loop(_mark_error(str(exc)))
-            except Exception:
-                log.exception("Failed to persist task terminal state in DB")
+            _persist(TaskOutcome(OUTCOME_CRASHED, message=str(exc)))
             log.exception("Task crashed in celery worker")
-        finally:
-            if slot_owned:
-                mark_execution_slot_idle(task_id=task.task_id)
+            return
+
+        _persist(outcome)
 
 
 def _run_with_new_loop(coro):
@@ -292,7 +278,11 @@ def _coerce_task(payload: TaskInternal | dict) -> TaskInternal:
     return TaskInternal.model_validate(payload)
 
 
-@celery_app.task(name="task_worker.handle_task", queue=config.CELERY.CELERY_TASKS_QUEUE)
+@celery_app.task(
+    name="task_worker.handle_task",
+    queue=config.CELERY.CELERY_TASKS_QUEUE,
+    Request=SupervisedRequest,
+)
 def handle_task(task_payload: TaskInternal | dict) -> None:
     try:
         ensure_log_sinks_for_task_process()
@@ -306,9 +296,14 @@ def handle_task(task_payload: TaskInternal | dict) -> None:
         # Safety net for failures before the task-scoped cleanup object is created.
         cleanup_tmp_partd_artifacts()
         finalize_task_process_logging()
+        report_finished(handle_task.request.id)
 
 
-@celery_app.task(name="task_worker.install_extension_deps", queue=config.CELERY.CELERY_DEPS_QUEUE)
+@celery_app.task(
+    name="task_worker.install_extension_deps",
+    queue=config.CELERY.CELERY_DEPS_QUEUE,
+    Request=SupervisedRequest,
+)
 def install_extension_deps(payload: dict) -> None:
     """Install dependencies for one extension in the one-slot worker container."""
     ensure_log_sinks_for_task_process()
@@ -318,6 +313,7 @@ def install_extension_deps(payload: dict) -> None:
     if not extension_name:
         log.error("Missing extension_name in payload")
         finalize_task_process_logging()
+        report_finished(install_extension_deps.request.id)
         return
 
     try:
@@ -332,3 +328,4 @@ def install_extension_deps(payload: dict) -> None:
         raise
     finally:
         finalize_task_process_logging()
+        report_finished(install_extension_deps.request.id)

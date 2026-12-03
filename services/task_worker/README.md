@@ -67,12 +67,64 @@ SIGKILL и ждёт удаления ещё 5 секунд. Таймауты в�
 
 STOP не проходит через очередь Celery: после текущей node worker видит `CANCEL_REQUESTED` и не запускает следующую.
 
+## MainProcess supervisor
+In `prefork` mode the MainProcess keeps its own record of the running request (`supervisor.py`)
+and shares no lock with the execution process (child). A request is marked busy in Celery's
+`on_accepted` hook (for any task, including an extension dependency install); `active_task_id`
+appears after the claim in PostgreSQL. The child reports its claim, the end of the task and a
+result it could not write as short JSON records (up to 4096 bytes) through a pipe created before
+the pool starts. A separate thread, `task-worker-supervisor`, reads the records. It has its own
+event loop, its own PostgreSQL connection (`NullPool`; connect, statement and lock timeouts; TCP
+keepalive and `tcp_user_timeout`) and its own Valkey client; it does not use the shared engine,
+`AsyncSessionLocal` or the shared event client.
+
+The final state of a task is written by the function in `final_write.py`; both the child and the
+supervisor call it with their own dependencies. The child makes up to three attempts (pauses of 1
+and 2 seconds; an attempt is cancelled after 15 seconds, but closing a broken connection can take
+longer). An attempt that failed may still have committed, so when `finalize` rejects a later
+attempt, the task row is checked and the result counts as written if the row already holds the
+intended status. If PostgreSQL never answered, the child hands the result to the supervisor (an
+`intent` record) and ends the task; a successful task is never written as `ERROR` with a database
+error text. The supervisor repeats the write (an attempt is cancelled after 15 seconds; its TCP
+settings drop a silent connection after about 15 seconds; pauses from 1 to 10 seconds) until
+PostgreSQL answers, then sends the terminal event. A failure to clear the changed-node marks
+after `SUCCESS` is only logged and does not prevent the event.
+
+If the child dies uncleanly, the worker stops taking tasks at once and publishes its heartbeat
+without a free slot. An unclean death is a `WorkerLostError` (for example a kernel SIGKILL), and
+also `Terminated` after a revoke-terminate (STOP/HARD_STOP by SIGTERM) if the Celery task function
+did not reach the end of its `finally`: the Orchestrator repeats SIGTERM, and a repeated signal or
+an OOM kill ends the process in the middle of its cleanup. For `WorkerLostError` the supervisor
+writes `WORKER_LOST` for the task (only if this process had claimed it) and sends the event,
+retrying without a time limit while the database is unavailable; for `Terminated` the final state
+is left to the Orchestrator. When every write has been answered, no request runs and Celery holds
+no request, the process writes one line to stderr and exits with code `70`;
+`restart: unless-stopped` starts a clean container. Reason: the dead child may have left locks
+held that it shares with the MainProcess (the log bridge queue, loguru handlers with
+`enqueue=True`). For the same reason the supervisor thread writes only to stderr after an unclean
+death, and the child removes, at its start, the inherited loguru handlers that write to
+MainProcess queues and logs through the bridge. A SIGTERM after which the task finished its
+`finally` normally is not an unclean death. If the supervisor cannot be built or started, the
+worker exits with code `70` at start. If an extension refresh fails while the supervisor still
+owes a final write, the worker closes in the same way and exits only after that write.
+
+Limit: on a normal container stop (warm shutdown) or a death of the MainProcess itself, a result
+handed to the supervisor and not yet written is lost; the Orchestrator then finalizes that task
+as `WORKER_LOST`.
+
+On native Windows (`solo`) there is no supervisor: a result that could not be written is lost,
+and a lost process is not written as `WORKER_LOST`.
+
 ## Heartbeat
 Celery worker регулярно публикует heartbeat в Valkey канал `CELERY_HEARTBEAT_CHANNEL`.
 Формат payload соответствует `src/modules/task_execution/infra/transport/worker_heartbeat.py` и сериализуется в JSON.
 Свободный слот публикуется только при готовом соединении с брокером, обеих подписках,
 готовом execution child и отсутствии refresh. Отсутствие активной задачи само по себе
 не означает готовность воркера.
+A worker that is closing after an unclean death of its execution process publishes no free slot
+either. The worker is busy from the moment Celery hands a request to the child (including an
+extension dependency install); `active_task_id` is set only after the task is claimed in
+PostgreSQL.
 
 Read-only Celery inspect-команда `dvt_runtime_state` возвращает готовность и подписки,
 этап refresh, категорию отказа, целевой размер пула, число запросов и PID/готовность детей,
@@ -91,6 +143,11 @@ Payload задач, конфигурация подключений и секр�
 два окна раннего SIGTERM и ребёнок, игнорирующий SIGTERM. Каждый сценарий проверяет
 возврат подписок и выполнение следующего pool job. Внешние БД/брокер для них не нужны;
 полный dispatch и загрузка расширений проверяются существующим Docker integration suite.
+`test_supervisor_prefork.py` kills a running child with SIGKILL in the same way and checks that
+the worker takes no new task, writes the final state of the lost task and only then calls the
+exit. A second scenario checks revoke-terminate: a single SIGTERM whose `finally` completes does
+not close the worker, and a SIGKILL in the middle of a slow `finally` closes it without a
+`WORKER_LOST` write.
 
 ## Конфигурация
 Основные переменные окружения (см. `config.py`/`config_prod.py`):
