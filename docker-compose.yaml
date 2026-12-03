@@ -22,6 +22,7 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
+    oom_score_adj: ${DVT_STORE_OOM_SCORE_ADJ:--500}
     networks:
       - dvt-net
 
@@ -46,6 +47,7 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+    oom_score_adj: ${DVT_STORE_OOM_SCORE_ADJ:--500}
     networks:
       - dvt-net
 
