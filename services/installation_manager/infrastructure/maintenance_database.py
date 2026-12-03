@@ -24,6 +24,7 @@ NO_ACTIVE_PARENT = f"NOT EXISTS ({PARENT} AND parent.status NOT IN {TERMINAL})"
 # A prepared child normally gets admitted within moments, even after its parent has finished.
 # One that is still not admitted this long after its last change has lost its enqueue command.
 ORPHAN_CHILD_GRACE = "60 seconds"
+BLOCKING_TASKS_LIMIT = 20
 
 
 def close_sql(operation_id: UUID) -> str:
@@ -79,6 +80,19 @@ SELECT CASE WHEN frozen THEN 'frozen' ELSE (
 )::text END FROM task_admission_control
 WHERE singleton = 1 AND operation_id = '{operation}';
 COMMIT;
+"""
+
+
+def blocking_tasks_sql() -> str:
+    """One line per unfinished task, oldest first, for the operator of a timed-out drain."""
+    return f"""
+SELECT format(
+    '%s  %s  source=%s  project=%s  worker=%s  queued %s min ago',
+    task_id, status, source, project_id, COALESCE(assigned_worker_id, '-'),
+    floor(extract(epoch FROM CURRENT_TIMESTAMP - queued_at) / 60)::int
+)
+FROM tasks WHERE status NOT IN {TERMINAL}
+ORDER BY queued_at, task_id LIMIT {BLOCKING_TASKS_LIMIT};
 """
 
 

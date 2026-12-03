@@ -24,6 +24,8 @@ from ..domain.release_manifest import StagingError, canonical_json, strict_json
 from ..host_bootstrap import atomic_write, safe_path
 from ..infrastructure.maintenance_archive import create_copy, preflight
 from ..infrastructure.maintenance_database import (
+    BLOCKING_TASKS_LIMIT,
+    blocking_tasks_sql,
     close_sql,
     drain_sql,
     frozen_sql,
@@ -42,6 +44,22 @@ DRAIN_SECONDS = 300
 DRAIN_POLL_SECONDS = 2
 ARTIFACT_LIMIT = 256 * 1024
 MAINTENANCE_STAGES = (OperationStage.PREPARED, OperationStage.MAINTENANCE, OperationStage.BACKUP)
+
+
+def _log_blocking_tasks(host, pg: str) -> None:
+    """Name the tasks a timed-out drain is waiting for; never changes the outcome."""
+    try:
+        blocking = host.sql(pg, blocking_tasks_sql())
+    except Exception as exc:
+        logger.warning("The blocking tasks could not be listed: %s", exc)
+        return
+    if blocking:
+        logger.warning(
+            "Tasks that block maintenance (oldest first, at most %s). "
+            "Stop them in DVT or wait for them:\n%s",
+            BLOCKING_TASKS_LIMIT,
+            blocking,
+        )
 
 
 def _read(path: Path) -> dict | None:
@@ -176,6 +194,7 @@ class MaintenanceBackup:
                                 "Maintenance wait elapsed: %s tasks remain. Extend or defer.",
                                 status,
                             )
+                            _log_blocking_tasks(host, pg)
                             return
                         time.sleep(DRAIN_POLL_SECONDS)
                 elif defer or extend:

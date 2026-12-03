@@ -19,6 +19,7 @@ from sqlmodel import Session
 from usrak.core.security import hash_password
 
 from services.installation_manager.infrastructure.maintenance_database import (
+    blocking_tasks_sql,
     close_sql,
     drain_sql,
     reopen_sql,
@@ -1069,6 +1070,12 @@ async def test_maintenance_fails_unadmitted_child_of_finished_parent_after_grace
         # A freshly prepared child may still be admitted, so maintenance keeps waiting.
         assert _maintenance_sql(test_db_engine, drain_sql(operation)) != "frozen"
         assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.PENDING
+        # The operator of a timed-out drain is told which task it waits for.
+        blocking = _maintenance_sql(test_db_engine, blocking_tasks_sql()).splitlines()
+        child_line = next(line for line in blocking if line.startswith(child.task_id))
+        assert "PENDING" in child_line
+        assert f"project={project_id}" in child_line
+        assert not any(line.startswith(parent.task_id) for line in blocking)
 
         with test_db_engine.begin() as connection:
             connection.exec_driver_sql(
