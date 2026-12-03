@@ -1,11 +1,12 @@
 import asyncio
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 
 from celery import Celery
+from sqlalchemy import case, update
 from sqlmodel import select
 
 from src.db.session import AsyncSessionLocal
@@ -17,6 +18,7 @@ from src.modules.extension_management.domain.policies import (
     extension_readiness_reasons,
 )
 from src.modules.extension_management.infra.db_models import ExtensionRecord
+from src.modules.extension_management.infra.errors import stage_error
 from src.modules.extension_management.infra.identity import resolve_record
 from src.modules.extension_management.infra.packages.dependencies import (
     build_extension_pip_install_command,
@@ -24,6 +26,8 @@ from src.modules.extension_management.infra.packages.dependencies import (
 )
 
 import config
+
+_DEPENDENCY_ERROR_PREFIX = "Dependency installation failed:"
 
 
 @dataclass
@@ -87,9 +91,17 @@ class ExtensionDependencyManager:
                 )
                 return False
 
-            if extension.deps_status == status:
+            # A recorded installation error describes an attempt that has now succeeded.
+            stale_error = bool(
+                status == ExtensionDepsStatus.READY
+                and extension.error_message
+                and extension.error_message.startswith(_DEPENDENCY_ERROR_PREFIX)
+            )
+            if extension.deps_status == status and not stale_error:
                 return True
             extension.deps_status = status
+            if stale_error:
+                extension.error_message = None
             extension.updated_at = datetime.now(UTC)
             session.add(extension)
             logger.debug(
@@ -98,6 +110,65 @@ class ExtensionDependencyManager:
                 status=status,
             )
             return True
+
+    async def settle_installing_status(
+        self,
+        extension_name: str,
+        *,
+        installed_at: datetime | None,
+        error_message: str | None,
+    ) -> bool:
+        """Finish an installation that is still ``INSTALLING`` with one worker's local result.
+
+        Homogeneous workers share one status, so one worker's result stands for all of them.
+        The write applies only while the record is still ``INSTALLING`` for the same
+        installation (``installed_at``): a ``READY`` or ``ERROR`` record and a newer
+        installation are never touched. An installation that started less than
+        ``INSTALLING_SETTLE_GRACE_SEC`` ago is left alone too: the Gateway may still be
+        working on it, and ``READY`` must not be published before its migrations ran.
+
+        Returns:
+            True if this call changed the status.
+        """
+        if installed_at is not None:
+            started_at = installed_at if installed_at.tzinfo else installed_at.replace(tzinfo=UTC)
+            grace = timedelta(seconds=config.EXTENSIONS.INSTALLING_SETTLE_GRACE_SEC)
+            if datetime.now(UTC) - started_at < grace:
+                return False
+        values: dict[str, object] = {
+            "deps_status": (
+                ExtensionDepsStatus.READY if error_message is None else ExtensionDepsStatus.ERROR
+            ),
+            "updated_at": datetime.now(UTC),
+        }
+        if error_message is not None:
+            values["error_message"] = stage_error(
+                _DEPENDENCY_ERROR_PREFIX.removesuffix(":"), error_message,
+            )
+        else:
+            # A recorded installation error describes an attempt that has now succeeded.
+            values["error_message"] = case(
+                (ExtensionRecord.error_message.startswith(_DEPENDENCY_ERROR_PREFIX), None),
+                else_=ExtensionRecord.error_message,
+            )
+        async with AsyncSessionLocal() as session, session.begin():
+            result = await session.execute(
+                update(ExtensionRecord)
+                .where(
+                    ExtensionRecord.name == extension_name,
+                    ExtensionRecord.deps_status == ExtensionDepsStatus.INSTALLING,
+                    ExtensionRecord.installed_at == installed_at,
+                )
+                .values(**values)
+            )
+        settled = bool(result.rowcount)
+        if settled:
+            logger.info(
+                "Extension dependency installation settled by a worker",
+                extension_name=extension_name,
+                status=values["deps_status"],
+            )
+        return settled
 
     async def install_dependencies(
         self, extension_name: str, *, publish_status: bool = True,
@@ -196,56 +267,33 @@ class ExtensionDependencyManager:
                 error_message=str(exc),
             )
 
-    def broadcast_install_task(self, extension_name: str) -> int:
-        """Отправляет задачу на установку зависимостей каждому активному воркеру.
+    def send_install_task(self, extension_name: str) -> bool:
+        """Queue one dependency installation task for whichever worker takes it first.
 
-        Args:
-            extension_name: Имя расширения для установки.
+        The task is sent whether or not a worker is running: it waits in the queue. The
+        worker that runs it publishes the shared status; every other worker installs the
+        dependencies locally before its next task.
 
         Returns:
-            Количество воркеров, которым отправлена задача.
+            True if the task was sent.
         """
         if self._celery_client is None:
-            logger.error(
-                "Cannot broadcast install task: Celery client not initialized",
-            )
-            return 0
+            logger.error("Cannot send install task: Celery client not initialized")
+            return False
 
         try:
-            # Получаем список активных воркеров
-            i = self._celery_client.control.inspect()
-            active_workers = i.active()
-
-            if not active_workers:
-                logger.warning("No active workers found to broadcast extension deps install")
-                return 0
-
-            sent_count = 0
-            for worker_name in active_workers:
-                try:
-                    self._celery_client.send_task(
-                        "task_worker.install_extension_deps",
-                        args=[{"extension_name": extension_name}],
-                        queue=config.CELERY.CELERY_DEPS_QUEUE,
-                        exchange=config.CELERY.CELERY_DEPS_EXCHANGE,
-                        routing_key=config.CELERY.CELERY_DEPS_QUEUE,
-                        destination=[worker_name],  # Отправка конкретному воркеру
-                    )
-                    logger.debug(f"Sent extension deps install task to worker {worker_name}")
-                    sent_count += 1
-                except Exception as exc:
-                    logger.warning(
-                        f"Failed to send extension deps install task to worker {worker_name}: {exc}"
-                    )
-
-        except Exception:
-            logger.exception(
-                "Failed to broadcast extension deps install",
+            self._celery_client.send_task(
+                "task_worker.install_extension_deps",
+                args=[{"extension_name": extension_name}],
+                queue=config.CELERY.CELERY_DEPS_QUEUE,
+                exchange=config.CELERY.CELERY_DEPS_EXCHANGE,
+                routing_key=config.CELERY.CELERY_DEPS_QUEUE,
             )
-            return 0
-        else:
-            logger.info(f"Broadcasted extension deps install to {sent_count} workers")
-            return sent_count
+        except Exception:
+            logger.exception("Failed to send extension deps install task")
+            return False
+        logger.info(f"Sent extension deps install task for '{extension_name}'")
+        return True
 
     async def check_extensions_availability(
         self,

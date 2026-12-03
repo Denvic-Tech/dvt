@@ -24,6 +24,9 @@ from src.modules.extension_management.infra.catalog import (
     runtime_target,
 )
 from src.modules.extension_management.infra.db_models import ExtensionRecord
+from src.modules.extension_management.infra.dependency_bootstrap import (
+    local_dependency_failures,
+)
 from src.modules.extension_management.infra.errors import stage_error
 from src.modules.extension_management.infra.migrations import ExtensionMigrationManager
 from src.modules.extension_management.infra.packages.deletion_queue import (
@@ -383,7 +386,7 @@ class ExtensionManager:
             await self.install_manager.install_requirements(install_root, offline_only=offline_only)
             await asyncio.to_thread(self.migration_manager.upgrade, manifest)
             await self._refresh_runtime(strict_names=frozenset({extension.name}))
-            self.install_manager._broadcast_extension_deps_install(extension.name)
+            self.install_manager._request_extension_deps_install(extension.name)
             self.install_manager.commit_install_swap(swap)
             logger.debug(
                 "Extension '{}' installed successfully with version='{}'",
@@ -639,6 +642,9 @@ class ExtensionManager:
         strict_names: frozenset[str] = frozenset(),
     ):
         records = records if records is not None else await self.list_extensions()
+        # An extension this container could not install is left out here only: importing it
+        # would fail and write a runtime error to the record that every container shares.
+        locally_failed = local_dependency_failures()
         specs = [
             ExtensionRuntimeSpec(
                 name=item.name, root_dir=Path(item.install_path),
@@ -648,6 +654,7 @@ class ExtensionManager:
             if item.is_installed
             and item.is_enabled
             and item.install_path
+            and item.name not in locally_failed
             and (
                 not getattr(item, "error_message", None)
                 or self._has_retryable_node_runtime_error(

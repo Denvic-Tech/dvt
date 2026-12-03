@@ -133,6 +133,11 @@ class EXTENSIONS:
         "EXTENSION_PACKAGE_MAX_COMPRESSION_RATIO", 200
     )
     PACKAGE_STAGE_TTL_SEC = _get_positive_int_env("EXTENSION_PACKAGE_STAGE_TTL_SEC", 3600)
+    # A worker finishes an installation that is still INSTALLING only after this long: until
+    # then the Gateway may still be installing it (packages, migrations, runtime check).
+    INSTALLING_SETTLE_GRACE_SEC = _get_positive_int_env(
+        "EXTENSION_INSTALLING_SETTLE_GRACE_SEC", 600
+    )
 
     if not DISTRIBUTOR_URL:
         DISTRIBUTOR_URL = __default_distributor_url

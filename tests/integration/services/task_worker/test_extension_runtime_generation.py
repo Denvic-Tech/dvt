@@ -62,12 +62,12 @@ async def test_process_runtime_reloads_registry_only_when_extension_generation_c
         assert session is not None
         return _Manager()
 
-    async def _deps(**_kwargs):
-        return None
+    async def _deps(_names):
+        return {}
 
     monkeypatch.setattr(worker_runtime, "AsyncSessionLocal", factory)
     monkeypatch.setattr(worker_runtime, "get_extension_manager", _manager)
-    monkeypatch.setattr(worker_runtime, "ensure_extension_deps_installed", _deps)
+    monkeypatch.setattr(worker_runtime, "install_local_extension_deps", _deps)
     monkeypatch.setattr(worker_runtime, "_extension_runtime_initialized", True)
     monkeypatch.setattr(worker_runtime, "_extension_runtime_generation", ())
 
