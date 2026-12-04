@@ -6,6 +6,7 @@ from src.schemas.http.common import CommonResponse
 from src.schemas.http.project_variable import ProjectVariableBase
 
 from ...domain.types import TaskExecutionStatus, TaskSource
+from ..http_termination_detail import TaskTerminationDetailSchema
 
 
 class TaskCreateRequest(BaseModel):
@@ -25,3 +26,12 @@ class TaskInfo(BaseModel):
     started_at: datetime | None = Field(None, description="Task processing started time")
     message: str | None = Field(None, description="Optional task's message")
     source: TaskSource = Field(..., description="Task source")
+    termination_reason: str | None = Field(
+        None, description="Reason for task termination if applicable"
+    )
+    termination_detail: TaskTerminationDetailSchema | None = Field(
+        None, description="How the task was terminated, when recorded"
+    )
+    memory_peak_bytes: int | None = Field(
+        None, description="Peak working memory of the whole worker container during the task"
+    )

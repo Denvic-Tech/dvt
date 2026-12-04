@@ -5,6 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.enums import RetryBackoff
 from src.modules.project.domain import ProjectScheduleRunStatus
 from src.modules.task_execution.domain.types import TaskExecutionStatus
+from src.modules.task_execution.infra.http_termination_detail import (
+    TaskTerminationDetailSchema,
+)
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 
@@ -113,6 +116,12 @@ class ProjectScheduleRunResponse(BaseModel):
     termination_reason: str | None = Field(
         None, description="Причина аварийного завершения запуска"
     )
+    termination_detail: TaskTerminationDetailSchema | None = Field(
+        None, description="How the run was terminated, when recorded"
+    )
+    memory_peak_bytes: int | None = Field(
+        None, description="Peak working memory of the whole worker container during the run"
+    )
     schedule_run_id: str | None = Field(None, description="ID цепочки scheduler-запуска")
     attempt_number: int | None = Field(None, description="Номер попытки в цепочке")
     is_retry: bool = Field(False, description="Является ли запуск повторной попыткой")
@@ -140,6 +149,13 @@ class ProjectScheduleResponse(ProjectScheduleRequest):
     last_run_termination_reason: str | None = Field(
         None,
         description="Причина аварийного завершения последнего запуска проекта",
+    )
+    last_run_termination_detail: TaskTerminationDetailSchema | None = Field(
+        None, description="How the last run of the project was terminated, when recorded"
+    )
+    last_run_memory_peak_bytes: int | None = Field(
+        None,
+        description="Peak working memory of the whole worker container during the last run",
     )
     recent_runs: list[ProjectScheduleRunResponse] = Field(
         default_factory=list,

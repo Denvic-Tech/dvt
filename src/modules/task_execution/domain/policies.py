@@ -30,6 +30,24 @@ _FAILURE_TERMINATION_REASONS = frozenset({
 })
 
 
+_LOST_EXECUTION_TERMINATION_REASONS = frozenset({
+    TaskTerminationReason.WORKER_LOST,
+    TaskTerminationReason.OOM_GUARD,
+})
+
+
+def can_reconcile_worker_owned_active_execution(
+    reason: TaskTerminationReason | str | None,
+) -> bool:
+    """Tell whether reconciliation may finalize a STARTED/RUNNING execution with this reason.
+
+    Only a lost execution process (``WORKER_LOST``) or one killed for memory (``OOM_GUARD``)
+    leaves an active execution that its worker can no longer finalize itself. Any other
+    reason must first be recorded as ``CANCEL_REQUESTED``.
+    """
+    return reason in _LOST_EXECUTION_TERMINATION_REASONS
+
+
 def can_supersede(*, source: TaskSource, status: TaskExecutionStatus) -> bool:
     """Only not-yet-started root executions can be coalesced."""
     return source in ROOT_EXECUTION_SOURCES and status in SUPERSEDABLE_STATUSES

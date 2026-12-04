@@ -184,5 +184,7 @@ async def get_scheduled_projects(
         schedule.last_run_time = last_run.started_at or last_run.queued_at
         schedule.last_run_message = last_run.message
         schedule.last_run_termination_reason = last_run.termination_reason
+        schedule.last_run_termination_detail = last_run.termination_detail
+        schedule.last_run_memory_peak_bytes = last_run.memory_peak_bytes
 
     return schedules

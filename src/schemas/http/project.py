@@ -6,6 +6,9 @@ from pystructor import omit, partial
 
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.types import TaskExecutionStatus
+from src.modules.task_execution.infra.http_termination_detail import (
+    TaskTerminationDetailSchema,
+)
 from src.schemas.http.project_variable import ProjectVariableBase
 
 
@@ -19,6 +22,12 @@ class ProjectLastRunSchema(BaseModel):
     finished_at: datetime | None = Field(None, description="Время завершения запуска проекта")
     message: str | None = Field(None, description="Краткое сообщение о результате запуска")
     termination_reason: str | None = Field(None, description="Причина аварийного завершения запуска")
+    termination_detail: TaskTerminationDetailSchema | None = Field(
+        None, description="How the run was terminated, when recorded"
+    )
+    memory_peak_bytes: int | None = Field(
+        None, description="Peak working memory of the whole worker container during the run"
+    )
 
 
 @omit(ProjectRecord, "id", "created_at", "updated_at", "user_id", "user", "organization_id", "organization", "is_deleted")

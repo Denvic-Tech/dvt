@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 from .types import TaskExecutionStatus, TaskSource, TaskTerminationReason
+from .value_objects import TerminationDetail
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,9 @@ class TaskExecution:
     message: str | None = None
     updated_at: datetime | None = None
     nested_parent: NestedTaskParent | None = None
+    termination_detail: TerminationDetail | None = None
+    # Peak working memory of the whole worker container while the task ran.
+    memory_peak_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

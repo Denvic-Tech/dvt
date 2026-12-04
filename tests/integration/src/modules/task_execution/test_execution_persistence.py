@@ -42,7 +42,10 @@ from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
     TaskTerminationReason,
+    TerminationMechanism,
+    TerminationScope,
 )
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.modules.task_execution.flow.use_cases import (
     FailPendingExecutionUseCase,
     FinalizeReconciledExecutionUseCase,
@@ -1237,3 +1240,292 @@ async def test_lost_dispatch_of_a_task_queued_too_long_ago_is_failed_not_resent(
     pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
     assert task_ids["recent"] in pending_ids
     assert task_ids["stale"] not in pending_ids
+
+
+async def _running_execution(repo, execution_identity, *, prefix: str, worker_id: str) -> str:
+    org_id, user_id, project_id = execution_identity
+    task_id = f"{prefix}-{uuid4().hex}"
+    await repo.enqueue_with_dispatch(
+        _execution(task_id=task_id, org_id=org_id, user_id=user_id, project_id=project_id),
+        {"task_id": task_id},
+    )
+    assert await repo.claim(task_id=task_id, worker_id=worker_id)
+    assert await repo.mark_running(task_id=task_id, worker_id=worker_id)
+    return task_id
+
+
+def _task_row(test_db_engine, task_id: str) -> TaskRecord:
+    with Session(test_db_engine) as session:
+        return session.exec(
+            sa.select(TaskRecord).where(TaskRecord.task_id == task_id)
+        ).scalar_one()
+
+
+_KERNEL_DETAIL = TerminationDetail(
+    mechanism=TerminationMechanism.KERNEL,
+    scope=TerminationScope.CONTAINER,
+    memory_bytes=2_000_000_000,
+    memory_limit_bytes=4_294_967_296,
+)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finalize_stores_memory_peak_only_with_the_terminal_write(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="peak", worker_id="worker-a",
+    )
+    peak = 5 * 1024**3  # Beyond 32-bit range on purpose.
+
+    assert await repo.finalize(
+        task_id=task_id,
+        worker_id="worker-a",
+        status=TaskExecutionStatus.SUCCESS,
+        memory_peak_bytes=peak,
+    )
+    # A refused second write leaves the stored peak alone.
+    assert not await repo.finalize(
+        task_id=task_id,
+        worker_id="worker-a",
+        status=TaskExecutionStatus.ERROR,
+        memory_peak_bytes=1,
+    )
+
+    row = _task_row(test_db_engine, task_id)
+    assert (row.status, row.memory_peak_bytes) == (TaskExecutionStatus.SUCCESS, peak)
+    assert row.termination_detail is None
+    # SQL NULL, not the JSON literal null, so that ``IS NULL`` finds rows without a detail.
+    with test_db_engine.connect() as connection:
+        detail_is_sql_null = connection.execute(
+            sa.text("SELECT termination_detail IS NULL FROM tasks WHERE task_id = :task_id"),
+            {"task_id": task_id},
+        ).scalar_one()
+    assert detail_is_sql_null is True
+    assert (await repo.get(task_id=task_id)).memory_peak_bytes == peak
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_oom_guard_finalizes_running_row_with_detail_and_peak(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="kernel-oom", worker_id="worker-a",
+    )
+
+    finalized = await FinalizeReconciledExecutionUseCase(repo).execute(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.OOM_GUARD,
+        message="killed by the kernel",
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=3_000_000_000,
+        expected_worker_id="worker-a",
+    )
+
+    assert finalized is not None
+    assert finalized.status == TaskExecutionStatus.ERROR
+    assert finalized.termination_reason == TaskTerminationReason.OOM_GUARD
+    assert finalized.termination_detail == _KERNEL_DETAIL
+    assert finalized.memory_peak_bytes == 3_000_000_000
+    row = _task_row(test_db_engine, task_id)
+    assert row.termination_detail == {
+        "mechanism": "kernel",
+        "scope": "container",
+        "memory_bytes": 2_000_000_000,
+        "memory_limit_bytes": 4_294_967_296,
+    }
+    assert row.maintenance_worker_lost is False
+    assert (await repo.get(task_id=task_id)).termination_detail == _KERNEL_DETAIL
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_fence_refuses_another_workers_row(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="fence", worker_id="worker-owner",
+    )
+
+    refused = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.OOM_GUARD,
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=1,
+        expected_worker_id="worker-other",
+    )
+
+    assert refused is None
+    row = _task_row(test_db_engine, task_id)
+    assert row.status == TaskExecutionStatus.RUNNING
+    assert (row.termination_reason, row.termination_detail, row.memory_peak_bytes) == (
+        None, None, None,
+    )
+
+    accepted = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        expected_worker_id="worker-owner",
+    )
+    assert accepted is not None
+    assert accepted.termination_reason == TaskTerminationReason.WORKER_LOST
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_worker_lost_without_new_arguments_is_unchanged(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="lost", worker_id="worker-a",
+    )
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        message="Task worker heartbeat was lost",
+    )
+
+    assert finalized is not None
+    assert finalized.status == TaskExecutionStatus.ERROR
+    assert finalized.termination_reason == TaskTerminationReason.WORKER_LOST
+    assert (finalized.termination_detail, finalized.memory_peak_bytes) == (None, None)
+    row = _task_row(test_db_engine, task_id)
+    assert row.message == "Task worker heartbeat was lost"
+    assert (row.termination_detail, row.memory_peak_bytes) == (None, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_rejects_other_reasons_for_a_running_row(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="not-lost", worker_id="worker-a",
+    )
+
+    assert await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST,
+    ) is None
+    assert _task_row(test_db_engine, task_id).status == TaskExecutionStatus.RUNNING
+
+
+@pytest.mark.parametrize(
+    ("stored", "hard", "requested", "expected_status", "expected_reason"),
+    [
+        (
+            TaskTerminationReason.USER_STOP, False, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.CANCELLED, TaskTerminationReason.USER_STOP,
+        ),
+        (
+            TaskTerminationReason.USER_STOP, True, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.CANCELLED, TaskTerminationReason.USER_HARD_STOP,
+        ),
+        (
+            TaskTerminationReason.OOM_GUARD, True, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.ERROR, TaskTerminationReason.OOM_GUARD,
+        ),
+        (
+            TaskTerminationReason.USER_STOP, False, TaskTerminationReason.OOM_GUARD,
+            TaskExecutionStatus.ERROR, TaskTerminationReason.OOM_GUARD,
+        ),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_of_cancel_requested_row_keeps_precedence(
+    repository,
+    execution_identity,
+    stored,
+    hard,
+    requested,
+    expected_status,
+    expected_reason,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="cancel-requested", worker_id="worker-a",
+    )
+    stopping = await repo.request_stop(task_id=task_id, reason=stored, hard=hard)
+    assert stopping is not None and stopping.status == TaskExecutionStatus.CANCEL_REQUESTED
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=requested,
+        expected_worker_id="worker-a",
+    )
+
+    assert finalized is not None
+    assert (finalized.status, finalized.termination_reason) == (
+        expected_status, expected_reason,
+    )
+
+
+def test_termination_detail_migration_cycle_keeps_previous_layout(test_db_engine):
+    migration = import_module(
+        "migrations.versions.0072_add_task_termination_detail_and_memory_peak"
+    )
+    fixture_schema = f"migration_{uuid4().hex}"
+    new_columns_sql = (
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'tasks' "
+        "AND column_name IN ('termination_detail', 'memory_peak_bytes') ORDER BY column_name"
+    )
+    # A transaction-scoped schema containing the prior layout. No application
+    # migration is executed against a non-fixture database.
+    with test_db_engine.connect() as connection, connection.begin():
+        connection.exec_driver_sql(f'CREATE SCHEMA "{fixture_schema}"')
+        connection.exec_driver_sql(f'SET LOCAL search_path TO "{fixture_schema}"')
+        connection.exec_driver_sql("CREATE TABLE tasks (task_id text PRIMARY KEY, status text)")
+        connection.exec_driver_sql("INSERT INTO tasks VALUES ('historical', 'SUCCESS')")
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()  # A re-run must not fail on the existing columns.
+            assert connection.exec_driver_sql(new_columns_sql).all() == [
+                ("memory_peak_bytes", "bigint"),
+                ("termination_detail", "json"),
+            ]
+            connection.exec_driver_sql(
+                "UPDATE tasks SET memory_peak_bytes = 6442450944, "
+                "termination_detail = '{\"mechanism\": \"kernel\"}'"
+            )
+            migration.downgrade()
+            migration.downgrade()
+            assert connection.exec_driver_sql(new_columns_sql).all() == []
+            # The previous binary still reads its existing columns.
+            assert connection.exec_driver_sql(
+                "SELECT status FROM tasks WHERE task_id = 'historical'"
+            ).scalar_one() == "SUCCESS"
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            "SELECT termination_detail::text, memory_peak_bytes FROM tasks"
+        ).all() == [(None, None)]
+        connection.exec_driver_sql(f'DROP SCHEMA "{fixture_schema}" CASCADE')
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_detail_is_dropped_when_a_stronger_reason_wins(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="stronger", worker_id="worker-a",
+    )
+    assert await repo.request_stop(
+        task_id=task_id, reason=TaskTerminationReason.USER_STOP, hard=False,
+    ) is not None
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=7,
+    )
+
+    assert finalized is not None
+    assert finalized.termination_reason == TaskTerminationReason.USER_STOP
+    assert finalized.termination_detail is None
+    assert finalized.memory_peak_bytes == 7
+

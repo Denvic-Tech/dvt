@@ -9,4 +9,7 @@ def task_read_to_info(task: TaskReadModel) -> TaskInfo:
         started_at=task.started_at,
         message=task.message,
         source=task.source,
+        termination_reason=task.termination_reason,
+        termination_detail=task.termination_detail,
+        memory_peak_bytes=task.memory_peak_bytes,
     )

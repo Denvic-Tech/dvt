@@ -6,7 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...domain.entities import DispatchOutboxItem, EnqueueTaskResult, TaskExecution
 from ...domain.exceptions import TaskAdmissionClosed
-from ...domain.policies import choose_termination_reason, terminal_status_for_termination_reason
+from ...domain.policies import (
+    can_reconcile_worker_owned_active_execution,
+    choose_termination_reason,
+    terminal_status_for_termination_reason,
+)
 from ...domain.repositories import DispatchOutbox, TaskExecutionRepository
 from ...domain.types import (
     CLAIMABLE_STATUSES,
@@ -18,8 +22,10 @@ from ...domain.types import (
     TaskSource,
     TaskTerminationReason,
 )
+from ...domain.value_objects import TerminationDetail
 from ..admission import task_admission_state
 from ..db_models import TaskDispatchOutboxRecord, TaskRecord
+from ..mappers import termination_detail_from_json, termination_detail_to_json
 
 _REARMED_NOTE = "republished: broker lost the message"
 _EXPIRED_NOTE = "not republished: broker lost the message and the task is too old"
@@ -234,6 +240,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         status: TaskExecutionStatus,
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
+        memory_peak_bytes: int | None = None,
     ) -> bool:
         if status not in TERMINAL_STATUSES:
             raise ValueError(f"Unsupported terminal status: {status}")
@@ -281,6 +288,8 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 task.message = message
             if effective_reason is not None:
                 task.termination_reason = effective_reason
+            if memory_peak_bytes is not None:
+                task.memory_peak_bytes = memory_peak_bytes
             await session.commit()
             return True
 
@@ -290,13 +299,18 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         task_id: str,
         termination_reason: TaskTerminationReason | None,
         message: str | None = None,
+        termination_detail: TerminationDetail | None = None,
+        memory_peak_bytes: int | None = None,
+        expected_worker_id: str | None = None,
     ) -> TaskExecution | None:
         """Authoritative system finalization used only by reconciliation flows.
 
         Normal worker completion must continue to use ``finalize`` so ownership
         remains guarded by ``assigned_worker_id``. Reconciliation may finalize an
-        already requested termination, or a worker-owned active task as
-        ``WORKER_LOST`` when the worker can no longer write its own terminal state.
+        already requested termination, or a worker-owned active task with a reason
+        accepted by ``can_reconcile_worker_owned_active_execution`` when the worker
+        can no longer write its own terminal state. A given ``expected_worker_id``
+        fences the write to rows assigned to that worker.
         """
         async with self._session_factory() as session:
             operation_id, _ = await task_admission_state(session, lock=True)
@@ -309,6 +323,8 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                     TaskExecutionStatus.CANCELLED,
             ):
                 return None
+            if expected_worker_id is not None and task.assigned_worker_id != expected_worker_id:
+                return None
 
             effective_reason = choose_termination_reason(
                 current=task.termination_reason,
@@ -318,7 +334,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             if task.status != TaskExecutionStatus.CANCEL_REQUESTED:
                 if not (
                         task.status in (TaskExecutionStatus.STARTED, TaskExecutionStatus.RUNNING)
-                        and effective_reason == TaskTerminationReason.WORKER_LOST
+                        and can_reconcile_worker_owned_active_execution(effective_reason)
                 ):
                     return None
 
@@ -333,6 +349,12 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             task.updated_at = now
             if message is not None:
                 task.message = message
+            # The detail describes the requested reason; a stronger stored reason keeps the row
+            # without it.
+            if termination_detail is not None and effective_reason == termination_reason:
+                task.termination_detail = termination_detail_to_json(termination_detail)
+            if memory_peak_bytes is not None:
+                task.memory_peak_bytes = memory_peak_bytes
             await session.commit()
             return _to_entity(task)
 
@@ -602,6 +624,8 @@ def _to_entity(task: TaskRecord) -> TaskExecution:
         termination_reason=termination_reason,
         message=task.message,
         updated_at=task.updated_at,
+        termination_detail=termination_detail_from_json(task.termination_detail),
+        memory_peak_bytes=task.memory_peak_bytes,
     )
 
 

@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.modules.task_execution.domain.policies import (
+    can_reconcile_worker_owned_active_execution,
     choose_termination_reason,
     heartbeat_absence_proves_worker_loss,
     lost_dispatch_cutoff,
@@ -51,6 +52,26 @@ def test_termination_reason_precedence_is_order_independent_for_known_reasons(
 )
 def test_termination_reason_defines_terminal_semantics(reason, status):
     assert terminal_status_for_termination_reason(reason) == status
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (TaskTerminationReason.WORKER_LOST, True),
+        (TaskTerminationReason.OOM_GUARD, True),
+        (TaskTerminationReason.OOM_GUARD.value, True),
+        (TaskTerminationReason.USER_STOP, False),
+        (TaskTerminationReason.USER_HARD_STOP, False),
+        (TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST, False),
+        (TaskTerminationReason.SUPERSEDED_BY_NEWER_EXECUTION, False),
+        ("LEGACY_REASON", False),
+        (None, False),
+    ],
+)
+def test_only_lost_or_memory_killed_execution_is_reconciled_from_an_active_status(
+    reason, expected,
+):
+    assert can_reconcile_worker_owned_active_execution(reason) is expected
 
 
 @pytest.mark.parametrize(

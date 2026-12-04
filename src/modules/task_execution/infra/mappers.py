@@ -3,6 +3,7 @@ from src.schemas.internal import TaskInternal
 
 from ..domain.entities import TaskExecution
 from ..domain.types import TaskExecutionStatus, TaskSource
+from ..domain.value_objects import TerminationDetail
 
 
 def task_internal_to_execution(task: TaskInternal) -> TaskExecution:
@@ -19,3 +20,32 @@ def task_internal_to_execution(task: TaskInternal) -> TaskExecution:
         schedule_run_id=task.schedule_run_id,
         schedule_attempt=task.schedule_attempt,
     )
+
+
+def termination_detail_to_json(detail: TerminationDetail) -> dict[str, object]:
+    return {
+        "mechanism": str(detail.mechanism),
+        "scope": str(detail.scope) if detail.scope is not None else None,
+        "memory_bytes": detail.memory_bytes,
+        "memory_limit_bytes": detail.memory_limit_bytes,
+    }
+
+
+def termination_detail_from_json(value: object) -> TerminationDetail | None:
+    """Read a stored detail; unknown keys are ignored and an unreadable value maps to None."""
+    if not isinstance(value, dict):
+        return None
+    mechanism = value.get("mechanism")
+    if not isinstance(mechanism, str):
+        return None
+    scope = value.get("scope")
+    return TerminationDetail(
+        mechanism=mechanism,
+        scope=scope if isinstance(scope, str) else None,
+        memory_bytes=_optional_int(value.get("memory_bytes")),
+        memory_limit_bytes=_optional_int(value.get("memory_limit_bytes")),
+    )
+
+
+def _optional_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

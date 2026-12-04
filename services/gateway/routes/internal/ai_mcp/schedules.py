@@ -100,6 +100,8 @@ async def _with_history(*, session, principal: MCPPrincipal, schedules: list) ->
                 last_run_time=last["started_at"] or last["queued_at"],
                 last_run_message=last["message"],
                 last_run_termination_reason=last["termination_reason"],
+                last_run_termination_detail=last["termination_detail"],
+                last_run_memory_peak_bytes=last["memory_peak_bytes"],
             )
         payload["last_run_message"] = redact_log_message(payload.get("last_run_message"))
         for run in payload["recent_runs"]:
