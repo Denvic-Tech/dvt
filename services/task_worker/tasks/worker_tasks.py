@@ -21,6 +21,7 @@ from services.task_worker.final_write import (
     persist_task_outcome,
 )
 from services.task_worker.helpers import get_async_runner, get_worker_id
+from services.task_worker.memory_sampler import read_published_peak
 from services.task_worker.supervisor import (
     SupervisedRequest,
     report_claimed,
@@ -109,6 +110,7 @@ def _persist_final_state(
         session_factory=AsyncSessionLocal,
         worker_id=worker_id,
         log=log,
+        memory_peak=read_published_peak,
     )
 
     async def _attempt(check_committed: bool) -> None:

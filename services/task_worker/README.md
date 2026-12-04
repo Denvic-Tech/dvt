@@ -95,8 +95,9 @@ without a free slot. An unclean death is a `WorkerLostError` (for example a kern
 also `Terminated` after a revoke-terminate (STOP/HARD_STOP by SIGTERM) if the Celery task function
 did not reach the end of its `finally`: the Orchestrator repeats SIGTERM, and a repeated signal or
 an OOM kill ends the process in the middle of its cleanup. For `WorkerLostError` the supervisor
-writes `WORKER_LOST` for the task (only if this process had claimed it) and sends the event,
-retrying without a time limit while the database is unavailable; for `Terminated` the final state
+writes `WORKER_LOST` for the task, or `OOM_GUARD` after a kernel memory kill (see "Memory"
+below), and sends the event, retrying without a time limit while the database is unavailable;
+the write is fenced on this worker's id, so a row another worker owns is left unchanged; for `Terminated` the final state
 is left to the Orchestrator. When every write has been answered, no request runs and Celery holds
 no request, the process writes one line to stderr and exits with code `70`;
 `restart: unless-stopped` starts a clean container. Reason: the dead child may have left locks
@@ -114,6 +115,38 @@ as `WORKER_LOST`.
 
 On native Windows (`solo`) there is no supervisor: a result that could not be written is lost,
 and a lost process is not written as `WORKER_LOST`.
+
+## Memory
+At start the prefork MainProcess checks which memory counters its cgroup offers (`memory_probe.py`:
+cgroup v2, cgroup v1 or none) and logs one line with the version and the memory limit. Inside a
+container `/sys/fs/cgroup` is the container's own cgroup.
+
+- **Peak per task (`memory_peak_bytes`).** A sampler thread in the MainProcess
+  (`task-worker-memory-sampler`, `memory_sampler.py`) reads the working memory every 100 ms while a
+  request runs: usage minus the file cache (`memory.current` minus `active_file` and
+  `inactive_file` on cgroup v2; the `total_*` counters on cgroup v1). The value is the peak of the
+  **whole worker container** during the task, including the MainProcess, not of the pipeline alone;
+  a spike shorter than 100 ms can be missed. The MainProcess publishes the running request's peak
+  in a small shared memory block created before the pool forks; the execution process only reads
+  it and stores it with its own final write. The supervisor stores the peak it sampled when it
+  writes a handed-over result or a lost process. The field is null when the cgroup has no memory
+  counters (for example a bare host or native Windows) or when someone other than this worker
+  finalized the task (for example the Orchestrator after a stop). Sampling is diagnostic: if it
+  cannot start, the worker logs it and runs without peaks.
+- **Kernel memory kill.** The execution process sets its `oom_score_adj` to 1000 at start, so the
+  kernel's OOM killer takes it before the MainProcess, PostgreSQL or Valkey. The MainProcess reads
+  the cgroup's kill counters when a request is accepted and again when its process is lost. If the
+  process died from SIGKILL and the `oom_kill` counter rose, the task ends `ERROR` with reason
+  `OOM_GUARD` and a `termination_detail`: mechanism `kernel`; scope `container` when the
+  container's own limit was hit (the `oom` counter rose too) or `host` when the whole host ran out
+  (it did not); `memory_bytes` is the highest working memory of the worker container during the
+  task and `memory_limit_bytes` the container's limit (null when unlimited). Otherwise the task ends `WORKER_LOST` as before. Like any unclean death, a kernel
+  memory kill still makes the worker restart after the final state is written.
+- **cgroup v1** is observe-only: peaks are recorded and a memory kill is attributed, but without a
+  scope (v1 has no limit-hit counter).
+- **Known limit:** attribution uses the counters and the kill signal only. If the kernel killed a
+  grandchild process earlier in the task and the execution process is later killed by a SIGKILL
+  from someone else, the task is still reported as a memory kill.
 
 ## Heartbeat
 Celery worker регулярно публикует heartbeat в Valkey канал `CELERY_HEARTBEAT_CHANNEL`.

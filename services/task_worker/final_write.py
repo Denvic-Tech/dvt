@@ -61,6 +61,9 @@ class FinalWriteDeps:
     worker_id: str
     log: Any  # loguru-compatible: info, success, warning, error, exception
     redis_client: Any = None  # None: the events module's own per-loop client
+    # Peak working memory of the worker container during the task, read when the terminal
+    # state is written; None when unknown.
+    memory_peak: Callable[[], int | None] = lambda: None
 
 
 async def persist_task_outcome(
@@ -162,6 +165,7 @@ class _OutcomeWriter:
             task_id=self._task_id,
             worker_id=self._deps.worker_id,
             status=status.value,
+            memory_peak_bytes=self._deps.memory_peak(),
             **fields,
         ):
             return True

@@ -129,7 +129,12 @@ def test_handle_task_claims_runs_and_finalizes_success(monkeypatch):
     assert facade.claim_task.calls == [{"task_id": "t1", "worker_id": worker_tasks.get_worker_id()}]
     assert facade.mark_task_running.calls == [{"task_id": "t1", "worker_id": worker_tasks.get_worker_id()}]
     assert facade.finalize_task.calls == [
-        {"task_id": "t1", "worker_id": worker_tasks.get_worker_id(), "status": "SUCCESS"}
+        {
+            "task_id": "t1",
+            "worker_id": worker_tasks.get_worker_id(),
+            "status": "SUCCESS",
+            "memory_peak_bytes": None,
+        }
     ]
     final_write.on_task_success.assert_awaited_once()
 
@@ -189,6 +194,7 @@ def test_stop_during_task_finalizes_cancelled(monkeypatch):
         "task_id": "t1",
         "worker_id": worker_tasks.get_worker_id(),
         "status": "CANCELLED",
+        "memory_peak_bytes": None,
         "termination_reason": TaskTerminationReason.USER_STOP.value,
     }
     final_write.on_task_canceled.assert_awaited_once()
@@ -205,6 +211,7 @@ def test_oom_cancellation_reason_finalizes_error_not_cancelled(monkeypatch):
         "task_id": "t1",
         "worker_id": worker_tasks.get_worker_id(),
         "status": "ERROR",
+        "memory_peak_bytes": None,
         "message": "Task terminated: OOM_GUARD",
     }
     final_write.on_task_error.assert_awaited_once()
@@ -414,3 +421,13 @@ def test_retry_after_an_ambiguous_commit_sends_the_event_without_hand_over(
     assert attempts == ["SUCCESS", "SUCCESS"]
     final_write.on_task_success.assert_awaited_once()
     assert _intents(handover_channel) == []
+
+
+def test_execution_process_writes_the_peak_published_by_the_main_process(monkeypatch):
+    facade = _facade()
+    _install_common(monkeypatch, facade=facade)
+    monkeypatch.setattr(worker_tasks, "read_published_peak", lambda: 3 * 2**30)
+
+    worker_tasks.handle_task({})
+
+    assert facade.finalize_task.calls[-1]["memory_peak_bytes"] == 3 * 2**30

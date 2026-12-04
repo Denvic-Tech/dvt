@@ -13,10 +13,15 @@ from celery.worker.request import Request
 
 from services.task_worker import supervisor
 from services.task_worker.final_write import FinalWrite, TaskOutcome
+from services.task_worker.memory_probe import KillCounters
+
+from src.modules.task_execution.domain.types import TaskTerminationReason
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 
 PIPELINE = supervisor.PIPELINE_TASK_NAME
 DEPENDENCY_INSTALL = "task_worker.install_extension_deps"
 CHILD_PID = 4242
+SIGKILL_TEXT = "Worker exited prematurely: signal 9 (SIGKILL) Job: 0."
 
 
 def _finalized(task_id: str) -> SimpleNamespace:
@@ -34,16 +39,20 @@ class _FakePorts:
         self.results = list(results or [_finalized("t1")])
         self.intent_results = list(intent_results or [FinalWrite.WRITTEN])
         self.finalize_calls: list[tuple[str, float]] = []
+        self.terminations: list[tuple[supervisor.LostTermination, int | None]] = []
         self.intent_calls: list[tuple[str, TaskOutcome, object, float]] = []
+        self.intent_peaks: list[int | None] = []
         self.published: list[object] = []
         self.clock = lambda: 0.0
 
-    async def finalize_worker_lost(self, task_id: str):
+    async def finalize_lost_execution(self, task_id: str, *, termination, memory_peak_bytes):
         self.finalize_calls.append((task_id, self.clock()))
+        self.terminations.append((termination, memory_peak_bytes))
         return _next(self.results)
 
-    async def persist_intent(self, task_id, outcome, payload, log):
+    async def persist_intent(self, task_id, outcome, payload, log, memory_peak_bytes):
         self.intent_calls.append((task_id, outcome, payload, self.clock()))
+        self.intent_peaks.append(memory_peak_bytes)
         return _next(self.intent_results)
 
     async def publish_terminal_event(self, execution) -> None:
@@ -66,6 +75,8 @@ class _Harness:
         self.active_request_ids: set[str] | None = set()
         self.closing = False
         self.exits: list[str] = []
+        self.peaks: dict[tuple[str, int | None], int] = {}
+        self.limit: int | None = None
         self.channel = supervisor.ExecutionChannel.open()
         self.record = supervisor.ExecutionRecord()
         self.ports = ports
@@ -79,6 +90,8 @@ class _Harness:
             is_closing=lambda: self.closing,
             exit_process=self.exits.append,
             clock=lambda: self.now,
+            peak_of=lambda request_id, pid: self.peaks.get((request_id, pid)),
+            memory_limit=lambda: self.limit,
         )
         self.supervisor.TICK_SEC = 0.0
 
@@ -91,9 +104,19 @@ class _Harness:
     def child_writes(self, kind: str, **fields) -> None:
         assert self.channel.write(kind, **fields)
 
-    def claimed_then_lost(self, task_id: str, *, pid: int = CHILD_PID) -> None:
+    def claimed_then_lost(
+        self, task_id: str, *, pid: int = CHILD_PID, sigkill: bool = True, **deltas
+    ) -> None:
         self.child_writes("claimed", task_id=task_id, pid=pid)
-        self.child_writes("lost", task_id=task_id, task_name=PIPELINE, pid=pid, reason="signal 9")
+        self.child_writes(
+            "lost",
+            task_id=task_id,
+            task_name=PIPELINE,
+            pid=pid,
+            reason="signal 9",
+            sigkill=sigkill,
+            **deltas,
+        )
 
     def view(self) -> supervisor.ExecutionSlotView:
         return self.record.slot_view(is_ready=True)
@@ -423,7 +446,13 @@ def test_database_ports_use_their_own_engine_with_timeouts(monkeypatch):
 
     async def _attempt() -> None:
         with pytest.raises(ConnectionRefusedError):
-            await ports.finalize_worker_lost("t1")
+            await ports.finalize_lost_execution(
+                "t1",
+                termination=supervisor.LostTermination(
+                    TaskTerminationReason.WORKER_LOST, supervisor.WORKER_LOST_MESSAGE
+                ),
+                memory_peak_bytes=None,
+            )
         await ports.aclose()
 
     asyncio.run(_attempt())
@@ -685,17 +714,16 @@ def test_revoke_before_acceptance_is_recorded_as_terminating(hooks):
 # --- owner fence, payloads, refresh failure ---------------------------------------------------
 
 
-def test_lost_process_that_never_claimed_gets_no_worker_lost_write(harness, capfd):
-    h = harness()
+def test_lost_process_without_a_claim_record_still_gets_the_fenced_write(harness):
+    # The repository fence (this worker's id) decides; a refused write returns None.
+    h = harness(_FakePorts(results=[None]))
     h.child_writes("lost", task_id="t1", task_name=PIPELINE, pid=CHILD_PID, reason="signal 9")
-    h.child_writes("claimed", task_id="t2", pid=CHILD_PID)
-    h.child_writes("finished", task_id="t2", pid=CHILD_PID)
-    h.child_writes("lost", task_id="t2", task_name=PIPELINE, pid=CHILD_PID, reason="signal 9")
 
     h.supervisor.run_once()
 
-    assert h.ports.finalize_calls == []
-    assert "never claimed it" in capfd.readouterr().err
+    assert h.ports.finalize_calls == [("t1", 0.0)]
+    assert h.ports.published == []
+    assert h.supervisor.pending_task_ids == ()
 
 
 def test_payload_of_an_intent_survives_the_next_acceptance():
@@ -742,3 +770,200 @@ def test_refresh_failure_waits_for_an_owed_final_write(running_supervisor):
 def test_refresh_failure_without_a_supervisor_exits_at_once(monkeypatch):
     monkeypatch.setattr(supervisor, "_supervisor", None)
     assert supervisor.close_when_settled("refresh failed") is False
+
+
+# --- kernel memory-kill attribution ------------------------------------------------------------
+
+
+class _CounterProbe:
+    def __init__(self, *readings) -> None:
+        self.readings = list(readings)
+
+    def kill_counters(self):
+        reading = self.readings.pop(0)
+        if isinstance(reading, Exception):
+            raise reading
+        return reading
+
+
+@pytest.mark.parametrize(
+    ("readings", "deltas"),
+    [
+        ((KillCounters(oom_kill=3, oom=5), KillCounters(oom_kill=4, oom=6)), (1, 1)),
+        ((KillCounters(oom_kill=3, oom=None), KillCounters(oom_kill=4, oom=None)), (1, None)),
+        ((None, KillCounters(oom_kill=4, oom=6)), (None, None)),
+        ((OSError("gone"), KillCounters(oom_kill=4, oom=6)), (None, None)),
+    ],
+)
+def test_lost_record_carries_the_kill_counter_deltas_of_the_request(
+    hooks, monkeypatch, readings, deltas
+):
+    monkeypatch.setattr(supervisor, "_memory_probe", _CounterProbe(*readings))
+    hooks.request.on_accepted(CHILD_PID, 0.0)
+
+    hooks.request.on_failure(SimpleNamespace(exception=WorkerLostError("signal 9")))
+
+    [record] = hooks.channel.read_records()
+    assert (record["oom_kill_delta"], record["oom_delta"]) == deltas
+    assert record["sigkill"] is False  # not billiard's text for a SIGKILL
+    assert hooks.base_calls == ["accepted", "stop", "failure"]
+
+
+def test_a_failing_probe_at_the_loss_never_reaches_celery(hooks, monkeypatch):
+    monkeypatch.setattr(
+        supervisor, "_memory_probe", _CounterProbe(KillCounters(1, 1), RuntimeError("bug"))
+    )
+    hooks.request.on_accepted(CHILD_PID, 0.0)
+
+    hooks.request.on_failure(SimpleNamespace(exception=WorkerLostError("signal 9")))
+
+    [record] = hooks.channel.read_records()
+    assert record["oom_kill_delta"] is None
+    assert hooks.base_calls == ["accepted", "stop", "failure"]
+
+
+@pytest.mark.parametrize(
+    ("deltas", "reason", "scope", "message"),
+    [
+        ({"oom_kill_delta": 1, "oom_delta": 1}, "OOM_GUARD", "container",
+         supervisor.OOM_MESSAGE_CONTAINER),
+        ({"oom_kill_delta": 1, "oom_delta": 0}, "OOM_GUARD", "host", supervisor.OOM_MESSAGE_HOST),
+        ({"oom_kill_delta": 2, "oom_delta": None}, "OOM_GUARD", None,
+         supervisor.OOM_MESSAGE_UNKNOWN_SCOPE),
+    ],
+)
+def test_kernel_memory_kill_is_written_as_oom_guard_with_detail_and_peak(
+    harness, deltas, reason, scope, message
+):
+    h = harness()
+    h.peaks[("t1", CHILD_PID)] = 900 * 2**20
+    h.limit = 2**30
+    h.claimed_then_lost("t1", **deltas)
+
+    h.supervisor.run_once()
+
+    [(termination, peak)] = h.ports.terminations
+    assert (termination.reason, termination.message) == (reason, message)
+    # memory_bytes is the request's peak, not a sample taken after the kill.
+    assert termination.detail == TerminationDetail(
+        mechanism="kernel", scope=scope, memory_bytes=900 * 2**20, memory_limit_bytes=2**30
+    )
+    assert peak == 900 * 2**20
+
+
+@pytest.mark.parametrize(
+    ("sigkill", "deltas"),
+    [
+        (True, {"oom_kill_delta": 0, "oom_delta": 0}),
+        (True, {}),
+        # Another process was OOM-killed, but this one died otherwise (e.g. SIGSEGV).
+        (False, {"oom_kill_delta": 1, "oom_delta": 1}),
+    ],
+)
+def test_lost_process_without_a_kernel_kill_is_worker_lost(harness, sigkill, deltas):
+    h = harness()
+    h.peaks[("t1", CHILD_PID)] = 7
+    h.claimed_then_lost("t1", sigkill=sigkill, **deltas)
+
+    h.supervisor.run_once()
+
+    [(termination, peak)] = h.ports.terminations
+    assert termination == supervisor.LostTermination(
+        TaskTerminationReason.WORKER_LOST, supervisor.WORKER_LOST_MESSAGE
+    )
+    assert peak == 7
+
+
+def test_handed_over_outcome_is_written_with_the_sampled_peak(harness):
+    h = harness()
+    h.peaks[("t1", CHILD_PID)] = 11
+    h.child_writes("intent", task_id="t1", pid=CHILD_PID, outcome="success")
+
+    h.supervisor.run_once()
+
+    assert h.ports.intent_peaks == [11]
+
+
+def test_database_ports_fence_the_lost_write_on_this_worker(monkeypatch):
+    calls: list[dict] = []
+
+    async def _execute(**kwargs):
+        calls.append(kwargs)
+
+    ports = supervisor.DatabaseLostExecutionPorts(celery_app=SimpleNamespace())
+    monkeypatch.setattr(ports._execution.finalize_reconciled, "execute", _execute)
+    detail = TerminationDetail(mechanism="kernel", scope="host")
+
+    asyncio.run(ports.finalize_lost_execution(
+        "t1",
+        termination=supervisor.LostTermination(
+            TaskTerminationReason.OOM_GUARD, supervisor.OOM_MESSAGE_HOST, detail
+        ),
+        memory_peak_bytes=99,
+    ))
+    asyncio.run(ports.aclose())
+
+    assert calls == [{
+        "task_id": "t1",
+        "termination_reason": TaskTerminationReason.OOM_GUARD,
+        "message": supervisor.OOM_MESSAGE_HOST,
+        "termination_detail": detail,
+        "memory_peak_bytes": 99,
+        "expected_worker_id": ports._worker_id,
+    }]
+
+
+@pytest.mark.parametrize(
+    ("text", "sigkill"),
+    [
+        (SIGKILL_TEXT, True),
+        ("Worker exited prematurely: signal 11 (SIGSEGV) Job: 0.", False),
+        ("Worker exited prematurely: exitcode 1 Job: 0.", False),
+        ("Worker exited prematurely: signal 99 Job: 0.", False),
+        ("Could not start worker processes", False),
+    ],
+)
+def test_sigkill_is_read_from_billiards_worker_lost_text(text, sigkill):
+    assert supervisor.died_from_sigkill(WorkerLostError(text)) is sigkill
+
+
+def test_billiard_builds_the_text_the_sigkill_check_expects():
+    from billiard.common import human_status
+
+    # The format of billiard 4.3.2's mark_as_worker_lost.
+    text = f"Worker exited prematurely: {human_status(-9)} Job: 0."
+    assert supervisor.died_from_sigkill(WorkerLostError(text)) is True
+
+
+def test_hub_marks_a_sigkill_death_in_the_lost_record(hooks):
+    hooks.request.on_accepted(CHILD_PID, 0.0)
+
+    hooks.request.on_failure(SimpleNamespace(exception=WorkerLostError(SIGKILL_TEXT)))
+
+    [record] = hooks.channel.read_records()
+    assert record["sigkill"] is True
+
+
+def test_pending_write_keeps_its_peak_when_the_sampler_forgets_the_request(harness):
+    h = harness(_FakePorts(results=[OSError("database is down"), _finalized("t1")]))
+    h.peaks[("t1", CHILD_PID)] = 500
+    h.claimed_then_lost("t1")
+    h.supervisor.run_once()  # the first attempt fails
+
+    h.peaks.clear()  # newer requests pushed it out of the sampler
+    h.now = 1.0
+    h.supervisor.run_once()
+
+    assert [peak for _termination, peak in h.ports.terminations] == [500, 500]
+
+
+def test_pending_write_takes_a_newer_peak_while_the_sampler_has_one(harness):
+    h = harness(_FakePorts(intent_results=[OSError("database is down"), FinalWrite.WRITTEN]))
+    h.child_writes("intent", task_id="t1", pid=CHILD_PID, outcome="success")
+    h.supervisor.run_once()  # no peak yet
+
+    h.peaks[("t1", CHILD_PID)] = 800
+    h.now = 1.0
+    h.supervisor.run_once()
+
+    assert h.ports.intent_peaks == [None, 800]

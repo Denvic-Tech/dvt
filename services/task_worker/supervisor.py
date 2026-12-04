@@ -46,11 +46,19 @@ from services.task_worker.final_write import (
     persist_task_outcome,
 )
 from services.task_worker.helpers import get_worker_id
+from services.task_worker.memory_probe import CgroupVersion, KillCounters, MemoryProbe
+from services.task_worker.memory_sampler import MemorySampler, PeakBlock
 
 from src.db.engine import _custom_json_serializer
 from src.logger import logger
 from src.modules.task_execution.domain.entities import TaskExecution
-from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskTerminationReason
+from src.modules.task_execution.domain.types import (
+    TaskExecutionStatus,
+    TaskTerminationReason,
+    TerminationMechanism,
+    TerminationScope,
+)
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.modules.task_execution.facade import build_task_execution_facade
 from src.schemas.internal import TaskInternal
 
@@ -387,13 +395,72 @@ class _ThreadLog:
 # --- final writes on the supervisor thread ---------------------------------------------
 
 
+OOM_MESSAGE_CONTAINER = (
+    "Execution process was killed by the kernel: the worker container reached its memory limit"
+)
+OOM_MESSAGE_HOST = "Execution process was killed by the kernel: the host ran out of memory"
+OOM_MESSAGE_UNKNOWN_SCOPE = "Execution process was killed by the kernel out-of-memory killer"
+
+
+@dataclass(frozen=True, slots=True)
+class LostTermination:
+    """How a lost execution process is written: reason, message and optional detail."""
+
+    reason: TaskTerminationReason
+    message: str
+    detail: TerminationDetail | None = None
+
+
+def lost_execution_termination(
+    *,
+    sigkill: bool,
+    oom_kill_delta: int | None,
+    oom_delta: int | None,
+    memory_bytes: int | None,
+    memory_limit_bytes: int | None,
+) -> LostTermination:
+    """A kernel OOM kill of the execution process is reported as such, otherwise WORKER_LOST.
+
+    It is a kernel OOM kill when the process died from SIGKILL and the cgroup's kill counter
+    rose during the request: the execution process carries ``oom_score_adj`` 1000, so it is
+    the victim. The limit counter rising too means the container's own limit was hit; not
+    rising means the host ran out; unknown (cgroup v1) leaves the scope open.
+    ``memory_bytes`` is the highest working memory of the worker container during the task.
+    """
+    if not sigkill or oom_kill_delta is None or oom_kill_delta <= 0:
+        return LostTermination(TaskTerminationReason.WORKER_LOST, WORKER_LOST_MESSAGE)
+    if oom_delta is None:
+        scope, message = None, OOM_MESSAGE_UNKNOWN_SCOPE
+    elif oom_delta > 0:
+        scope, message = TerminationScope.CONTAINER.value, OOM_MESSAGE_CONTAINER
+    else:
+        scope, message = TerminationScope.HOST.value, OOM_MESSAGE_HOST
+    return LostTermination(
+        TaskTerminationReason.OOM_GUARD,
+        message,
+        TerminationDetail(
+            mechanism=TerminationMechanism.KERNEL.value,
+            scope=scope,
+            memory_bytes=memory_bytes,
+            memory_limit_bytes=memory_limit_bytes,
+        ),
+    )
+
+
 class SupervisorPorts(Protocol):
-    async def finalize_worker_lost(self, task_id: str) -> TaskExecution | None: ...
+    async def finalize_lost_execution(
+        self, task_id: str, *, termination: LostTermination, memory_peak_bytes: int | None
+    ) -> TaskExecution | None: ...
 
     async def publish_terminal_event(self, execution: TaskExecution) -> None: ...
 
     async def persist_intent(
-        self, task_id: str, outcome: TaskOutcome, payload: Any, log: Any
+        self,
+        task_id: str,
+        outcome: TaskOutcome,
+        payload: Any,
+        log: Any,
+        memory_peak_bytes: int | None,
     ) -> FinalWrite: ...
 
     async def aclose(self) -> None: ...
@@ -456,11 +523,17 @@ class DatabaseLostExecutionPorts:
             socket_timeout=self.EVENT_SOCKET_TIMEOUT_SEC,
         )
 
-    async def finalize_worker_lost(self, task_id: str) -> TaskExecution | None:
+    async def finalize_lost_execution(
+        self, task_id: str, *, termination: LostTermination, memory_peak_bytes: int | None
+    ) -> TaskExecution | None:
+        # The fence refuses a row another worker owns (None: "did not change the row").
         return await self._execution.finalize_reconciled.execute(
             task_id=task_id,
-            termination_reason=TaskTerminationReason.WORKER_LOST,
-            message=WORKER_LOST_MESSAGE,
+            termination_reason=termination.reason,
+            message=termination.message,
+            termination_detail=termination.detail,
+            memory_peak_bytes=memory_peak_bytes,
+            expected_worker_id=self._worker_id,
         )
 
     async def publish_terminal_event(self, execution: TaskExecution) -> None:
@@ -473,7 +546,12 @@ class DatabaseLostExecutionPorts:
             )
 
     async def persist_intent(
-        self, task_id: str, outcome: TaskOutcome, payload: Any, log: Any
+        self,
+        task_id: str,
+        outcome: TaskOutcome,
+        payload: Any,
+        log: Any,
+        memory_peak_bytes: int | None,
     ) -> FinalWrite:
         return await persist_task_outcome(
             outcome,
@@ -485,6 +563,7 @@ class DatabaseLostExecutionPorts:
                 worker_id=self._worker_id,
                 log=log,
                 redis_client=self._redis,
+                memory_peak=lambda: memory_peak_bytes,
             ),
             # The execution process's last attempt may have committed before it raised.
             check_committed=True,
@@ -513,9 +592,15 @@ class _PendingWrite:
     task_id: str
     due_at: float
     retry_delay_sec: float
-    # None: the WORKER_LOST write of a lost execution process.
+    pid: int | None = None
+    # None: the write of a lost execution process (WORKER_LOST or a kernel memory kill).
     outcome: TaskOutcome | None = None
     payload: Any = None
+    sigkill: bool = False
+    oom_kill_delta: int | None = None
+    oom_delta: int | None = None
+    # The last peak the sampler had for this request; the sampler keeps only recent ones.
+    peak_bytes: int | None = None
 
 
 def _active_request_ids() -> set[str] | None:
@@ -560,6 +645,8 @@ class ExecutionSupervisor:
         is_closing: Callable[[], bool] = is_closing,
         exit_process: Callable[[str], Any] = exit_process,
         clock: Callable[[], float] = time.monotonic,
+        peak_of: Callable[[str, int | None], int | None] | None = None,
+        memory_limit: Callable[[], int | None] | None = None,
     ) -> None:
         self._channel = channel
         self._record = record
@@ -569,13 +656,12 @@ class ExecutionSupervisor:
         self._is_closing = is_closing
         self._exit_process = exit_process
         self._clock = clock
+        self._peak_of = peak_of or _peak_of_request
+        self._memory_limit = memory_limit or _memory_limit_bytes
         self._log = _ThreadLog(is_closing)
         self._pending: dict[str, _PendingWrite] = {}
         # (task id, pid) -> when a claim arrived before the hub recorded its request.
         self._early_claims: dict[tuple[str, int | None], float] = {}
-        # (task id, pid) of every claim read from the channel and not yet ended: the owner
-        # fence for a WORKER_LOST write.
-        self._claimed: set[tuple[str, int | None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._stopping = False
@@ -676,13 +762,11 @@ class ExecutionSupervisor:
             _write_stderr(f"ignoring execution record without a task id: {record!r}")
             return
         if kind == RECORD_CLAIMED:
-            self._claimed.add((task_id, pid))
             if not self._record.claim(task_id=task_id, child_pid=pid):
                 self._early_claims.setdefault((task_id, pid), self._clock())
             return
         self._early_claims.pop((task_id, pid), None)
         if kind == RECORD_FINISHED:
-            self._claimed.discard((task_id, pid))
             self._record.end(request_id=task_id, child_pid=pid)
         elif kind == RECORD_INTENT:
             self._accept_intent(task_id, pid, record)
@@ -690,24 +774,22 @@ class ExecutionSupervisor:
             self._accept_lost(task_id, pid, record)
 
     def _accept_lost(self, task_id: str, pid: int | None, record: dict[str, Any]) -> None:
-        claimed = (task_id, pid) in self._claimed
-        self._claimed.discard((task_id, pid))
         if record.get("task_name") != PIPELINE_TASK_NAME:
             self._log.warning(
                 "Execution process of a non-pipeline task exited unexpectedly",
                 task_id=task_id,
                 task_name=record.get("task_name"),
             )
-        elif task_id in self._pending:
-            # A pending intent for this task wins over WORKER_LOST.
-            return
-        elif not claimed:
-            # The process may have died before or after a failed claim; the row may belong
-            # to another worker. Rows this worker id still owns are finalized by the
-            # Orchestrator after this worker has exited.
-            _write_stderr(f"no WORKER_LOST write for task {task_id}: this process never claimed it")
-        else:
-            self._pending[task_id] = self._new_pending(task_id)
+        elif task_id not in self._pending:
+            # A pending intent for this task wins over the lost-process write. The write
+            # itself is fenced on this worker's id: a row another worker owns stays as it is.
+            self._pending[task_id] = self._new_pending(
+                task_id,
+                pid=pid,
+                sigkill=record.get("sigkill") is True,
+                oom_kill_delta=_int_or_none(record.get("oom_kill_delta")),
+                oom_delta=_int_or_none(record.get("oom_delta")),
+            )
 
     def _accept_intent(self, task_id: str, pid: int | None, record: dict[str, Any]) -> None:
         outcome_kind = record.get("outcome")
@@ -720,6 +802,7 @@ class ExecutionSupervisor:
         payload = self._record.payload_of(request_id=task_id, child_pid=pid)
         self._pending[task_id] = self._new_pending(
             task_id,
+            pid=pid,
             outcome=TaskOutcome(
                 outcome_kind,
                 message=_text_or_none(record.get("message")),
@@ -729,12 +812,20 @@ class ExecutionSupervisor:
         )
 
     def _new_pending(self, task_id: str, **fields: Any) -> _PendingWrite:
-        return _PendingWrite(
+        work = _PendingWrite(
             task_id=task_id,
             due_at=self._clock(),
             retry_delay_sec=self.FIRST_RETRY_DELAY_SEC,
             **fields,
         )
+        self._refresh_peak(work)
+        return work
+
+    def _refresh_peak(self, work: _PendingWrite) -> None:
+        # Never replace a known peak with None: the sampler forgets older requests.
+        peak = self._peak_of(work.task_id, work.pid)
+        if peak is not None:
+            work.peak_bytes = peak
 
     def _run_due_writes(self) -> None:
         for work in tuple(self._pending.values()):
@@ -744,15 +835,18 @@ class ExecutionSupervisor:
                 continue
             # The database write comes before any logging: a wedged log handler must not
             # keep the task from its final state.
+            self._refresh_peak(work)
             try:
                 if work.outcome is None:
-                    answer = self._run_bounded(self._ports.finalize_worker_lost(work.task_id))
+                    answer = self._run_bounded(self._ports.finalize_lost_execution(
+                        work.task_id,
+                        termination=self._lost_termination(work),
+                        memory_peak_bytes=work.peak_bytes,
+                    ))
                 else:
-                    answer = self._run_bounded(
-                        self._ports.persist_intent(
-                            work.task_id, work.outcome, work.payload, self._log
-                        )
-                    )
+                    answer = self._run_bounded(self._ports.persist_intent(
+                        work.task_id, work.outcome, work.payload, self._log, work.peak_bytes
+                    ))
             except Exception as exc:
                 _write_stderr(
                     f"final state write for task {work.task_id} failed, retrying in "
@@ -775,17 +869,31 @@ class ExecutionSupervisor:
                     outcome=work.outcome.kind,
                 )
 
+    def _lost_termination(self, work: _PendingWrite) -> LostTermination:
+        killed = work.sigkill and work.oom_kill_delta is not None and work.oom_kill_delta > 0
+        return lost_execution_termination(
+            sigkill=work.sigkill,
+            oom_kill_delta=work.oom_kill_delta,
+            oom_delta=work.oom_delta,
+            # The peak, not a later sample: the sampler keeps reading the container after
+            # the kill until the hub ends the request.
+            memory_bytes=work.peak_bytes,
+            memory_limit_bytes=self._memory_limit() if killed else None,
+        )
+
     def _after_worker_lost_write(self, task_id: str, finalized: TaskExecution | None) -> None:
         if finalized is None:
             self._log.info(
-                "WorkerLostError did not change authoritative task lifecycle", task_id=task_id
+                "Lost execution process did not change authoritative task lifecycle",
+                task_id=task_id,
             )
             return
         try:
             self._run_bounded(self._ports.publish_terminal_event(finalized))
         except Exception:
             self._log.exception(
-                "Failed to publish terminal task event after WORKER_LOST", task_id=task_id
+                "Failed to publish terminal task event after a lost execution process",
+                task_id=task_id,
             )
         self._log.error(
             "Finalized task after unexpected Celery execution child loss",
@@ -823,11 +931,17 @@ def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 # --- process-wide wiring -------------------------------------------------------------
 
 _record = ExecutionRecord()
 _channel: ExecutionChannel | None = None
 _supervisor: ExecutionSupervisor | None = None
+_memory_probe: MemoryProbe | None = None
+_sampler: MemorySampler | None = None
 
 
 def open_execution_channel() -> ExecutionChannel:
@@ -867,6 +981,85 @@ def stop_supervisor() -> None:
     if _supervisor is not None:
         _supervisor.stop()
         _supervisor = None
+
+
+def configure_memory_probe(probe: MemoryProbe | None) -> None:
+    """MainProcess: the probe the hub reads kill counters from and the sampler reads."""
+    global _memory_probe  # noqa: PLW0603 - MainProcess runtime binding.
+    _memory_probe = probe
+
+
+def start_memory_sampler(block: PeakBlock | None) -> MemorySampler | None:
+    """Start sampling the configured probe; None when the cgroup offers no memory counters."""
+    global _sampler  # noqa: PLW0603 - MainProcess runtime binding.
+    probe = _memory_probe
+    if _sampler is not None or probe is None or probe.version is CgroupVersion.NONE:
+        return _sampler
+    sampler = MemorySampler(
+        working_memory=probe.working_memory_bytes,
+        current_request=_current_request_key,
+        block=block,
+    )
+    sampler.start()
+    _sampler = sampler
+    return sampler
+
+
+def stop_memory_sampler() -> None:
+    global _sampler  # noqa: PLW0603 - MainProcess runtime binding.
+    if _sampler is not None:
+        _sampler.stop()
+        _sampler = None
+
+
+def _current_request_key() -> tuple[str, int | None] | None:
+    state = _record.snapshot()
+    return (state.request_id, state.child_pid) if state.request_id is not None else None
+
+
+def _peak_of_request(request_id: str, pid: int | None) -> int | None:
+    sampler = _sampler
+    return sampler.peak_of(request_id, pid) if sampler is not None else None
+
+
+def _memory_limit_bytes() -> int | None:
+    probe = _memory_probe
+    return probe.memory_limit_bytes() if probe is not None else None
+
+
+def _read_kill_counters() -> KillCounters | None:
+    """Hub thread: two tiny file reads per task; never raises into Celery."""
+    probe = _memory_probe
+    if probe is None:
+        return None
+    try:
+        return probe.kill_counters()
+    except Exception:
+        _write_stderr(f"cannot read the kernel memory-kill counters:\n{traceback.format_exc()}")
+        return None
+
+
+def died_from_sigkill(exception: BaseException) -> bool:
+    """Whether billiard reports the lost process as killed by SIGKILL.
+
+    billiard 4.3.2 (pinned) gives the exit status only in the WorkerLostError text,
+    "Worker exited prematurely: signal 9 (SIGKILL) Job: N." (``mark_as_worker_lost`` and
+    ``human_status``). A different exit (another signal, an exit code) or a changed text
+    reads as False, which reports WORKER_LOST: the conservative direction.
+    """
+    return str(exception).startswith("Worker exited prematurely: signal 9 (SIGKILL) ")
+
+
+def _kill_deltas(
+    before: KillCounters | None, after: KillCounters | None
+) -> tuple[int | None, int | None]:
+    if before is None or after is None:
+        return None, None
+
+    def _delta(old: int | None, new: int | None) -> int | None:
+        return new - old if old is not None and new is not None else None
+
+    return _delta(before.oom_kill, after.oom_kill), _delta(before.oom, after.oom)
 
 
 def execution_slot_view(*, is_ready: bool) -> ExecutionSlotView:
@@ -945,6 +1138,8 @@ class SupervisedRequest(Request):
             )
         except Exception:
             _write_stderr(f"execution record on_accepted failed:\n{traceback.format_exc()}")
+        # Baseline for a kernel memory kill during this request.
+        self._kill_counters_at_accept = _read_kill_counters()
 
     def terminate(self, pool, signal=None):
         super().terminate(pool, signal)
@@ -984,12 +1179,18 @@ class SupervisedRequest(Request):
             if worker_lost:
                 # Terminated: the row is CANCEL_REQUESTED and the Orchestrator owns it.
                 # A stronger reason already stored wins inside finalize_reconciled.
+                oom_kill_delta, oom_delta = _kill_deltas(
+                    getattr(self, "_kill_counters_at_accept", None), _read_kill_counters()
+                )
                 _channel.write(
                     RECORD_LOST,
                     task_id=self.id,
                     task_name=self.name,
                     pid=self.worker_pid,
                     reason=str(exception),
+                    sigkill=died_from_sigkill(exception),
+                    oom_kill_delta=oom_kill_delta,
+                    oom_delta=oom_delta,
                 )
         try:
             _record.end(request_id=self.id, child_pid=self.worker_pid)

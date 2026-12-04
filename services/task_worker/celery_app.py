@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import redis
@@ -33,13 +34,18 @@ from services.task_worker.extension_refresh import (
 )
 from services.task_worker.heartbeat import HeartbeatSender
 from services.task_worker.helpers import get_async_runner, get_worker_id
+from services.task_worker.memory_probe import MemoryProbe
+from services.task_worker.memory_sampler import PeakBlock, open_peak_block
 from services.task_worker.supervisor import (
     DatabaseLostExecutionPorts,
     close_when_settled,
+    configure_memory_probe,
     exit_process,
     is_closing,
     open_execution_channel,
+    start_memory_sampler,
     start_supervisor,
+    stop_memory_sampler,
     stop_supervisor,
 )
 
@@ -130,6 +136,8 @@ _mp_log_listener_thread: object | None = None
 _mp_log_stop_event: Any | None = None
 _CHILD_LOG_SINK_INIT_TIMEOUT_SEC = 3.0
 _extension_parent_refresh: ExtensionRuntimeRefresh | None = None
+_peak_block: PeakBlock | None = None
+_OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
 _worker_consumer: Any | None = None
 
 
@@ -774,6 +782,7 @@ def _init_extension_runtime_before_pool(**_kwargs) -> None:
     if _is_prefork_pool() and _is_main_process():
         # Before the pool exists: every execution process inherits the channel by fork.
         open_execution_channel()
+        _open_peak_block()
     try:
         _require_database_schema()
         # A failure stays non-fatal here: Celery logs it, and the per-task readiness
@@ -782,6 +791,34 @@ def _init_extension_runtime_before_pool(**_kwargs) -> None:
     finally:
         # The synchronous health-check pool must not be inherited either.
         engine.dispose()
+
+
+def _open_peak_block() -> None:
+    global _peak_block  # noqa: PLW0603 - MainProcess runtime binding.
+    try:
+        _peak_block = open_peak_block()
+    except Exception as exc:
+        # The peak is diagnostic: the worker runs without it.
+        logger.warning(f"Task memory peaks are not shared with execution processes: {exc!r}")
+
+
+def _start_memory_sampling() -> None:
+    """Prefork MainProcess. Diagnostic: a failure is logged and the worker runs on."""
+    try:
+        probe = MemoryProbe()
+        configure_memory_probe(probe)
+        logger.info(f"Task worker memory probe: {probe.describe()}")
+        start_memory_sampler(_peak_block)
+    except Exception as exc:
+        logger.warning(f"Task memory sampling is not available: {exc!r}")
+
+
+def _prefer_as_oom_victim() -> None:
+    """Execution process: the kernel's OOM killer takes it before any other process."""
+    try:
+        Path(_OOM_SCORE_ADJ_PATH).write_text("1000", encoding="ascii")
+    except OSError as exc:
+        logger.warning(f"Could not raise the execution process oom_score_adj: {exc!r}")
 
 
 def _stop_taking_tasks() -> None:
@@ -820,6 +857,7 @@ def _init_worker_main(sender=None, **_kwargs) -> None:
             # task is reported and no final state can be handed over: let the restart
             # policy try again.
             exit_process(f"the task worker supervisor cannot start: {exc!r}")
+        _start_memory_sampling()
     runner = get_async_runner()
     runner.run(_startup())
 
@@ -852,6 +890,8 @@ def _init_worker_child(**_kwargs) -> None:
     in celery.app.trace.fast_trace_task.
     """
     _drop_inherited_queued_log_handlers()
+    if sys.platform.startswith("linux") and _is_prefork_pool() and not _is_main_process():
+        _prefer_as_oom_victim()
     engine.dispose()
 
     # Так как dispose() у AsyncEngine возвращает корутину,
@@ -911,6 +951,7 @@ def _shutdown_worker_child(**_kwargs) -> None:
 
 @worker_shutdown.connect
 def _shutdown_worker_main(**_kwargs) -> None:
+    stop_memory_sampler()
     stop_supervisor()
     runner = get_async_runner()
     runner.run(_shutdown())

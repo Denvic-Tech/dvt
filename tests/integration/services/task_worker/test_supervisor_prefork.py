@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux 
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [
-        ("lost", "PASS mode=lost: lost execution finalized, then the worker exited"),
+        ("lost", "PASS mode=lost: lost execution finalized as a kernel memory kill"),
         ("terminate", "PASS mode=terminate: clean pid="),
     ],
 )

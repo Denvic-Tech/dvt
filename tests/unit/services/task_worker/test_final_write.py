@@ -31,6 +31,7 @@ class _Facade:
 
     def __init__(self, *, stop_reasons=(None,), finalize=(True,), row=None) -> None:
         self.calls: list[tuple] = []
+        self.peaks: list[int | None] = []
         self._stop_reasons = list(stop_reasons)
         self._finalize = list(finalize)
         self.row = row
@@ -52,6 +53,7 @@ class _Facade:
     async def _finalize_execute(self, **kwargs):
         assert kwargs.pop("task_id") == "t1"
         assert kwargs.pop("worker_id") == WORKER
+        self.peaks.append(kwargs.pop("memory_peak_bytes"))
         self.calls.append(("finalize", kwargs))
         return self._next(self._finalize)
 
@@ -99,12 +101,15 @@ def _task(*, full=False):
     )
 
 
-def _persist(facade, outcome, *, task="default", check_committed=False, sessions=None):
+def _persist(
+    facade, outcome, *, task="default", check_committed=False, sessions=None, peak=None
+):
     deps = FinalWriteDeps(
         execution=facade,
         session_factory=lambda: _Session(sessions if sessions is not None else []),
         worker_id=WORKER,
         log=MagicMock(),
+        memory_peak=lambda: peak,
     )
     task = _task() if task == "default" else task
     return asyncio.run(persist_task_outcome(
@@ -311,3 +316,19 @@ def test_without_the_payload_the_event_uses_the_row_and_cleanup_is_skipped(event
     assert events.success.await_args.args[0] is row
     events.clear.assert_not_awaited()
     log.warning.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        TaskOutcome(OUTCOME_SUCCESS),
+        TaskOutcome(OUTCOME_ERROR, message="node failed"),
+        TaskOutcome(OUTCOME_TERMINATED, reason=USER_STOP),
+    ],
+)
+def test_every_terminal_write_carries_the_memory_peak(events, outcome):
+    facade = _Facade()
+
+    _persist(facade, outcome, peak=512 * 2**20)
+
+    assert facade.peaks == [512 * 2**20]

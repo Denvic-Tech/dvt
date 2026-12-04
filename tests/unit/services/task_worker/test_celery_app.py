@@ -888,3 +888,44 @@ def test_forked_execution_process_drops_handlers_queued_to_the_main_process() ->
     finally:
         os.close(read_fd)
         celery_app.logger.remove(queued_id)
+
+
+def test_execution_process_offers_itself_to_the_oom_killer(monkeypatch, tmp_path) -> None:
+    target = tmp_path / "oom_score_adj"
+    target.write_text("0")
+    monkeypatch.setattr(celery_app, "_OOM_SCORE_ADJ_PATH", str(target))
+
+    celery_app._prefer_as_oom_victim()
+
+    assert target.read_text() == "1000"
+
+
+def test_failing_oom_score_adjustment_is_only_a_warning(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(celery_app, "_OOM_SCORE_ADJ_PATH", str(tmp_path / "missing" / "file"))
+
+    celery_app._prefer_as_oom_victim()
+
+
+@pytest.mark.parametrize(("main_process", "adjusted"), [(False, True), (True, False)])
+def test_only_the_prefork_execution_process_adjusts_its_oom_score(
+    monkeypatch, main_process, adjusted
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(celery_app.sys, "platform", "linux")
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "_is_main_process", lambda: main_process)
+    monkeypatch.setattr(celery_app, "_prefer_as_oom_victim", lambda: calls.append("adjust"))
+    monkeypatch.setattr(celery_app.engine, "dispose", lambda: None)
+
+    celery_app._init_worker_child()
+
+    assert calls == (["adjust"] if adjusted else [])
+
+
+def test_memory_sampling_failure_does_not_stop_the_worker(monkeypatch) -> None:
+    def _broken_probe():
+        raise PermissionError("cgroup not readable")
+
+    monkeypatch.setattr(celery_app, "MemoryProbe", _broken_probe)
+
+    celery_app._start_memory_sampling()

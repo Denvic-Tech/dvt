@@ -41,7 +41,8 @@ memory.Transport.register_with_event_loop = _register_with_event_loop
 
 from celery import Celery, signals  # noqa: E402
 
-from services.task_worker import supervisor  # noqa: E402
+from services.task_worker import memory_sampler, supervisor  # noqa: E402
+from services.task_worker.memory_probe import CgroupVersion, KillCounters  # noqa: E402
 
 app = Celery("supervisor-prefork-probe", broker="memory://", set_as_current=True)
 app.conf.update(
@@ -63,11 +64,21 @@ finally_read, finally_write = os.pipe()
 RESULT: dict[str, object] = {}
 
 
+FAKE_WORKING_MEMORY = 123_456_789
+FAKE_MEMORY_LIMIT = 2**30
+
+
 @app.task(name=supervisor.PIPELINE_TASK_NAME, Request=supervisor.SupervisedRequest)
 def handle_task(block: bool, slow_finally: float = 0.0) -> None:
     try:
         supervisor.report_claimed(handle_task.request.id)
-        os.write(started_write, f"{os.getpid()}\n".encode())
+        # The peak the MainProcess sampler publishes for this process (every 100 ms).
+        deadline = time.monotonic() + 3
+        while (peak := memory_sampler.read_published_peak()) is None:
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        os.write(started_write, f"{os.getpid()} {peak}\n".encode())
         if block:
             time.sleep(60)
     finally:
@@ -78,21 +89,44 @@ def handle_task(block: bool, slow_finally: float = 0.0) -> None:
         supervisor.report_finished(handle_task.request.id)
 
 
+class FakeProbe:
+    """A cgroup v2 container whose kernel kill counters the driver raises."""
+
+    version = CgroupVersion.V2
+
+    def __init__(self) -> None:
+        self.oom_kill = 0
+        self.oom = 0
+
+    def working_memory_bytes(self) -> int:
+        return FAKE_WORKING_MEMORY
+
+    def memory_limit_bytes(self) -> int:
+        return FAKE_MEMORY_LIMIT
+
+    def kill_counters(self) -> KillCounters:
+        return KillCounters(oom_kill=self.oom_kill, oom=self.oom)
+
+
 class FakePorts:
     def __init__(self) -> None:
         self.finalized: list[tuple[str, str]] = []
+        self.terminations: list[tuple[object, int | None]] = []
         self.published: list[str] = []
 
-    async def finalize_worker_lost(self, task_id):
+    async def finalize_lost_execution(self, task_id, *, termination, memory_peak_bytes):
         self.finalized.append((task_id, threading.current_thread().name))
+        self.terminations.append((termination, memory_peak_bytes))
         if len(self.finalized) == 1:
             raise OSError("database is down")  # the supervisor retries after 1 s
-        return SimpleNamespace(task_id=task_id, status="ERROR", termination_reason="WORKER_LOST")
+        return SimpleNamespace(
+            task_id=task_id, status="ERROR", termination_reason=termination.reason
+        )
 
     async def publish_terminal_event(self, execution):
         self.published.append(execution.task_id)
 
-    async def persist_intent(self, task_id, outcome, payload, log):
+    async def persist_intent(self, task_id, outcome, payload, log, memory_peak_bytes):
         raise AssertionError("no outcome is handed over in this scenario")
 
     async def aclose(self):
@@ -100,6 +134,7 @@ class FakePorts:
 
 
 PORTS = FakePorts()
+PROBE = FakeProbe()
 CONSUMER: list = []
 STOPPED_TAKING_TASKS: list[str] = []
 EXITS: list[tuple[str, int, int]] = []
@@ -122,10 +157,17 @@ def wait_for(condition, what: str, timeout: float = 15.0) -> None:
         time.sleep(0.02)
 
 
-def read_started_pid(timeout: float = 15.0) -> int | None:
+def read_started(timeout: float = 15.0) -> tuple[int, int | None] | None:
+    """(pid, peak the execution process read from the shared block) of a started task."""
     if not select.select([started_read], [], [], timeout)[0]:
         return None
-    return int(os.read(started_read, 64).decode().split()[0])
+    pid, peak = os.read(started_read, 64).decode().split()
+    return int(pid), None if peak == "None" else int(peak)
+
+
+def read_started_pid(timeout: float = 15.0) -> int | None:
+    started = read_started(timeout)
+    return None if started is None else started[0]
 
 
 def view() -> supervisor.ExecutionSlotView:
@@ -137,8 +179,10 @@ def drive() -> None:
     try:
         assert RESULT["pool"] == "AsynPool", RESULT["pool"]
         app.send_task(supervisor.PIPELINE_TASK_NAME, args=(False,), task_id="first-task")
-        first_pid = read_started_pid()
-        assert first_pid is not None, "the first task did not start"
+        first = read_started()
+        assert first is not None, "the first task did not start"
+        first_pid, first_peak = first
+        assert first_peak == FAKE_WORKING_MEMORY, f"execution process read peak {first_peak}"
         wait_for(lambda: not view().is_busy, "the first task to end")
 
         app.send_task(supervisor.PIPELINE_TASK_NAME, args=(True,), task_id="lost-task")
@@ -147,6 +191,9 @@ def drive() -> None:
         wait_for(lambda: view().active_task_id == "lost-task", "the claimed record")
         assert supervisor._record.snapshot().child_pid == lost_pid
 
+        # The kernel's counters as an OOM kill at the container's limit leaves them.
+        PROBE.oom_kill += 1
+        PROBE.oom += 1
         os.kill(lost_pid, signal.SIGKILL)
         wait_for(supervisor.is_closing, "the worker to close")
         app.send_task(supervisor.PIPELINE_TASK_NAME, args=(False,), task_id="next-task")
@@ -155,11 +202,21 @@ def drive() -> None:
         assert STOPPED_TAKING_TASKS == ["MainThread"]
         assert PORTS.finalized == [("lost-task", thread), ("lost-task", thread)]
         assert PORTS.published == ["lost-task"]
+        termination, peak = PORTS.terminations[-1]
+        assert (termination.reason, termination.message) == (
+            "OOM_GUARD", supervisor.OOM_MESSAGE_CONTAINER
+        ), termination
+        assert (termination.detail.scope, termination.detail.memory_bytes) == (
+            "container", FAKE_WORKING_MEMORY
+        ), termination.detail
+        assert termination.detail.memory_limit_bytes == FAKE_MEMORY_LIMIT
+        assert peak == FAKE_WORKING_MEMORY
         assert EXITS[0][1:] == (2, 1), "exit before the final state was written"
         assert view() == supervisor.ExecutionSlotView(None, False, 1)
         assert read_started_pid(timeout=1.0) is None, "a task was taken after the death"
         RESULT["ok"] = (
-            f"lost execution finalized, then the worker exited; lost pid={lost_pid}"
+            "lost execution finalized as a kernel memory kill, then the worker exited; "
+            f"lost pid={lost_pid}"
         )
     except BaseException as exc:
         RESULT["error"] = repr(exc)
@@ -219,6 +276,7 @@ def drive_terminate() -> None:
 @signals.worker_init.connect
 def open_channel(**_kwargs):
     supervisor.open_execution_channel()
+    memory_sampler.open_peak_block()
 
 
 @signals.worker_ready.connect
@@ -228,12 +286,15 @@ def start(sender=None, **_kwargs):
     supervisor.start_supervisor(
         PORTS, stop_taking_tasks=stop_taking_tasks, exit_process=record_exit
     )
+    supervisor.configure_memory_probe(PROBE)
+    supervisor.start_memory_sampler(memory_sampler._block)
     driver = drive_terminate if MODE == "terminate" else drive
     threading.Thread(target=driver, name="driver", daemon=True).start()
 
 
 @signals.worker_shutdown.connect
 def stop(**_kwargs):
+    supervisor.stop_memory_sampler()
     supervisor.stop_supervisor()
 
 
