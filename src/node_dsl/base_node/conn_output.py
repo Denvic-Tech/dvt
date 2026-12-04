@@ -37,6 +37,17 @@ class KafkaConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNod
     connection: KafkaProducer = None
 
 
+class IcebergConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNodeMeta):
+    """
+    Базовый класс для нод, которые отдают запись подключения к каталогу Apache Iceberg.
+    """
+
+    TYPE = enums.NodeType.CONNECTION_OUTPUT
+
+    # --- Outputs ---
+    connection: Any = None
+
+
 class S3ConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNodeMeta):
     """
     Базовый класс для нод, которые имеют S3 клиент в качестве выходного поля.

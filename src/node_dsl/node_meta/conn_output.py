@@ -30,6 +30,7 @@ class ConnectionOutputNodeMeta(BaseNodeMeta):
                 name not in [
                     "SqlConnectionOutputBaseNode",
                     "KafkaConnectionOutputBaseNode",
+                    "IcebergConnectionOutputBaseNode",
                     "S3ConnectionOutputBaseNode",
                     "FTPConnectionOutputBaseNode",
                     "SMBConnectionOutputBaseNode",

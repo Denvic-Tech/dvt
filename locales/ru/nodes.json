@@ -4738,6 +4738,112 @@
             },
             "display_name": "Чтение из Yandex Metrica Logs",
             "description": "Выгружает Logs из Yandex Metrica и возвращает Dataframe"
+        },
+        "GetExistIcebergConnection": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "вход_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "входящие переменные"
+                },
+                "signal_in": {
+                    "display_name": "сигнал_вход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (вход)"
+                },
+                "connection_id": {
+                    "display_name": "connection_id",
+                    "display_type": "ICEBERG_CONNECTION_ID",
+                    "description": null
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "исх_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "Переменные (выход)"
+                },
+                "signal_out": {
+                    "display_name": "сигнал_выход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (выход)"
+                },
+                "signal_error": {
+                    "display_name": "сигнал_ошибки",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения по ошибке (выход)"
+                },
+                "connection": {
+                    "display_name": "подключение",
+                    "display_type": "ICEBERG_CONNECTION",
+                    "description": null
+                }
+            },
+            "display_name": "Iceberg подключение",
+            "description": "Загружает доступное сохранённое подключение к каталогу Apache Iceberg."
+        },
+        "LoadIcebergTable": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "вход_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "входящие переменные"
+                },
+                "signal_in": {
+                    "display_name": "сигнал_вход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (вход)"
+                },
+                "connection": {
+                    "display_name": "подключение",
+                    "display_type": "ICEBERG_CONNECTION",
+                    "description": "Подключение к каталогу Iceberg"
+                },
+                "table": {
+                    "display_name": "таблица",
+                    "display_type": "STRING",
+                    "description": "Идентификатор таблицы в каталоге: namespace.table"
+                },
+                "usecols": {
+                    "display_name": "колонки",
+                    "display_type": "STRING",
+                    "description": "Колонки для чтения; пусто — все колонки"
+                },
+                "row_filter": {
+                    "display_name": "фильтр_строк",
+                    "display_type": "STRING",
+                    "description": "Фильтр строк, например: created_at >= '2026-01-01' and status = 'paid'"
+                },
+                "snapshot_id": {
+                    "display_name": "id_снапшота",
+                    "display_type": "INT",
+                    "description": "Снапшот для чтения; пусто — текущий снапшот"
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "исх_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "Переменные (выход)"
+                },
+                "signal_out": {
+                    "display_name": "сигнал_выход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (выход)"
+                },
+                "signal_error": {
+                    "display_name": "сигнал_ошибки",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения по ошибке (выход)"
+                },
+                "output": {
+                    "display_name": "выход",
+                    "display_type": "DATAFRAME",
+                    "description": null
+                }
+            },
+            "display_name": "Чтение таблицы Iceberg",
+            "description": "Читает таблицу Apache Iceberg с data-файлами Parquet через её каталог."
         }
     },
     "type_mapping": {
@@ -4770,6 +4876,8 @@
         "TIMEDELTA": "TIMEDELTA",
         "SCHEMA": "СХЕМА",
         "VARIABLE": "ПЕРЕМЕННАЯ",
-        "SIGNAL": "СИГНАЛ"
+        "SIGNAL": "СИГНАЛ",
+        "ICEBERG_CONNECTION": "ICEBERG_CONNECTION",
+        "ICEBERG_CONNECTION_ID": "ICEBERG_CONNECTION_ID"
     }
 }

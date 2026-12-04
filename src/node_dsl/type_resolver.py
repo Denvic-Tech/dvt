@@ -16,6 +16,7 @@ from sqlalchemy.ext import asyncio as asa
 from src.node_dsl.connection_types import (
     FTPConnectionRecord,
     FileConnectionRecord,
+    IcebergConnectionRecord,
     KafkaConnectionRecord,
     SMBConnectionRecord,
     S3ConnectionRecord,
@@ -59,6 +60,7 @@ class TypeResolver:
         FTPConnectionRecord: IO.FTP_CONNECTION,
         SMBConnectionRecord: IO.SMB_CONNECTION,
         KafkaConnectionRecord: IO.KAFKA_CONNECTION,
+        IcebergConnectionRecord: IO.ICEBERG_CONNECTION,
         kafka.KafkaProducer: IO.KAFKA_CONNECTION,
         kafka.KafkaConsumer: IO.KAFKA_CONNECTION,
         datetime: IO.DATETIME,

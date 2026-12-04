@@ -4925,6 +4925,112 @@
             },
             "display_name": "Schema Policy",
             "description": "Применяет к Dask DataFrame политики соответствия TableSchema."
+        },
+        "GetExistIcebergConnection": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "input_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Input variables"
+                },
+                "signal_in": {
+                    "display_name": "signal_in",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal input"
+                },
+                "connection_id": {
+                    "display_name": "connection_id",
+                    "display_type": "ICEBERG_CONNECTION_ID",
+                    "description": null
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "output_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Output variables"
+                },
+                "signal_out": {
+                    "display_name": "signal_out",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal output"
+                },
+                "signal_error": {
+                    "display_name": "signal_error",
+                    "display_type": "SIGNAL",
+                    "description": "Execution error signal output"
+                },
+                "connection": {
+                    "display_name": "connection",
+                    "display_type": "ICEBERG_CONNECTION",
+                    "description": null
+                }
+            },
+            "display_name": "Iceberg Connection",
+            "description": "Load an accessible saved Apache Iceberg catalog connection."
+        },
+        "LoadIcebergTable": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "input_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Input variables"
+                },
+                "signal_in": {
+                    "display_name": "signal_in",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal input"
+                },
+                "connection": {
+                    "display_name": "connection",
+                    "display_type": "ICEBERG_CONNECTION",
+                    "description": "Iceberg catalog connection"
+                },
+                "table": {
+                    "display_name": "table",
+                    "display_type": "STRING",
+                    "description": "Table identifier in the catalog: namespace.table"
+                },
+                "usecols": {
+                    "display_name": "usecols",
+                    "display_type": "STRING",
+                    "description": "Columns to read; empty reads all columns"
+                },
+                "row_filter": {
+                    "display_name": "row_filter",
+                    "display_type": "STRING",
+                    "description": "Row filter, for example: created_at >= '2026-01-01' and status = 'paid'"
+                },
+                "snapshot_id": {
+                    "display_name": "snapshot_id",
+                    "display_type": "INT",
+                    "description": "Snapshot to read; empty reads the current snapshot"
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "output_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Output variables"
+                },
+                "signal_out": {
+                    "display_name": "signal_out",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal output"
+                },
+                "signal_error": {
+                    "display_name": "signal_error",
+                    "display_type": "SIGNAL",
+                    "description": "Execution error signal output"
+                },
+                "output": {
+                    "display_name": "output",
+                    "display_type": "DATAFRAME",
+                    "description": null
+                }
+            },
+            "display_name": "Load Iceberg Table",
+            "description": "Read an Apache Iceberg table with Parquet data files through its catalog."
         }
     },
     "type_mapping": {
@@ -4958,6 +5064,8 @@
         "SCHEMA": "SCHEMA",
         "VARIABLE": "VARIABLE",
         "SIGNAL": "SIGNAL",
-        "TABLE_SCHEMA": "TABLE_SCHEMA"
+        "TABLE_SCHEMA": "TABLE_SCHEMA",
+        "ICEBERG_CONNECTION": "ICEBERG_CONNECTION",
+        "ICEBERG_CONNECTION_ID": "ICEBERG_CONNECTION_ID"
     }
 }
