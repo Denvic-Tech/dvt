@@ -28,6 +28,11 @@
   Scheduler, Orchestrator и доступные слоты или heartbeat работающих воркеров текущих контейнеров.
   Для включённого MCP проверяются его приватное соединение с Gateway и публичный маршрут; для
   выключенного публичный маршрут должен возвращать 404. Незавершившийся Compose можно повторить по ID.
+  The MCP rule above applies to releases that run AI MCP in a separate container. When the
+  signed image set has no such container, the Gateway serves `/mcp`: the public route must
+  answer `401 AUTH_INVALID` or `503 AI_MCP_DISABLED`, whatever the runtime switch says, or the
+  Gateway's `503 SYSTEM_UPDATING` answer while an update is running. Any other answer,
+  including 404 or a redirect, is not ready.
 - После двух последовательных наблюдений готовности сохраняются рабочие `.env` и
   `docker-compose.yaml` как защищённые файлы, затем атомарно публикуется
   `.bootstrap/current-release.json`. Предыдущие файлы остаются в прежнем staging и в проверенной

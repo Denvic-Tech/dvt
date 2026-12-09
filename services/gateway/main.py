@@ -29,6 +29,7 @@ import config
 from .auth_app import create_auth_app
 from .lifespan import lifespan
 from .main_router import router as main_router
+from .mcp_server.mount import mount_mcp
 from .metrics import get_metrics_cache, install_metrics_exporter
 from .openapi import included_models
 from .update_runtime import get_system_state_monitor
@@ -97,6 +98,7 @@ app.mount(
     app=get_extension_gateway_runtime(),
     name="extension-runtime",
 )
+mount_mcp(app)
 
 
 app = rebuild_openapi(app, include_models=included_models)

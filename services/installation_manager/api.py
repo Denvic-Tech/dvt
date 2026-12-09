@@ -38,7 +38,6 @@ def build_router(
                 UpdateConfig(
                     version=data.version,
                     ai_mcp_enabled=data.ai_mcp_enabled,
-                    ai_mcp_internal_secret=data.ai_mcp_internal_secret,
                 )
             )
         except JobAlreadyRunning as exc:
@@ -78,7 +77,6 @@ def build_router(
             grpc_token=data.grpc_token,
             fernet_key=data.fernet_key,
             ai_mcp_enabled=data.ai_mcp_enabled,
-            ai_mcp_internal_secret=data.ai_mcp_internal_secret,
             external_port=data.external_port or "80",
             task_workers_count=data.task_workers_count,
         )

@@ -59,6 +59,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker
@@ -456,7 +457,12 @@ class VerifiedStaging:
         manifest: ReleaseManifest,
         values: dict[str, str],
     ):
-        env, profiles = effective_config(values, identity, operation.request, manifest.version)
+        # The resource profile is needed before a platform is selected; check_model then
+        # applies the same rule to the selected platform's image set.
+        container = any(mcp_container(item.images) for item in manifest.platforms.values())
+        env, profiles = effective_config(
+            values, identity, operation.request, manifest.version, container_mcp=container
+        )
         return selected_profile(manifest.environment, profiles), env, profiles
 
     def _asset(

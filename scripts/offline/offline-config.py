@@ -51,7 +51,6 @@ def prepare_configuration(
             if ai_mcp is not None
             else domain.parse_bool_value(existing.get("DVT_AI_MCP_ENABLED"))
         ),
-        ai_mcp_internal_secret=existing.get("DVT_AI_MCP_INTERNAL_SECRET", ""),
         external_port=external_port or existing.get("DVT_EXTERNAL_PORT") or "80",
         task_workers_count=(
             workers if workers is not None else int(existing.get("DVT_TASK_WORKERS_COUNT") or "1")
@@ -63,9 +62,6 @@ def prepare_configuration(
         raise ValueError("Invalid Compose project name")
     if not domain.is_valid_fernet_key(cfg.fernet_key):
         raise ValueError("Invalid existing Fernet key; refusing to replace it")
-    if cfg.ai_mcp_enabled and not cfg.ai_mcp_internal_secret:
-        cfg.ai_mcp_internal_secret = domain.generate_password()
-    domain.validate_ai_mcp_secret(cfg.ai_mcp_internal_secret, enabled=cfg.ai_mcp_enabled)
     domain.populate_install_auth_secrets(cfg, existing)
     if any(
         "\n" in value or "\r" in value
@@ -87,10 +83,6 @@ def prepare_configuration(
         values["DVT_TASK_WORKERS_COUNT"] = str(cfg.task_workers_count)
     if ai_mcp is not None:
         values["DVT_AI_MCP_ENABLED"] = domain.render_bool(cfg.ai_mcp_enabled)
-    values["COMPOSE_PROFILES"] = domain.update_ai_mcp_profile(
-        existing.get("COMPOSE_PROFILES"),
-        enabled=cfg.ai_mcp_enabled,
-    )
     rendered = domain.update_env_values(content, values)
     if any("\n" in value or "\r" in value for value in generated.values()):
         raise ValueError("Configuration values must not contain newlines")

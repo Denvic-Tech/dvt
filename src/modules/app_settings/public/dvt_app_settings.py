@@ -99,9 +99,35 @@ class RuntimeSettings(SettingsModel):
     )
 
 
+class AIMCPSettings(SettingsModel):
+    enabled: bool = setting(
+        default=False,
+        description="Lets AI agents work with projects and data through MCP tokens",
+        setup_label="MCP server for AI agents",
+        superadmin_only=True,
+    )
+    skills_fetch_enabled: bool = setting(
+        default=True,
+        description=(
+            "Download agent skills; has effect only while MCP is enabled "
+            "and a download address is configured"
+        ),
+        setup_label="Download agent skills",
+        superadmin_only=True,
+    )
+    skills_fetch_interval_sec: int = setting(
+        default=43200,
+        ge=3600,
+        description="Interval between agent skill checks, in seconds",
+        setup_label="Skill check interval, seconds",
+        superadmin_only=True,
+    )
+
+
 class DVTAppSettings(TypedAppSettings):
     dcc: DccSettings
     runtime: RuntimeSettings
+    ai_mcp: AIMCPSettings
 
 
 class DVTApplicationSettings(SettingsRegistry[DVTAppSettings]):

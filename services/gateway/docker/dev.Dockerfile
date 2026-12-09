@@ -29,6 +29,7 @@ COPY services/__init__.py /app/services/__init__.py
 COPY services/gateway /app/services/gateway
 COPY scripts/health/check_gateway_health.py /app/scripts/health/check_gateway_health.py
 COPY locales /app/locales
+COPY .agents/skills /app/.agents/skills
 COPY tests /app/tests
 COPY alembic.ini /app/alembic.ini
 COPY migrations /app/migrations

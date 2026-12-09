@@ -4,7 +4,7 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from services.dvt_ai_mcp.models import GraphPatch
+from services.gateway.mcp_server.models import GraphPatch
 from services.gateway.routes.internal.ai_mcp.errors import AIMCPHTTPError
 from services.gateway.routes.internal.ai_mcp.graph.references import resolve_patch
 from services.gateway.routes.internal.ai_mcp.graph.schemas import GraphPatchSchema

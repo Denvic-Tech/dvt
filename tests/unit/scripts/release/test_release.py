@@ -106,11 +106,18 @@ def test_release_signs_exact_full_compose_and_bootstrap(package):
     assert bootstrap.read_bytes() == (ROOT / BOOTSTRAP).read_bytes()
 
 
-@pytest.mark.parametrize("problem", ["missing_profile", "different_repository"])
+@pytest.mark.parametrize("problem", ["missing_role", "stale_mcp_role", "different_repository"])
 def test_production_packager_rejects_invalid_image_set(package, problem):
     _, inventory = package
-    if problem == "missing_profile":
-        del inventory["dvt-ai-mcp"]
+    if problem == "missing_role":
+        del inventory["ui"]
+    elif problem == "stale_mcp_role":
+        # The Gateway serves MCP, so an inventory still carrying the old image is not this Compose.
+        inventory["dvt-ai-mcp"] = dict(
+            inventory["gateway"], reference=inventory["gateway"]["reference"].replace(
+                "/gateway@", "/dvt-ai-mcp@"
+            ),
+        )
     else:
         inventory["valkey"]["reference"] = inventory["valkey"]["reference"].replace(
             "docker.io", "mirror.example.test"
@@ -177,6 +184,64 @@ def test_acceptance_requires_all_exact_vm_results_and_evidence(package, tmp_path
     note.write_bytes(b"Tampered evidence")
     with pytest.raises(ValueError, match="Evidence digest mismatch"):
         acceptance.issue_receipt(content, manifest, matrix, tmp_path, "123")
+
+
+def test_acceptance_requires_the_mcp_image_where_the_release_signs_it(package, tmp_path):
+    """A release that still runs AI MCP in its own container keeps the AT-06/AT-10 rule."""
+    args, inventory = package
+    source = tmp_path / "container-source"
+    (source / BOOTSTRAP).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / BOOTSTRAP, source / BOOTSTRAP)
+    compose = yaml.safe_load((ROOT / COMPOSE).read_bytes())
+    compose["services"]["dvt-ai-mcp"] = {
+        "image": "cr.distribution.denvic.tech/dvt/dvt-ai-mcp:${DVT_VERSION:-latest}",
+        "profiles": ["ai-mcp"],
+    }
+    (source / COMPOSE).write_text(yaml.safe_dump(compose, sort_keys=False), encoding="utf-8")
+    inventory = dict(inventory, **{"dvt-ai-mcp": dict(
+        inventory["gateway"],
+        reference="cr.distribution.denvic.tech/dvt/dvt-ai-mcp@sha256:" + "2" * 64,
+    )})
+    args.images.write_bytes(canonical_json(inventory))
+    args.source, args.output_dir = source, tmp_path / "container-release"
+    build(args)
+    content = (args.output_dir / "manifest.json").read_bytes()
+    manifest = acceptance.verified_manifest(content, args.trust)
+    assert "dvt-ai-mcp" in manifest.platforms["linux/amd64"].images
+
+    full = {role: item["reference"] for role, item in inventory.items()}
+    base = {role: ref for role, ref in full.items() if role != "dvt-ai-mcp"}
+    note = tmp_path / "synthetic.txt"
+    note.write_bytes(b"Unit test evidence.")
+    matrix = acceptance.matrix_template(content, manifest, "123", "https://candidate.example.test")
+    for index, run in enumerate(matrix["runs"]):
+        run["vm"] = f"sample-{index}"
+        run["docker_version"] = run["compose_version"] = "100.0.0"
+        run["images"] = full
+        for case_id, case in run["cases"].items():
+            if index and case_id != "AT-01":
+                continue
+            case["checks"] = dict.fromkeys(case["checks"], "PASS")
+            case["metrics"] = dict.fromkeys(acceptance.METRICS.get(case_id, set()), 1)
+            case["evidence"] = {"synthetic.txt": digest_of(note.read_bytes())}
+            if case_id == "AT-09":
+                case["restore_target"] = {
+                    "vm": "restore-clean", "distribution": "fedora",
+                    "distribution_version": "43", "platform": "linux/amd64",
+                    "compose_version": "100.0.0", "docker_version": "100.0.0",
+                }
+    receipt = acceptance.issue_receipt(content, manifest, matrix, tmp_path, "123")
+    assert receipt["manifest_digest"] == digest_of(content)
+
+    # A VM that ran only AT-01 may still skip the profile image.
+    base_only_install = deepcopy(matrix)
+    base_only_install["runs"][1]["images"] = base
+    assert acceptance.issue_receipt(content, manifest, base_only_install, tmp_path, "123") == receipt
+    # The update and settings cases must have run the signed MCP container.
+    without_mcp = deepcopy(matrix)
+    without_mcp["runs"][0]["images"] = base
+    with pytest.raises(ValueError, match="AT-06 requires the signed AI MCP profile"):
+        acceptance.issue_receipt(content, manifest, without_mcp, tmp_path, "123")
 
 
 def test_bootstrap_catalog_configuration_without_os_release(tmp_path):

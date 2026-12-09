@@ -47,7 +47,7 @@ from services.installation_manager.infrastructure import application_host, stagi
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.operator_wiring import operator_binds
 from services.installation_manager.infrastructure.release_verification import TrustPolicy
-from services.installation_manager.infrastructure.staging_artifacts import save_config
+from services.installation_manager.infrastructure.staging_artifacts import load_config, save_config
 from services.installation_manager.infrastructure.staging_compose import ObservedRelease
 from services.installation_manager.infrastructure.staging_docker import StagingDocker
 from services.installation_manager.infrastructure.staging_host import (
@@ -133,6 +133,8 @@ class Docker:
         self.pull_error = None
         self.bad_mcp = False
         self.binding_collision = False
+        # False renders a Gateway-layout release: no MCP service, the Gateway gets only the flag.
+        self.mcp_service = True
 
     def info(self, _deadline):
         return {
@@ -149,7 +151,7 @@ class Docker:
 
     def config(self, _path, project, profiles, env, _deadline):
         self.config_calls.append((profiles, env.copy()))
-        names = (*CORE, "dvt-ai-mcp") if profiles else CORE
+        names = (*CORE, "dvt-ai-mcp") if profiles and self.mcp_service else CORE
         services = {
             name: {
                 "image": SOURCE_IMAGE if name in {"postgres", "valkey"} else TARGET_IMAGE,
@@ -181,7 +183,7 @@ class Docker:
         services["gateway"]["environment"] = {
             "DVT_AI_MCP_ENABLED": env["DVT_AI_MCP_ENABLED"],
             "DVT_AI_MCP_INTERNAL_SECRET": env["DVT_AI_MCP_INTERNAL_SECRET"],
-        }
+        } if self.mcp_service else {"DVT_AI_MCP_ENABLED": env["DVT_AI_MCP_ENABLED"]}
         if "dvt-ai-mcp" in services:
             services["dvt-ai-mcp"]["environment"] = {
                 "DVT_AI_MCP_INTERNAL_SECRET": ""
@@ -835,3 +837,175 @@ def test_own_named_postgres_keeps_original_project_checks_on_update(setup, monke
     postgres["Image"] = "image ID"
     plan = service.prepare(operation.id, MANIFEST_URL, observed=observed, applied=applied)
     assert plan.pin == pin and "postgres" in plan.recreate
+
+
+# A release whose Gateway serves /mcp itself: the signed image set has no AI MCP role.
+SECRET_KEY = "DVT_AI_MCP_INTERNAL_SECRET"
+EARLIER_CONFIG = {
+    "on": {"DVT_AI_MCP_ENABLED": "true", "COMPOSE_PROFILES": "ai-mcp", SECRET_KEY: TEST_SECRET},
+    "off": {"DVT_AI_MCP_ENABLED": "false", "COMPOSE_PROFILES": "", SECRET_KEY: TEST_SECRET},
+}
+
+
+def _gateway_release(service):
+    compose = make_compose(TARGET_IMAGE, infrastructure=SOURCE_IMAGE)
+    compose = compose.split(b"  dvt-ai-mcp:\n")[0].replace(
+        f"      {SECRET_KEY}: ${{{SECRET_KEY}:-}}\n".encode(), b""
+    )
+    manifest = make_manifest(compose)
+    del manifest["platforms"]["linux/amd64"]["images"]["dvt-ai-mcp"]
+    manifest["environment"]["profiles"] = {}
+    service.downloader.content[ORIGIN + "/compose.yaml"] = compose
+    pin, service.downloader.content[MANIFEST_URL] = sign_manifest(manifest)
+    service.docker.mcp_service = False
+    return pin
+
+
+def _saved(service, values):
+    return save_config(
+        service.store,
+        {"DVT_PUBLIC_URL": "http://example.test", "DVT_EXTERNAL_PORT": str(APP_PORT), **values},
+    )
+
+
+@pytest.mark.parametrize("earlier", ["on", "off"])
+def test_gateway_release_updates_an_earlier_mcp_config_and_retires_the_container(setup, earlier):
+    service, _, _, _ = setup
+    pin = _gateway_release(service)
+    config_id = _saved(service, EARLIER_CONFIG[earlier])
+    saved = load_config(service.store, config_id)
+    runtime = set(CORE) - {"migrate"}
+    if earlier == "on":
+        runtime.add("dvt-ai-mcp")
+    service.docker.running = [_container(name) for name in sorted(runtime)]
+    applied = ReleasePin("old", digest_of(b"older manifest"))
+    observed = ObservedRelease(
+        version="1.23.0", revision="0068", pin=applied, images=dict.fromkeys(runtime, SOURCE_IMAGE)
+    )
+    operation = _admit(service, config_id, pin, OperationKind.UPDATE)
+
+    prepared = service.prepare(operation.id, MANIFEST_URL, observed=observed, applied=applied)
+
+    assert prepared.profiles == ()
+    assert "dvt-ai-mcp" not in prepared.images
+    # The running container of the earlier release is planned for removal, nothing else.
+    assert prepared.retire == (("dvt-ai-mcp",) if earlier == "on" else ())
+    assert prepared.environment["DVT_AI_MCP_ENABLED"] == ("true" if earlier == "on" else "false")
+    assert prepared.environment["COMPOSE_PROFILES"] == ""
+    assert prepared.environment[SECRET_KEY] == TEST_SECRET
+    assert {profiles for profiles, _ in service.docker.config_calls} == {(), ("*",)}
+    plan = json.loads((prepared.compose_path.parent / "plan.json").read_bytes())
+    assert plan["profiles"] == [] and plan["retire"] == list(prepared.retire)
+    assert service.store.get(operation.id).stage is OperationStage.PREPARED
+    # The saved configuration stays as it was, so a release with the container reads it as before.
+    assert load_config(service.store, config_id) == saved
+    _, profiles = staging_compose.effective_config(
+        saved, service.store.identity(), operation.request, "1.24.0", container_mcp=True
+    )
+    assert profiles == (("ai-mcp",) if earlier == "on" else ())
+
+
+@pytest.mark.parametrize(
+    ("values", "requested", "flag"),
+    [
+        ({}, None, "false"),
+        ({}, True, "true"),
+        (EARLIER_CONFIG["on"], False, "false"),
+        (EARLIER_CONFIG["off"], True, "true"),
+        # Rules of the container layout that no longer apply: profile without the flag,
+        # and the flag without a secret.
+        ({"DVT_AI_MCP_ENABLED": "false", "COMPOSE_PROFILES": "ai-mcp"}, None, "true"),
+        ({"DVT_AI_MCP_ENABLED": "true"}, None, "true"),
+    ],
+)
+def test_gateway_release_installs_with_the_flag_as_initial_setting(setup, values, requested, flag):
+    service, _, _, _ = setup
+    pin = _gateway_release(service)
+    config_id = _saved(service, values)
+    request = OperationRequest(
+        OperationKind.INSTALL, pin, config_id=config_id, ai_mcp_enabled=requested
+    )
+    operation = service.store.admit(request, idempotency_key=str(uuid4()))
+    service.docker.running = [_container("installation_manager")]
+
+    prepared = service.prepare(operation.id, MANIFEST_URL, bootstrap_image=SOURCE_IMAGE)
+
+    assert prepared.profiles == ()
+    assert prepared.environment["DVT_AI_MCP_ENABLED"] == flag
+    assert prepared.environment["COMPOSE_PROFILES"] == ""
+    assert prepared.environment.get(SECRET_KEY) == values.get(SECRET_KEY)
+    assert service.store.get(operation.id).stage is OperationStage.PREPARED
+
+
+@pytest.mark.parametrize("failure", ["flag_value", "other_profile", "gateway_flag"])
+def test_gateway_release_still_rejects_invalid_settings_before_pulling(
+    setup, monkeypatch, failure
+):
+    service, _, _, _ = setup
+    pin = _gateway_release(service)
+    config_id = _saved(service, {
+        "flag_value": {"DVT_AI_MCP_ENABLED": "sometimes"},
+        "other_profile": {"COMPOSE_PROFILES": "ai-mcp,debug"},
+        "gateway_flag": EARLIER_CONFIG["on"],
+    }[failure])
+    if failure == "gateway_flag":
+        render = service.docker.config
+
+        def config(*args):
+            model = render(*args)
+            model["services"]["gateway"]["environment"]["DVT_AI_MCP_ENABLED"] = "false"
+            return model
+
+        monkeypatch.setattr(service.docker, "config", config)
+    operation = _admit(service, config_id, pin)
+    service.docker.running = [_container("installation_manager")]
+
+    with pytest.raises(StagingError) as error:
+        service.prepare(operation.id, MANIFEST_URL, bootstrap_image=SOURCE_IMAGE)
+
+    assert error.value.reason is FailureReason.COMPOSE
+    assert not service.docker.pulls
+
+
+@pytest.mark.parametrize("earlier", ["on", "off"])
+def test_gateway_release_applies_what_staging_prepared(setup, tmp_path, monkeypatch, earlier):
+    service, _, _, _ = setup
+    pin = _gateway_release(service)
+    config_id = _saved(service, EARLIER_CONFIG[earlier])
+    operation = _admit(service, config_id, pin)
+    service.docker.running = [_container("installation_manager")]
+    prepared = service.prepare(operation.id, MANIFEST_URL, bootstrap_image=SOURCE_IMAGE)
+
+    identity = service.store.identity()
+    config = {
+        "instance": str(identity.instance_id),
+        "data": identity.data_dir,
+        "project": identity.compose_project,
+        "temporary": str(tmp_path),
+    }
+    monkeypatch.setattr(service.docker, "inspect_image", lambda ref, _deadline: {
+        "Id": ref, "RepoDigests": [SOURCE_IMAGE if ref == "image ID" else ref],
+    })
+    monkeypatch.setattr(application_apply, "StagingDocker", lambda *_: service.docker)
+    monkeypatch.setattr(application_host, "StagingDocker", lambda *_: service.docker)
+    monkeypatch.setattr(application_apply, "_validate_runtime", lambda _: None)
+    monkeypatch.setattr(application_apply, "CONTROL", tmp_path)
+    application_apply.atomic_write(tmp_path / "current-manager", SOURCE_IMAGE.encode())
+    monkeypatch.setattr(
+        application_apply, "init_container", lambda *_: str(application_apply.FORMAT_VERSION),
+    )
+    host = application_host.ComposeApplicationHost
+    monkeypatch.setattr(host, "containers", lambda _: {})
+    start = Mock(return_value=True)
+    monkeypatch.setattr(host, "up", start)
+    monkeypatch.setattr(host, "wait_for_database", Mock(side_effect=ConnectionError("DB starting")))
+
+    application_apply.ApplicationApply(service.store, config, lambda *_: None).execute(operation.id)
+
+    # Apply recomputes the settings with the same layout and accepts the staged profiles; the
+    # only pause is the database that the test keeps starting.
+    assert service.store.first_failure(operation.id).stage is OperationStage.MIGRATING
+    assert service.store.get(operation.id).stage is OperationStage.MIGRATING
+    start.assert_called_once_with(
+        "postgres", path=prepared.compose_path.parent / "database.compose.yaml",
+    )

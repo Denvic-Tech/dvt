@@ -2,9 +2,9 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from pystructor import omit, partial
 
-from src.modules.project.infra.db_models import ProjectRecord
+from src.models.mixins.timestamped import _utcnow
+from src.modules.project.domain import ShuffleMethod
 from src.modules.task_execution.domain.types import TaskExecutionStatus
 from src.modules.task_execution.infra.http_termination_detail import (
     TaskTerminationDetailSchema,
@@ -30,7 +30,6 @@ class ProjectLastRunSchema(BaseModel):
     )
 
 
-@omit(ProjectRecord, "id", "created_at", "updated_at", "user_id", "user", "organization_id", "organization", "is_deleted")
 class ProjectCreateSchema(BaseModel):
     """Схема для создания проекта в БД"""
 
@@ -39,9 +38,32 @@ class ProjectCreateSchema(BaseModel):
         default=None,
         description="Typed-переменные проекта",
     )
+    name: str = Field(description="Name of the project")
+    store_enabled: bool | None = Field(
+        default=False, description='Включен ли кеш данных для этого проекта'
+    )
+    dirty_node_ids: list[str] = Field(
+        default_factory=list,
+        description="Ноды, измененные после последнего успешного полного запуска",
+    )
+    graph_revision: int = Field(
+        default=0, ge=0, description="Ревизия вычислительной части графа"
+    )
+    ttl_time: int | None = Field(
+        default=0, ge=0, description='Время жизни кеша данных в секундах'
+    )
+    workers_count: int | None = Field(
+        default=0, ge=0, description='Количество потоков для подключений'
+    )
+    shuffle_method: ShuffleMethod | None = Field(
+        default=None,
+        description=(
+            "Метод shuffle Dask для запусков проекта: disk или tasks; "
+            "пусто — значение установки по умолчанию (обычно disk)"
+        ),
+    )
 
 
-@omit(ProjectRecord, "user_id")
 class ProjectReadSchema(BaseModel):
     """Схема для чтения проекта с БД"""
 
@@ -60,12 +82,43 @@ class ProjectReadSchema(BaseModel):
         default=False,
         description="Добавлен ли проект в избранное текущим пользователем",
     )
+    created_at: datetime = Field(
+        default_factory=_utcnow, description="Timestamp when the record was created"
+    )
+    updated_at: datetime = Field(
+        default_factory=_utcnow, description="Timestamp when the record was last updated"
+    )
+    name: str = Field(description="Name of the project")
+    organization_id: str = Field(description="ID организации, которой принадлежит проект")
+    is_deleted: bool = Field(default=False, description="Flag indicating if the project is deleted")
+    store_enabled: bool | None = Field(
+        default=False, description='Включен ли кеш данных для этого проекта'
+    )
+    dirty_node_ids: list[str] = Field(
+        default_factory=list,
+        description="Ноды, измененные после последнего успешного полного запуска",
+    )
+    graph_revision: int = Field(
+        default=0, ge=0, description="Ревизия вычислительной части графа"
+    )
+    ttl_time: int | None = Field(
+        default=0, ge=0, description='Время жизни кеша данных в секундах'
+    )
+    workers_count: int | None = Field(
+        default=0, ge=0, description='Количество потоков для подключений'
+    )
+    shuffle_method: ShuffleMethod | None = Field(
+        default=None,
+        description=(
+            "Метод shuffle Dask для запусков проекта: disk или tasks; "
+            "пусто — значение установки по умолчанию (обычно disk)"
+        ),
+    )
 
     class Config:
         from_attributes = True
 
 
-@partial(ProjectCreateSchema)
 class ProjectUpdateSchema(BaseModel):
     """Схема для обновления проекта в БД"""
 
@@ -73,6 +126,31 @@ class ProjectUpdateSchema(BaseModel):
     variables: dict[str, ProjectVariableBase] | None = Field(
         default=None,
         description="Typed-переменные проекта",
+    )
+    name: str | None = Field(default=None, description="Name of the project")
+    store_enabled: bool | None = Field(
+        default=None, description='Включен ли кеш данных для этого проекта'
+    )
+    # An omitted value becomes an empty list, not None.
+    dirty_node_ids: list[str] | None = Field(
+        default_factory=list,
+        description="Ноды, измененные после последнего успешного полного запуска",
+    )
+    graph_revision: int | None = Field(
+        default=None, ge=0, description="Ревизия вычислительной части графа"
+    )
+    ttl_time: int | None = Field(
+        default=None, ge=0, description='Время жизни кеша данных в секундах'
+    )
+    workers_count: int | None = Field(
+        default=None, ge=0, description='Количество потоков для подключений'
+    )
+    shuffle_method: ShuffleMethod | None = Field(
+        default=None,
+        description=(
+            "Метод shuffle Dask для запусков проекта: disk или tasks; "
+            "пусто — значение установки по умолчанию (обычно disk)"
+        ),
     )
 
 

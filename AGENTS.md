@@ -27,6 +27,11 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
 - Because DVT is deployed on customer-managed infrastructure, operational simplicity matters. When making architecture or delivery decisions, prefer fewer services and fewer Docker containers unless extra decomposition has a clear, justified payoff.
 - Treat container/service count as a real product constraint, not just an implementation detail. If two approaches are otherwise comparable, prefer the one with the smaller deployment footprint.
 - Compose contract the task lifecycle relies on: Task Worker, Orchestrator and Project Scheduler use an exec-form `CMD` with `init: true`; the Task Worker has `stop_grace_period: 90s` and a restart policy (it exits on purpose after an unclean execution process death); PostgreSQL and Valkey get `oom_score_adj` from `DVT_STORE_OOM_SCORE_ADJ` (default `-500`; `0` on rootless Docker). Keep these when editing Compose files.
+- **Runtime settings before environment variables.** A new setting is a runtime setting in `src/modules/app_settings`, editable through the settings API and the UI, unless one of these holds:
+  1. Docker or Compose needs it before or outside the application (ports, hosts, image tags, volumes, resource limits, proxy routing).
+  2. It is needed before the database is reachable.
+  3. It is a secret or a trust anchor (keys, internal secrets, addresses that code or agent instructions are fetched from), unless the owner decides otherwise.
+- A feature switch must not decide whether a container exists or how the proxy routes: enforce the switch at runtime in one place. An environment variable may supply the initial value of a runtime setting once; it must not override a stored value. Settings that open access to data are `superadmin_only`.
 
 ## Task Execution Architecture
 
@@ -65,8 +70,7 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
   - `models/`, `schemas/`, `dto/`: SQLModel models, Pydantic schemas for API validation, and Data Transfer Objects.
 - `core/`: Reusable infrastructure primitives, such as database engines, hashing utilities, and storage abstractions.
 - `services/`: Deployable microservice entrypoints.
-  - `dvt_ai_mcp/`: Stateless user-facing MCP adapter that exposes scoped DVT project, graph, connection catalog, and task execution tools through the private Gateway facade.
-  - `gateway/`: The main FastAPI application that exposes the REST API and WebSocket endpoints to the frontend.
+  - `gateway/`: The main FastAPI application that exposes the REST API and WebSocket endpoints to the frontend; it also serves the MCP server for AI agents at `/mcp` (`services/gateway/mcp_server/`), switched by the runtime setting `ai_mcp.enabled`.
   - `orchestrator/`: gRPC service that owns durable dispatch, heartbeat observation and lifecycle reconciliation.
   - `task_worker/`: A one-slot Celery execution container that atomically claims and runs pipeline tasks. Its MainProcess supervisor owns final-write retries, lost-process writes and memory observation.
   - `project_scheduler/`: A service for managing scheduled (cron-based) project runs.
@@ -154,7 +158,7 @@ For user-facing DVT project, graph, catalog, connection and task operations thro
 
 Usage rules for agents:
 - Read the skill before using its scripts and run them through the project virtual environment from the repository root.
-- Use `dvt_ai_mcp` for user-facing scoped project, graph, connection catalog, and task lifecycle operations; do not duplicate those capabilities in the project skill.
+- Use the DVT MCP server `dvt_ai_mcp` (served by the Gateway at `/mcp`) for user-facing scoped project, graph, connection catalog, and task lifecycle operations; do not duplicate those capabilities in the project skill.
 - Runtime helpers are Docker-only. IDE- or terminal-launched process inspection and the removed custom PyCharm plugin are not supported.
 - Do not add generic wrappers for Python execution, pytest, Ruff, or protobuf generation; run their existing commands directly.
 - After editing the skill, run the `skill-creator` validator and its unit tests, and keep this section synchronized with its current capabilities.

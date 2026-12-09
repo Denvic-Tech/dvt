@@ -26,7 +26,7 @@ from services.installation_manager.infrastructure.release_verification import (
 from .build_manifest import COMPOSE, git, load_compose, source_repository, write_once
 
 PRODUCT_ROLES = (
-    "orchestrator", "task-worker", "project-scheduler", "gateway", "dvt-ai-mcp",
+    "orchestrator", "task-worker", "project-scheduler", "gateway",
     "installation_manager", "ui", "proxy",
 )
 INFRASTRUCTURE_ROLES = {"postgres", "valkey"}

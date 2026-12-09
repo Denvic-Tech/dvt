@@ -1,4 +1,4 @@
-from pystructor import rebuild_all_models
+from pydantic import BaseModel as _BaseModel
 
 from .column import Column
 from .common import DataFrameLike
@@ -33,4 +33,8 @@ from .metadata import (
 from .s3 import S3Bucket, S3File, S3Folder, S3Node, S3NodeBase, S3Object
 from .smb import SMBDirectoryMetadata, SMBFile, SMBFolder, SMBNode, SMBNodeBase
 
-rebuild_all_models(locals())
+# Resolve forward references between the models imported above.
+for _value in list(locals().values()):
+    if isinstance(_value, type) and issubclass(_value, _BaseModel) and _value is not _BaseModel:
+        _value.model_rebuild(_types_namespace=locals())
+del _value, _BaseModel

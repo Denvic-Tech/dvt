@@ -70,6 +70,7 @@ from ..infrastructure.staging_compose import (
     _target_service,
     check_model,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker, _compose_value, image_references
@@ -426,9 +427,12 @@ def _target(config, store, operation, directory, saved):
     if digest_of(raw_values) != saved["settings_digest"]:
         raise ValueError("The protected source settings changed")
     values = strict_json(raw_values)
-    env, profiles = effective_config(values, store.identity(), operation.request, release.version)
     platform = config["release_catalog"]["platform"]
     distribution = release.platforms[platform]
+    env, profiles = effective_config(
+        values, store.identity(), operation.request, release.version,
+        container_mcp=mcp_container(distribution.images),
+    )
     compose = directory / "compose.yaml"
     atomic_write(compose, content)
     validate_template(content)

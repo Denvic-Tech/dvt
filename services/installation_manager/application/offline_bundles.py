@@ -71,6 +71,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker, image_references
@@ -194,7 +195,10 @@ def _preflight_fresh(args, data: Path, bundle: OfflineBundle, values: dict[str, 
     if Version(_preparer_version()) < Version(release.compatibility.minimum_preparer_version):
         raise incompatible("The current preparer is too old for this offline release")
     request = OperationRequest(OperationKind.INSTALL, bundle.pin, bundle_id=bundle.id)
-    prepared, profiles = effective_config(values, identity, request, release.version)
+    prepared, profiles = effective_config(
+        values, identity, request, release.version,
+        container_mcp=mcp_container(release.platforms["linux/amd64"].images),
+    )
     resources = selected_profile(release.environment, profiles)
     check_bundle_host(bundle, Path("/etc/os-release"), profiles, "linux/amd64")
     if (

@@ -1,31 +1,21 @@
-"""HTTP entrypoints: prepare, invoke, commit or roll back, and audit."""
+"""In-process MCP tool call: prepare, invoke, commit or roll back, and audit."""
 
 import hashlib
 import time
-from typing import Annotated, Any
+from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header
-
-from services.gateway.deps import clients as client_deps
-from services.gateway.deps.ai_mcp import require_ai_mcp_enabled
-from services.gateway.deps.db_catalog import RedisBytes
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.clients.orchestrator_client import GrpcOrchestratorClient
-from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.logger import logger
 
-from ..auth import MCPPrincipalDepends
-from ..schemas import AuthVerificationSchema, ToolCallSchema, ToolResultSchema
+from ..auth import MCPPrincipal
+from ..schemas import ToolCallSchema, ToolResultSchema
 from .arguments import prepare_arguments
 from .failures import translate_failure
 from .registry import get_tool
-
-router = APIRouter(
-    prefix="/internal/ai-mcp/v1",
-    include_in_schema=False,
-    dependencies=[Depends(require_ai_mcp_enabled)],
-)
 
 
 def _safe_operation_summary(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -61,29 +51,16 @@ def _safe_operation_summary(tool_name: str, arguments: dict[str, Any]) -> dict[s
     return {key: value for key, value in summary.items() if value is not None}
 
 
-@router.post("/auth/verify", response_model=AuthVerificationSchema)
-async def verify_auth(principal: MCPPrincipalDepends) -> AuthVerificationSchema:
-    return AuthVerificationSchema(
-        user_id=principal.user.id,
-        token_id=principal.token.id,
-        access_scope=principal.token.access_scope.to_mapping(),
-    )
-
-
-@router.post("/tools/{tool_name}", response_model=ToolResultSchema)
 async def call_tool(
     tool_name: str,
     payload: ToolCallSchema,
-    session: AsyncSessionDepends,
-    principal: MCPPrincipalDepends,
-    redis: RedisBytes,
-    orchestrator: Annotated[
-        GrpcOrchestratorClient,
-        Depends(client_deps.get_orchestrator_client),
-    ],
-    correlation_header: Annotated[str | None, Header(alias="X-Correlation-ID")] = None,
+    session: AsyncSession,
+    principal: MCPPrincipal,
+    redis: Redis,
+    orchestrator: GrpcOrchestratorClient,
+    correlation_id: str | None = None,
 ) -> ToolResultSchema:
-    correlation_id = correlation_header or str(uuid4())
+    correlation_id = correlation_id or str(uuid4())
     started = time.monotonic()
     tool = get_tool(tool_name)
 

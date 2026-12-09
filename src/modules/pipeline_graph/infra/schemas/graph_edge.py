@@ -1,5 +1,4 @@
 from pydantic import BaseModel, Field
-from pystructor import partial
 
 
 class GraphEdgeUISchema(BaseModel):
@@ -16,6 +15,17 @@ class GraphEdgeUISchema(BaseModel):
     )
 
 
-@partial(GraphEdgeUISchema)
 class GraphEdgeUpdateUISchema(BaseModel):
     """Schema for updating a graph edge in the UI."""
+
+    id: str | None = None
+    type: str | None = None
+    subgraphId: str | None = None
+    source: str | None = None
+    sourceHandle: str | None = Field(
+        None, description="Handle ID on the source edge for this edge"
+    )
+    target: str | None = None
+    targetHandle: str | None = Field(
+        None, description="Handle ID on the target edge for this edge"
+    )

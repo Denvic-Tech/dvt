@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import threading
+from pathlib import Path
 
 import httpx
 
@@ -22,8 +23,6 @@ from ..domain.models import Job, JobKind, JobState, UpdateConfig
 from ..domain.ports import DockerGateway, DvtLibrary
 from ..infrastructure.job_store import InMemoryJobStore
 from .base import StepError, run_step
-
-AI_MCP_SERVICE = "dvt-ai-mcp"
 
 UPDATE_STEPS_PROD = [
     ("check_docker", "Проверка Docker"),
@@ -68,16 +67,6 @@ class UpdateUseCase:
                 current_env.get("DVT_AI_MCP_ENABLED"),
                 default=False,
             )
-        cfg.ai_mcp_internal_secret = (
-            cfg.ai_mcp_internal_secret.strip()
-            or current_env.get("DVT_AI_MCP_INTERNAL_SECRET", "")
-        )
-        if cfg.ai_mcp_enabled and not cfg.ai_mcp_internal_secret:
-            cfg.ai_mcp_internal_secret = domain.generate_password()
-        domain.validate_ai_mcp_secret(
-            cfg.ai_mcp_internal_secret,
-            enabled=cfg.ai_mcp_enabled,
-        )
 
         steps = UPDATE_STEPS_DEV if self._settings.dev_mode else UPDATE_STEPS_PROD
         job = Job(JobKind.UPDATE, steps)
@@ -107,21 +96,22 @@ class UpdateUseCase:
         steps = dict(UPDATE_STEPS_PROD)
         run_step(job, "check_docker", steps["check_docker"], lambda: self._check_docker(job))
         run_step(job, "update_env", steps["update_env"], lambda: self._update_env(job, cfg))
+        services: dict[str, frozenset[str]] = {}
         run_step(
             job,
             "download_compose",
             steps["download_compose"],
-            lambda: self._download_compose(job, cfg),
+            lambda: self._download_compose(job, cfg, services),
         )
         env = self._lib.read_env()
         project = env.get("COMPOSE_PROJECT_NAME") or self._settings.default_project_name
-        ai_mcp_enabled = cfg.ai_mcp_enabled is True
-        targets = self._effective_targets(ai_mcp_enabled)
+        targets = domain.select_services(
+            self._settings.target_services, services, env.get("COMPOSE_PROFILES")
+        )
         compose_files = [self._lib.compose_path]
         env_file = self._lib.env_path
-
-        if not ai_mcp_enabled:
-            self._stop_ai_mcp(job, project, compose_files, env_file)
+        for key in domain.INSTALLER_ENV_COPIES:
+            os.environ.pop(key, None)  # the saved .env decides
 
         run_step(
             job,
@@ -130,7 +120,8 @@ class UpdateUseCase:
             lambda: self._compose_stream(job, project, compose_files, ["pull", *targets], env_file),
         )
 
-        up_command = ["up", "-d", "--no-deps"]
+        # --remove-orphans removes containers of services the release no longer defines.
+        up_command = ["up", "-d", "--no-deps", "--remove-orphans"]
         if self._settings.task_worker_service in targets:
             workers = env.get("DVT_TASK_WORKERS_COUNT", "1")
             up_command += ["--scale", f"{self._settings.task_worker_service}={workers}"]
@@ -148,27 +139,16 @@ class UpdateUseCase:
         project = self._settings.default_project_name
         compose_files = [str(f) for f in self._settings.compose_files]
         project_dir = str(self._settings.project_dir) if self._settings.project_dir else None
-        ai_mcp_enabled = cfg.ai_mcp_enabled is True
-        targets = self._effective_targets(ai_mcp_enabled)
+        services = domain.parse_compose_services(
+            *(Path(f).read_text(encoding="utf-8") for f in compose_files)
+        )
+        targets = domain.select_services(
+            self._settings.target_services, services, os.environ.get("COMPOSE_PROFILES")
+        )
         env = {
             "DVT_VERSION": cfg.version,
-            "DVT_AI_MCP_ENABLED": domain.render_bool(ai_mcp_enabled),
-            "DVT_AI_MCP_INTERNAL_SECRET": cfg.ai_mcp_internal_secret,
-            "COMPOSE_PROFILES": domain.update_ai_mcp_profile(
-                os.environ.get("COMPOSE_PROFILES"),
-                enabled=ai_mcp_enabled,
-            ),
+            "DVT_AI_MCP_ENABLED": domain.render_bool(cfg.ai_mcp_enabled is True),
         }
-
-        if not ai_mcp_enabled:
-            self._stop_ai_mcp(
-                job,
-                project,
-                compose_files,
-                env_file=None,
-                project_dir=project_dir,
-                extra_env=env,
-            )
 
         build_or_pull = "build" if self._settings.update_mode == "build" else "pull"
         run_step(
@@ -220,11 +200,6 @@ class UpdateUseCase:
             {
                 "DVT_VERSION": cfg.version,
                 "DVT_AI_MCP_ENABLED": domain.render_bool(ai_mcp_enabled),
-                "DVT_AI_MCP_INTERNAL_SECRET": cfg.ai_mcp_internal_secret,
-                "COMPOSE_PROFILES": domain.update_ai_mcp_profile(
-                    existing.get("COMPOSE_PROFILES"),
-                    enabled=ai_mcp_enabled,
-                ),
                 **auth_secrets,
             },
         )
@@ -238,35 +213,9 @@ class UpdateUseCase:
             f"DVT_AI_MCP_ENABLED={domain.render_bool(ai_mcp_enabled)}"
         )
 
-    def _effective_targets(self, ai_mcp_enabled: bool) -> list[str]:
-        return [
-            service
-            for service in self._settings.target_services
-            if ai_mcp_enabled or service != AI_MCP_SERVICE
-        ]
-
-    def _stop_ai_mcp(
-        self,
-        job: Job,
-        project: str,
-        compose_files: list[str],
-        env_file: str | None,
-        project_dir: str | None = None,
-        extra_env: dict[str, str] | None = None,
-    ) -> None:
-        job.log("⚙️ AI MCP выключен: остановка и удаление контейнера, если он существует")
-        for command in (["stop", AI_MCP_SERVICE], ["rm", "-f", AI_MCP_SERVICE]):
-            self._compose_stream(
-                job,
-                project,
-                compose_files,
-                command,
-                env_file,
-                project_dir=project_dir,
-                extra_env=extra_env,
-            )
-
-    def _download_compose(self, job: Job, cfg: UpdateConfig) -> str:
+    def _download_compose(
+        self, job: Job, cfg: UpdateConfig, services: dict[str, frozenset[str]]
+    ) -> str:
         url = f"{self._settings.raw_storage_url}/dvt/docker-compose.yaml?version={cfg.version}"
         job.log(f"Скачивание {url}...")
         try:
@@ -274,6 +223,10 @@ class UpdateUseCase:
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             raise StepError(f"Не удалось скачать docker-compose.yaml: {exc}") from exc
+        services.update(domain.parse_compose_services(resp.text))
+        domain.check_ai_mcp_for_release(
+            services, self._lib.read_env(), enabled=cfg.ai_mcp_enabled is True
+        )
         self._lib.write_compose(resp.text, backup=True)
         job.log("✅ docker-compose.yaml обновлён (бэкап создан)")
         return url

@@ -5,9 +5,14 @@ from uuid import uuid4
 
 import grpc
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from ws_forward.v1 import forward_pb2_grpc
 
+from services.gateway.background.agent_skills_fetch import (
+    start_agent_skills_fetch,
+    stop_agent_skills_fetch,
+)
 from services.gateway.background.data_catalog_reconcile import (
     start_data_catalog_reconciliation,
     stop_data_catalog_reconciliation,
@@ -18,6 +23,7 @@ from services.gateway.deps import (
 )
 from services.gateway.grpc.auth_interceptor import AuthInterceptor
 from services.gateway.grpc.ws_forward_server import ForwardWSServicer
+from services.gateway.mcp_server.mount import mcp_server, start_mcp_server_if_enabled
 from services.gateway.metrics import MetricsUpdaterManager, get_metrics_cache
 from services.gateway.update_runtime import get_system_state_monitor
 
@@ -48,6 +54,28 @@ def scheduled_cleanup(
     logger.info("Logs cleanup done. Deleted={} older than {}", deleted, threshold.isoformat())
 
 
+async def carry_over_ai_mcp_switch(session: AsyncSession) -> bool:
+    """Write `ai_mcp.enabled` once from `DVT_AI_MCP_ENABLED=true` when it was never stored.
+
+    A stored value is never overwritten; an unset or false variable writes nothing.
+    Returns True when the value was written.
+    """
+    if not config.AI_MCP.ENABLED:
+        return False
+    written = await app_settings_helpers.seed_setting_value(
+        "ai_mcp.enabled",
+        True,
+        session=session,
+        changed_by="system",
+        change_reason="Carried over from DVT_AI_MCP_ENABLED=true at Gateway start",
+    )
+    if written:
+        await session.commit()
+        await app_settings_helpers.invalidate_settings_cache()
+        logger.info("AI MCP enabled from DVT_AI_MCP_ENABLED=true: stored ai_mcp.enabled=true")
+    return written
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     config.AI_MCP.validate()
@@ -73,6 +101,7 @@ async def lifespan(_app: FastAPI):
             force=True
         )
         await session.commit()
+        await carry_over_ai_mcp_switch(session)
 
     await ensure_extension_deps_installed()
     distributor_client = DenvicExtensionsDistributor(config.EXTENSIONS.DISTRIBUTOR_URL)
@@ -193,8 +222,13 @@ async def lifespan(_app: FastAPI):
     if config.DATA_CATALOG.STARTUP_RECONCILE_ENABLED:
         start_data_catalog_reconciliation(_app)
 
+    await start_agent_skills_fetch(_app)
+    await start_mcp_server_if_enabled()
+
     yield
     logger.info("Gateway service shutting down.")
+    await mcp_server.stop()
+    await stop_agent_skills_fetch(_app)
     await stop_data_catalog_reconciliation(_app)
     await system_state_monitor.close()
     background_scheduler_manager.shutdown(wait=False)

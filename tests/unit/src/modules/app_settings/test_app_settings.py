@@ -15,6 +15,7 @@ from src.modules.app_settings.domain import (
     SettingsRegistry,
 )
 from src.modules.app_settings.domain.definitions import SettingDefinition
+from src.modules.app_settings.domain.exceptions import SettingValidationError
 from src.modules.app_settings.infra.db_models import AppSettingChangeRecord, AppSettingValueRecord
 from src.modules.app_settings.infra.mappers import setting_definition_to_schema
 from src.modules.app_settings.public import constants, helpers
@@ -296,3 +297,81 @@ async def test_delete_setting_value_falls_back_to_default(async_test_db_session)
     assert deleted is True
     settings = await helpers.get_app_settings(session=async_test_db_session)
     assert settings.dcc.url is None
+
+
+def test_ai_mcp_settings_defaults():
+    settings = constants.APP_SETTINGS_REGISTRY.build_runtime_model(
+        constants.APP_SETTINGS_REGISTRY.validate_values({})
+    )
+
+    assert settings.ai_mcp.enabled is False
+    assert settings.ai_mcp.skills_fetch_enabled is True
+    assert settings.ai_mcp.skills_fetch_interval_sec == 43200
+
+
+def test_ai_mcp_skills_fetch_interval_rejects_value_below_minimum():
+    with pytest.raises(SettingValidationError, match="3600"):
+        constants.APP_SETTINGS_REGISTRY.validate_value(
+            "ai_mcp.skills_fetch_interval_sec",
+            3599,
+        )
+    assert (
+        constants.APP_SETTINGS_REGISTRY.validate_value("ai_mcp.skills_fetch_interval_sec", 3600)
+        == 3600
+    )
+
+
+@pytest.mark.asyncio
+async def test_seed_setting_value_writes_when_no_row_exists(async_test_db_session):
+    written = await helpers.seed_setting_value(
+        "ai_mcp.enabled",
+        True,
+        session=async_test_db_session,
+        changed_by="startup",
+        change_reason="seed from environment",
+    )
+    await async_test_db_session.commit()
+
+    assert written is True
+    assert await helpers.get_setting_value("ai_mcp.enabled", session=async_test_db_session) is True
+    history = await helpers.get_setting_history("ai_mcp.enabled", session=async_test_db_session)
+    assert len(history) == 1
+    assert history[0].new_value is True
+    assert history[0].changed_by == "startup"
+    assert history[0].change_reason == "seed from environment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_value", [False, True])
+async def test_seed_setting_value_never_overwrites_stored_row(
+    async_test_db_session,
+    stored_value,
+):
+    await helpers.set_setting_value(
+        "ai_mcp.skills_fetch_enabled",
+        stored_value,
+        session=async_test_db_session,
+    )
+    await async_test_db_session.commit()
+
+    written = await helpers.seed_setting_value(
+        "ai_mcp.skills_fetch_enabled",
+        not stored_value,
+        session=async_test_db_session,
+        changed_by="startup",
+    )
+    await async_test_db_session.commit()
+
+    assert written is False
+    assert (
+        await helpers.get_setting_value(
+            "ai_mcp.skills_fetch_enabled",
+            session=async_test_db_session,
+        )
+        is stored_value
+    )
+    history = await helpers.get_setting_history(
+        "ai_mcp.skills_fetch_enabled",
+        session=async_test_db_session,
+    )
+    assert len(history) == 1

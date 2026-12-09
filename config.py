@@ -354,13 +354,14 @@ class AI_ANALYSIS:
     STATUS_POLL_INTERVAL_SEC = float(os.getenv("DVT_AI_ANALYSIS_STATUS_POLL_INTERVAL_SEC", "2"))
 
 
+# The address of the published agent skill bundle goes here once it exists, for example
+# "https://github.com/<owner>/<repo>/releases/download/dvt-{minor}/dvt-skills.zip".
+# Empty: the Gateway fetches nothing unless DVT_AI_MCP_SKILLS_FETCH_URL is set.
+_DEFAULT_SKILLS_FETCH_URL = ""
+
+
 class AI_MCP:
     ENABLED = os.getenv("DVT_AI_MCP_ENABLED", "false").lower() in _TRUE_STATEMENT_TOKENS
-    INTERNAL_SECRET = os.getenv(
-        "DVT_AI_MCP_INTERNAL_SECRET",
-        "dev-ai-mcp-internal-secret-change-me" if COMMON.ENVIRONMENT == "dev" else "",
-    )
-    INTERNAL_SECRET_MIN_LENGTH = 32
     SQL_QUERY_TIMEOUT_SEC = _get_positive_int_env("DVT_AI_MCP_SQL_QUERY_TIMEOUT_SEC", 30)
     SQL_MAX_ROWS = _get_positive_int_env("DVT_AI_MCP_SQL_MAX_ROWS", 1000)
     SQL_MAX_RESPONSE_BYTES = _get_positive_int_env(
@@ -375,15 +376,48 @@ class AI_MCP:
         "DVT_AI_MCP_STORAGE_PREVIEW_MAX_DOWNLOAD_BYTES",
         10 * 1024 * 1024,
     )
+    # Agent skills fetch: the address is environment only, never editable at runtime, because
+    # it decides whose instructions agents follow. Switching fetching on and off and the
+    # interval are runtime settings (`ai_mcp.skills_fetch_enabled` and
+    # `ai_mcp.skills_fetch_interval_sec`).
+    # An empty variable (as Compose passes by default) keeps this default.
+    SKILLS_FETCH_URL = (
+        os.getenv("DVT_AI_MCP_SKILLS_FETCH_URL", "").strip() or _DEFAULT_SKILLS_FETCH_URL
+    )
+    SKILLS_FETCH_MINOR_PLACEHOLDER = "{minor}"
+
+    @classmethod
+    def skills_fetch_url(cls, dvt_version: str | None = None) -> str:
+        """The configured address with `{minor}` replaced by the running major.minor version.
+
+        The base version is used, so `1.25.0rc1` gives `1.25`. Empty when no address is set.
+        """
+        if not cls.SKILLS_FETCH_URL:
+            return ""
+        from packaging.version import Version
+
+        release = Version(dvt_version if dvt_version is not None else APP.VERSION).release
+        minor = f"{release[0]}.{release[1] if len(release) > 1 else 0}"
+        return cls.SKILLS_FETCH_URL.replace(cls.SKILLS_FETCH_MINOR_PLACEHOLDER, minor)
 
     @classmethod
     def validate(cls) -> None:
-        if not cls.ENABLED:
-            return
-        if len(cls.INTERNAL_SECRET) < cls.INTERNAL_SECRET_MIN_LENGTH:
+        if cls.SKILLS_FETCH_URL:
+            cls._validate_skills_fetch()
+
+    @classmethod
+    def _validate_skills_fetch(cls) -> None:
+        from urllib.parse import urlsplit
+
+        try:
+            # An unparsable running version raises `InvalidVersion`, a `ValueError`.
+            address = urlsplit(cls.skills_fetch_url())
+        except ValueError as exc:
+            raise RuntimeError(f"DVT_AI_MCP_SKILLS_FETCH_URL cannot be resolved: {exc}") from exc
+        if address.scheme not in ("http", "https") or not address.netloc:
             raise RuntimeError(
-                "DVT_AI_MCP_INTERNAL_SECRET must contain at least "
-                f"{cls.INTERNAL_SECRET_MIN_LENGTH} characters."
+                "DVT_AI_MCP_SKILLS_FETCH_URL must be an http or https address, such as "
+                "https://<host>/<path>/dvt-{minor}/dvt-skills.zip."
             )
 
 

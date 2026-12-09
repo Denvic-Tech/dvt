@@ -13,6 +13,7 @@ from src.pipeline.validation import validate_pipeline
 from src.schemas.node_definition import InputDefinitionModel, NodeDefinition
 
 from ..auth import MCPPrincipal
+from .code_warnings import eager_dask_warnings
 from .connection_validation import ServiceReferences, validate_node_connections
 from .connections import connection_input_names, connection_object_input_names
 from .diagnostics import Diagnostic, Diagnostics
@@ -196,6 +197,7 @@ async def validate_prepared_graph(
             )
     diagnostics.errors.extend(generic_code_errors(graph, changes.touched_code_node_ids))
     diagnostics.warnings.extend(graph_warnings(graph))
+    diagnostics.warnings.extend(eager_dask_warnings(graph, changes.touched_code_node_ids))
     port_errors = edge_port_errors(graph, definitions)
     diagnostics.errors.extend(port_errors)
     # Pipeline validation assumes known ports and may ignore an unknown target input.

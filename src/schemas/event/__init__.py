@@ -1,4 +1,4 @@
-from pystructor import rebuild_all_models
+from pydantic import BaseModel as _BaseModel
 
 from .base import EventBase
 
@@ -18,4 +18,8 @@ from .types import (
     EventCallback
 )
 
-rebuild_all_models(locals())
+# Resolve forward references between the models imported above.
+for _value in list(locals().values()):
+    if isinstance(_value, type) and issubclass(_value, _BaseModel) and _value is not _BaseModel:
+        _value.model_rebuild(_types_namespace=locals())
+del _value, _BaseModel

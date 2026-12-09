@@ -1,5 +1,4 @@
 from pydantic import BaseModel
-from pystructor import partial
 
 from ..schemas.graph_node import Position
 
@@ -20,13 +19,18 @@ class SubgraphUISchema(BaseModel):
     data: SubgraphData
 
 
-@partial(SubgraphData)
 class SubgraphDataUpdate(BaseModel):
-    pass
+    name: str | None = None
+    displayName: str | None = None
+    color: str | None = None
+    comment: str | None = None
 
 
-@partial(SubgraphUISchema)
 class SubgraphUIUpdateSchema(BaseModel):
     """Schema for updating a subgraph in the database."""
     id: str
     data: SubgraphDataUpdate | None = None
+    type: str | None = None
+    position: Position | None = None
+    selected: bool | None = None
+    expanded: bool | None = None

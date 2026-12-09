@@ -35,7 +35,6 @@ group "release" {
     "task-worker",
     "project-scheduler",
     "gateway",
-    "dvt-ai-mcp",
     "installation_manager",
     "ui",
     "proxy",
@@ -60,11 +59,6 @@ target "project-scheduler" {
 target "gateway" {
   inherits = ["_release_linux_amd64"]
   tags = candidate_tags("gateway")
-}
-
-target "dvt-ai-mcp" {
-  inherits = ["_release_linux_amd64"]
-  tags = candidate_tags("dvt-ai-mcp")
 }
 
 target "installation_manager" {

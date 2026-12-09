@@ -73,6 +73,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker, _compose_value
@@ -287,7 +288,10 @@ class ApplicationApply:
 
         values = load_config(self.store, operation.request.config_id)
         values.pop("DVT_ALLOW_PRERELEASE", None)
-        env, profiles = effective_config(values, identity, operation.request, release.version)
+        env, profiles = effective_config(
+            values, identity, operation.request, release.version,
+            container_mcp=mcp_container(distribution.images),
+        )
         if tuple(plan["profiles"]) != profiles or any(
             profile not in release.environment.profiles for profile in profiles
         ):

@@ -13,7 +13,7 @@ services:
     environment:
       # Путь каталога данных DVT на хосте (для интерполяции compose и .env внутри контейнера)
       DVT_LIB_DIR: ${DVT_LIB_DIR:-/var/lib/dvt}
-      UPDATE_SERVICE_TARGET_SERVICES: orchestrator;task-worker;project-scheduler;gateway;dvt-ai-mcp;ui;proxy
+      UPDATE_SERVICE_TARGET_SERVICES: orchestrator;task-worker;project-scheduler;gateway;ui;proxy
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-dvt}
       # Имя собственного сервиса — исключается из проверки "стек DVT запущен",
       # иначе одиночный установщик показывает экран обновления вместо установки.
@@ -21,9 +21,6 @@ services:
       # Реестр и адреса дистрибуции для ПОСЛЕДУЮЩЕЙ установки полного стека из UI
       CONTAINER_REGISTRY_URL: ${CONTAINER_REGISTRY_URL:-cr.distribution.denvic.tech}
       RAW_STORAGE_URL: ${RAW_STORAGE_URL:-https://raw.distribution.denvic.tech}
-      DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
-      DVT_AI_MCP_INTERNAL_SECRET: ${DVT_AI_MCP_INTERNAL_SECRET:-}
-      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
     ports:
       - "${DVT_INSTALLATION_MANAGER_EXTERNAL_PORT:-8888}:8000"
     volumes:

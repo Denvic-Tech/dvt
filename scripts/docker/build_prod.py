@@ -27,8 +27,6 @@ if __name__ == "__main__":
             "docker/docker-compose.dev.yaml",
             "-f",
             "docker/docker-compose.prod.override.yaml",
-            "--profile",
-            "ai-mcp",
             "build",
         ],
         env=env,
