@@ -22,6 +22,7 @@ from ..domain.operation_state import (
 )
 from ..domain.release_manifest import StagingError, canonical_json, strict_json
 from ..host_bootstrap import atomic_write, safe_path
+from ..infrastructure.installer_snapshot import committed_images
 from ..infrastructure.maintenance_archive import create_copy, preflight
 from ..infrastructure.maintenance_database import (
     BLOCKING_TASKS_LIMIT,
@@ -39,6 +40,7 @@ from ..infrastructure.staging_artifacts import artifact_directory, read_artifact
 from ..infrastructure.staging_commands import Deadline, RetryPolicy
 from ..infrastructure.staging_docker import StagingDocker
 from ..logger import logger
+from .installer_step import end_before_migration
 
 DRAIN_SECONDS = 300
 DRAIN_POLL_SECONDS = 2
@@ -164,7 +166,8 @@ class MaintenanceBackup:
                         _save(defer_path, {"operation_id": str(operation_id)})
                         if host.sql(pg, reopen_sql(operation_id)) != "open":
                             raise MaintenancePrerequisite("The admission gate did not reopen")
-                        owner.checkpoint(Checkpoint(OperationStage.CANCELLED, CheckpointOutcome.VERIFIED))
+                        # After an installer switch the caller's settle performs the return.
+                        end_before_migration(self.config, self.store, owner, operation)
                         return
 
                     deadline_path = staging / "maintenance-deadline.json"
@@ -205,7 +208,11 @@ class MaintenanceBackup:
                     raise MaintenancePrerequisite("The persisted task gate is not frozen")
                 host.stop_writers(saved["containers"])
                 pg = host.assert_frozen(saved["containers"], revision)
-                metadata = {"format_version": 1, **saved}
+                # The copy is a durable recovery point: it names the committed installer.
+                metadata = {
+                    "format_version": 1, **saved,
+                    "source_images": committed_images(host.data, saved["source_images"]),
+                }
                 create_copy(
                     backup, operation_id, metadata, host, pg,
                     confirm_source_sealed=lambda: host.assert_frozen(saved["containers"], revision),

@@ -184,3 +184,52 @@ UUID проекта можно опустить только для экземп
 данные, тома и копии. Чтобы запланировать удаление данных, добавьте `--delete-data`.
 Оно требует отдельного подтверждения полного канонического пути `--confirm-data <каталог>`.
 Подтверждение охватывает показанные тома и вложенные копии. Внешние копии и образы сохраняются.
+
+## Installer switch and return
+
+An online update first switches to the installer of the target release (stage `installer`;
+see [the installer step](bootstrap_candidate.md)). The Gateway reports this stage as
+`preparing`.
+
+- **Error at `installer`.** A retryable error (registry, Docker) or a blocked one
+  (incompatible release, manager unavailable) leaves the installed installer in place.
+  Resume repeats the step from its start.
+- **Interrupted switch or return.** The next executor start finishes it: Resume, any other
+  action on the operation, or the host unit after a reboot. Nothing has to be repaired by
+  hand.
+- **Cancel before migration.** Cancelling the preparation, deferring the maintenance window
+  or returning to the source after the backup puts the previous installer back from the
+  snapshot: the manager container, the journal and the control files. The previous installer
+  records the operation as `cancelled`. The journal the target installer wrote is kept under
+  `.bootstrap/installer-history/<operation_id>/` for support.
+- **New update while a switch is still open.** Admission answers `503` and starts the
+  executor that closes the switch; repeat the request shortly.
+- **After migration started** there is no installer return. Use the restore from a full
+  copy on a clean host (above). A copy taken during such an update names the committed
+  release's installer, so it restores with that release.
+
+### Forced return
+
+Use it only when the target installer cannot run at all (its manager and executor do not
+start), so that nobody performs the return. It is run with the PREVIOUS installer image,
+which `switch.json` names in `from.image`:
+
+~~~bash
+sudo docker run --rm --pull=never --network host \
+  --label com.docker.compose.project= --label com.docker.compose.service= \
+  --mount type=bind,source=/var/lib/dvt,target=/var/lib/dvt \
+  --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock \
+  "<previous installer image>" installer-force-return /var/lib/dvt
+~~~
+
+It is refused, with nothing changed, when:
+
+- no switch is recorded, or the image is not the previous installer of the recorded switch;
+- the operation's executor container (`dvt-bootstrap-executor-<instance>`) is running;
+- the switch is committed and the operation has moved past `prepared` (the application may
+  have changed). A return that the target installer had already started is finished at any
+  stage.
+
+After a forced return the operation is blocked at `installer` with `manager_unavailable`,
+unless an outcome was already recorded; cancel it or resume it from the previous installer.
+The previous installer image must still be present on the host: the return never pulls.

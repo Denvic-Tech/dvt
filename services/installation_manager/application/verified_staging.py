@@ -130,12 +130,13 @@ class VerifiedStaging:
                 raise InvalidTransition("Staging currently supports installation and update")
             if operation.stage not in (
                 OperationStage.ADMITTED,
+                OperationStage.INSTALLER,
                 OperationStage.PREPARING,
                 OperationStage.PREPARED,
             ):
                 raise InvalidTransition("The operation has already entered a later stage")
             stage = operation.stage
-            if stage is OperationStage.ADMITTED:
+            if stage in (OperationStage.ADMITTED, OperationStage.INSTALLER):
                 stage = OperationStage.PREPARING
                 owner.checkpoint(Checkpoint(stage))
 

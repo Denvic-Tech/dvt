@@ -94,3 +94,66 @@ Docker, пробросьте порт мастера на loopback рабоче�
 фиксирует digest локального образа. Исполнитель проверяет подписанный Compose
 и манифест, после чего использует локальный digest для сервиса `ui`.
 Остальные сервисы используют образы из подписанного релиза.
+
+## Installer step (hand-over to the target release's installer)
+
+Every online update is run by the installer of the release being installed. The installed
+installer hands the operation over before anything is prepared; the stage is `installer`,
+between `admitted` and `preparing`. Offline bundles have no installer step yet. When the
+target release uses the installed installer image, there is no hand-over and preparation
+continues in the same installer.
+
+What the installed installer does at the `installer` stage:
+
+1. Verifies the signature of the selected manifest and reads only its header (version,
+   channel, installer image, minimum installer version). A release that needs a newer
+   installer is blocked with `incompatible_release`.
+2. Checks that the running manager, `.bootstrap/current-manager` and the committed Compose
+   file all name the committed release's installer.
+3. Pulls the target installer image and runs `installer-info` in it without a network. The
+   answer must name the manifest's version, kernel `1` and journal format `1`.
+4. Saves a snapshot of the journal and of the control files, and writes the switch record
+   with the state `switching`.
+5. Replaces the manager container with the target installer (the committed Compose file with
+   only the manager image changed) and waits until it answers
+   `GET /api/installer/handover/{operation_id}` with its version, this instance, this
+   operation and the stage `installer`.
+6. Writes the state `switched` (the commit point of the switch), points
+   `host.json` `executor` and `.bootstrap/current-manager` at the target installer and starts
+   its executor through `candidate-executor-handoff`. The target installer continues the same
+   operation from the journal.
+
+A failure before step 4 leaves the operation at `installer` with a retryable or blocked
+error and changes nothing. A failure in step 5 puts the previous installer back from the
+snapshot and blocks the operation with `manager_unavailable`.
+
+Files (excluded from backups):
+
+- `.bootstrap/installer-switch/switch.json`: the switch record. States `switching`,
+  `switched`, `returning`, `returned`; from `returning` on it carries the outcome
+  (`retry`, `blocked` or `cancelled`).
+- `.bootstrap/installer-switch/snapshot/`: the journal and control files as they were before
+  the switch.
+- `.bootstrap/installer-switch/manager.compose.json`: the Compose model the target manager
+  was started from.
+- `.bootstrap/installer-history/<operation_id>/`: the closed record and, after a return, the
+  journal the target installer wrote. The ten newest are kept.
+
+Every executor action settles the switch before it opens the journal and again when it ends:
+it finishes an interrupted switch or return, commits the switch after the update succeeded
+(the record moves to the history), or hands the operation to the other installer. An
+installer that is neither side of the recorded switch refuses and changes nothing.
+
+Actions of the installer image that other installers and the host rely on:
+
+- `installer-info`: prints one JSON line with `format`, `version`, `kernels` and
+  `journal_formats`.
+- `installer-resume <data>`: starts the executor for the active operation, or for the
+  operation of a switch record that is still open; otherwise starts the manager.
+- `installer-force-return <data>`: see [recovery](recovery.md).
+
+These actions, the hand-over endpoint, the switch record, the snapshot layout, the executor
+run rules and the `executor` and `current-manager` pointers are a fixed contract between
+installers of different releases (`kernel.py`, `infrastructure/installer_snapshot.py`). An
+installer already installed at a customer cannot be patched, so a change to any of them needs
+a new kernel number and a release that still serves the old one.

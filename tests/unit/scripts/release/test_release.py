@@ -301,6 +301,17 @@ def test_inventory_selects_leaf_from_an_immutable_registry_index(monkeypatch):
 
 
 
+def test_producer_refuses_to_sign_a_policy_field_it_does_not_know(package):
+    args, _ = package
+    policy = strict_json(args.policy.read_bytes())
+    policy["schema"]["required_extension"] = ["vector"]
+    args.policy.write_bytes(canonical_json(policy))
+    args.output_dir = args.output_dir.with_name("misspelt")
+    with pytest.raises(ValueError, match="unknown to this producer"):
+        build(args)
+    assert not args.output_dir.exists()
+
+
 def test_initial_install_rejects_rc_executor_below_stable_preparer_minimum(package):
     args, _ = package
     policy = strict_json(args.policy.read_bytes())

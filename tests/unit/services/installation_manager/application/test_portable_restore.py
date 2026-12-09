@@ -7,8 +7,22 @@ from uuid import uuid4
 import pytest
 
 from services.installation_manager.application import portable_restore
+from services.installation_manager.domain.operation_state import (
+    ArtifactKind,
+    Checkpoint,
+    InstanceIdentity,
+    Observation,
+    OperationKind,
+    OperationRequest,
+    OperationStage,
+    ReleasePin,
+)
 from services.installation_manager.domain.release_manifest import canonical_json, digest_of
+from services.installation_manager.host_bootstrap import atomic_write
 from services.installation_manager.infrastructure import maintenance_archive
+from services.installation_manager.infrastructure.maintenance_host import PG_TARGET
+from services.installation_manager.infrastructure.operation_store import OperationStore
+from services.installation_manager.infrastructure.staging_artifacts import artifact_directory
 
 
 def _archive(path, members):
@@ -115,3 +129,82 @@ def test_confirmed_manifest_is_bound_to_copy_time_and_artifacts(tmp_path, monkey
     with pytest.raises(ValueError, match="committed digests"):
         maintenance_archive.verify_copy_files(tmp_path, metadata)
     assert (tmp_path / "manifest.json").read_bytes() == content
+
+
+_COMMITTED = "docker.io/library/installer@sha256:" + "c" * 64
+_SWITCHED = "docker.io/library/installer@sha256:" + "e" * 64
+
+
+@pytest.mark.parametrize(("observed", "copy", "accepted"), [
+    (_COMMITTED, _COMMITTED, True),
+    # A copy taken after an installer switch: the observation names the running target installer.
+    (_SWITCHED, _COMMITTED, True),
+    # The copy must name the installer of the saved source release.
+    (_COMMITTED, _SWITCHED, False),
+])
+def test_source_binds_the_copy_installer_to_the_saved_release(
+    tmp_path, observed, copy, accepted,
+):
+    tmp_path.chmod(0o700)
+    scratch, destination = tmp_path / "scratch", tmp_path / "dvt"
+    control = scratch / ".bootstrap"
+    control.mkdir(parents=True, mode=0o700)
+    identity = InstanceIdentity(
+        uuid4(), str(destination), "restore", "127.0.0.1", 18888, "http://localhost",
+    )
+    store = OperationStore.for_host(scratch)
+    store.establish_identity(identity)
+    source_pin = ReleasePin("dvt-1.25.0", "sha256:" + "a" * 64)
+    operation = store.admit(
+        OperationRequest(OperationKind.UPDATE, ReleasePin("dvt-1.26.0", "sha256:" + "b" * 64)),
+        idempotency_key="update",
+    )
+    with store.claim(operation.id) as owner:
+        for stage in (
+            OperationStage.PREPARING, OperationStage.PREPARED, OperationStage.MAINTENANCE,
+        ):
+            owner.checkpoint(Checkpoint(stage))
+        owner.checkpoint(Checkpoint(OperationStage.BACKUP, observation=Observation(
+            source_revision="0070", source_digest=source_pin.manifest_digest,
+        )))
+    postgres = "docker.io/library/postgres@sha256:" + "d" * 64
+    images = {"installation_manager": _COMMITTED, "postgres": postgres}
+    compose = canonical_json({"name": "restore", "services": {
+        "installation_manager": {"image": _COMMITTED},
+        "postgres": {"image": postgres, "environment": {}, "volumes": [{
+            "type": "bind", "source": str(destination / "pgdata"), "target": PG_TARGET,
+        }]},
+    }})
+    env = b"FIXTURE=1\n"
+    atomic_write(scratch / "docker-compose.yaml", compose)
+    atomic_write(scratch / ".env", env)
+    atomic_write(control / "host.json", canonical_json({
+        "instance": str(identity.instance_id), "data": str(destination), "project": "restore",
+        "address": "127.0.0.1", "port": 18888, "public_url": "http://localhost",
+    }))
+    atomic_write(control / "current-release.json", canonical_json({
+        "instance": str(identity.instance_id), "release_id": source_pin.release_id,
+        "manifest_digest": source_pin.manifest_digest, "revision": "0070",
+        "compose_digest": digest_of(compose), "config_digest": digest_of(env),
+        "images": {**images, "migrate": _COMMITTED},
+    }))
+    observation = {
+        "operation_id": str(operation.id), "instance_id": str(identity.instance_id),
+        "source_revision": "0070", "source_digest": source_pin.manifest_digest,
+        "source_images": {**images, "installation_manager": observed},
+        "compose_project": "restore", "profiles": [], "containers": {},
+        "layout": {"postgres_data": "pgdata", "separate_filesystem": False},
+        "backup_id": str(operation.id),
+    }
+    staging = artifact_directory(store, ArtifactKind.STAGING, operation.id)
+    atomic_write(staging / "maintenance.json", canonical_json(observation))
+    metadata = {
+        "format_version": 1, "created_at": datetime.now(UTC).isoformat(), "artifacts": {},
+        **observation, "source_images": {**images, "installation_manager": copy},
+    }
+    if accepted:
+        pgdata, image, *_ = portable_restore._source(scratch, destination, metadata)
+        assert (pgdata, image) == (scratch / "pgdata", postgres)
+    else:
+        with pytest.raises(ValueError, match="saved source instance do not match"):
+            portable_restore._source(scratch, destination, metadata)

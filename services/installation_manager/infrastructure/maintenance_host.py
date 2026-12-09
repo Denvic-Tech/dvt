@@ -104,7 +104,9 @@ class ComposeMaintenanceHost:
             not label
             or container["Name"] != f"/dvt-legacy-handoff-{label}"
             or container["HostConfig"]["NetworkMode"] != "host"
-            or container["Image"] != check_image(self.config["executor"])
+            # The supervisor runs the bridge image that the import recorded as the manager.
+            # The executor pointer can move to a later installer while the supervisor runs.
+            or container["Image"] != check_image(self.config["manager"])
         ):
             return False
         store = OperationStore.for_host(self.data)

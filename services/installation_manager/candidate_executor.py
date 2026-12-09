@@ -13,13 +13,11 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from packaging.version import Version
-
 from .application.application_apply import APPLY_STAGES, ApplicationApply
+from .application.installer_step import Settle, forward, settle_journal
 from .application.legacy_adopt import PLAN as LEGACY_ADOPTION, execute as adopt_legacy
 from .application.legacy_import import PLAN as LEGACY_IMPORT, execute as import_legacy
 from .application.maintenance_backup import MAINTENANCE_STAGES, MaintenanceBackup
-from .application.offline_bundles import _preparer_version
 from .application.online_operations import is_online, prepare_online
 from .application.restore_runtime import AUTHORIZATION, RestoreRuntime
 from .candidate_auth import CandidateAuth
@@ -37,7 +35,6 @@ from .domain.operation_state import (
 from .domain.release_manifest import Environment, canonical_json
 from .host_bootstrap import (
     CONTROL,
-    _promotable_executor,
     apply_manager,
     atomic_write,
     candidate,
@@ -46,8 +43,6 @@ from .host_bootstrap import (
     init_container,
     manager_origin,
 )
-from .infrastructure.catalog_files import read_selected_manifest
-from .infrastructure.offline_host import local_trust
 from .infrastructure.operation_store import FORMAT_VERSION, OperationStore
 from .infrastructure.staging_artifacts import artifact_directory, read_artifact, write_artifact
 from .infrastructure.staging_commands import Deadline, RetryPolicy
@@ -57,6 +52,7 @@ from .infrastructure.staging_host import (
     check_platform,
     storage_budgets,
 )
+from .kernel import same_version
 
 CHECK_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
@@ -165,91 +161,110 @@ def _check_host(config: dict, staging: Path) -> None:
     )
 
 
+def _manager_json(
+    config: dict, auth: CandidateAuth, tls: ssl.SSLContext | None, path: str
+) -> object | None:
+    """Perform one authenticated GET against the local manager.
+
+    Returns the parsed JSON body of a 200 response within the response limit, otherwise None.
+    Transport and JSON errors propagate to the caller, which decides whether to try again.
+    """
+    direct = config.get("manager_http") is True
+    headers = {"Host": auth.host, "Authorization": f"Bearer {auth.machine}"}
+    response_limit = 256 * 1024
+    if direct:
+        bind = ipaddress.ip_address(config["address"])
+        if bind.is_unspecified:
+            probe_ip = "::1" if bind.version == 6 else "127.0.0.1"
+        elif bind.is_loopback:
+            probe_ip = str(bind)
+        else:
+            raise ValueError("The manager probe requires a local listener")
+        connection = http.client.HTTPConnection(probe_ip, config["port"], timeout=3)
+    else:
+        connection = _ManagerConnection(config["address"], config["port"], tls)
+    with contextlib.closing(connection):
+        connection.request("GET", path, headers=headers)
+        with connection.getresponse() as response:
+            raw = response.read(response_limit + 1) if response.status == 200 else b""
+    if 0 < len(raw) <= response_limit:
+        return json.loads(raw)
+    return None
+
+
 def _probe(config: dict, store: OperationStore, operation_id: UUID, claim_id: UUID) -> None:
     auth = CandidateAuth(config)
     direct = config.get("manager_http") is True
     tls = None if direct else auth.probe_tls()
-    headers = {"Host": auth.host, "Authorization": f"Bearer {auth.machine}"}
     path = f"/api/operations/{operation_id}"
-    response_limit = 256 * 1024
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
         try:
-            if direct:
-                bind = ipaddress.ip_address(config["address"])
-                if bind.is_unspecified:
-                    probe_ip = "::1" if bind.version == 6 else "127.0.0.1"
-                elif bind.is_loopback:
-                    probe_ip = str(bind)
-                else:
-                    raise ValueError("The manager probe requires a local listener")
-                connection = http.client.HTTPConnection(probe_ip, config["port"], timeout=3)
-            else:
-                connection = _ManagerConnection(config["address"], config["port"], tls)
-            with contextlib.closing(connection):
-                connection.request("GET", path, headers=headers)
-                with connection.getresponse() as response:
-                    raw = response.read(response_limit + 1) if response.status == 200 else b""
-            if 0 < len(raw) <= response_limit:
-                data = json.loads(raw)
-                if (
-                    data["journal_format"] == FORMAT_VERSION
-                    and data["operation"]["id"] == str(operation_id)
-                    and data["operation"]["instance_id"] == str(store.identity().instance_id)
-                    and data["operation"]["last_owner"]["claim_id"] == str(claim_id)
-                ):
-                    return
+            data = _manager_json(config, auth, tls, path)
+            if data is not None and (
+                data["journal_format"] == FORMAT_VERSION
+                and data["operation"]["id"] == str(operation_id)
+                and data["operation"]["instance_id"] == str(store.identity().instance_id)
+                and data["operation"]["last_owner"]["claim_id"] == str(claim_id)
+            ):
+                return
         except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
             pass
         time.sleep(1)
     raise RuntimeError("The manager did not confirm access to the current journal")
 
 
-def _preparer_key(value: str) -> tuple[int, int, int, int, int]:
-    version = Version(value)
-    candidate = version.pre
-    return version.major, version.minor, version.micro, int(candidate is None), (
-        candidate[1] if candidate else 0
+def wait_for_installer(
+    config: dict, *, version: str, instance: UUID | str, operation_id: UUID | str, seconds: float,
+) -> None:
+    """Wait until the running manager is the expected installer at the installer stage.
+
+    The hand-over endpoint is part of the kernel: only ``format``, ``version``, ``instance``,
+    ``operation`` and ``stage`` are read and any other key is ignored. Raises RuntimeError
+    when the manager has not confirmed all of them before the deadline.
+    """
+    auth = CandidateAuth(config)
+    tls = None if config.get("manager_http") is True else auth.probe_tls()
+    path = f"/api/installer/handover/{operation_id}"
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            data = _manager_json(config, auth, tls, path)
+            if (
+                isinstance(data, dict)
+                and type(data.get("format")) is int
+                and data["format"] == 1
+                and isinstance(data.get("version"), str)
+                and same_version(data["version"], version)
+                and data.get("instance") == str(instance)
+                and data.get("operation") == str(operation_id)
+                and data.get("stage") == OperationStage.INSTALLER.value
+            ):
+                return
+        except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
+            pass
+        time.sleep(1)
+    raise RuntimeError("The installer did not confirm the hand-over of the operation")
+
+
+def hand_over(config: dict, manager: str, operation_id: UUID | str) -> None:
+    """Start the saved operation through the launcher of the running web manager.
+
+    The manager survives the exit of the calling executor. Its short hand-over process waits
+    for that executor to exit and then starts the operation through the usual launcher.
+    """
+    docker(
+        "container", "exec", "--detach", manager,
+        "python3", "-m", "services.installation_manager",
+        "candidate-executor-handoff", config["data"], str(operation_id),
     )
-
-
-def _defer_to_newer_executor(config, operation) -> bool:
-    if (
-        operation.request.kind is not OperationKind.UPDATE
-        or operation.stage not in {OperationStage.ADMITTED, OperationStage.PREPARING}
-        or operation.request.bundle_id is not None
-        or not config.get("release_catalog")
-    ):
-        return False
-    data = Path(config["data"])
-    pin = operation.request.release
-    try:
-        content = read_selected_manifest(data, pin)
-        if content is None:
-            return False
-        trust = local_trust(data, config["release_catalog"].get("trust"))
-        minimum = _preparer_key(trust.verify(content, pin).compatibility.minimum_preparer_version)
-        if minimum <= _preparer_key(_preparer_version()):
-            return False
-        candidate = _promotable_executor(config, str(operation.id))
-        if candidate is None or candidate[2] < minimum:
-            return False
-        _, manager, _ = candidate
-        # The committed web manager survives the old executor's exit. Its short
-        # handoff process starts the saved operation through the usual launcher.
-        docker(
-            "container", "exec", "--detach", manager,
-            "python3", "-m", "services.installation_manager",
-            "candidate-executor-handoff", config["data"], str(operation.id),
-        )
-    except CHECK_ERRORS:
-        return False
-    return True
 
 
 def _execute_application(config: dict, store: OperationStore, operation) -> None:
     operation_id = operation.id
-    if operation.stage in {OperationStage.ADMITTED, OperationStage.PREPARING}:
+    if operation.stage in {
+        OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+    }:
         if not is_online(store, operation) or not prepare_online(config, store, operation):
             return
         operation = store.get(operation.id)
@@ -277,28 +292,42 @@ def _execute_application(config: dict, store: OperationStore, operation) -> None
         ApplicationApply(store, config, _probe).execute(operation_id)
 
 
-def execute(config: dict, store: OperationStore, operation_id: UUID) -> None:
+def execute(  # noqa: PLR0911 - one return per kind of operation and outcome
+    config: dict, store: OperationStore, operation_id: UUID,
+) -> Settle:
+    """Run the operation, and the following steps of its release route, in this process.
+
+    Must be called after the start-of-action settle and with no claim held. Returns
+    Settle.STOP when the operation was handed to another installer or a settle decided to
+    stop; the caller must not settle again then. Returns Settle.CONTINUE otherwise.
+    """
     operation = store.get(operation_id)
     if operation is None:
         raise ValueError("Unknown candidate operation")
     directory = store.artifact_path(ArtifactKind.STAGING, operation_id)
     if (directory / LEGACY_IMPORT).exists():
         import_legacy(config, store, operation_id, _probe)
-        return
+        return Settle.CONTINUE
     if operation.stage.terminal:
-        return
+        return Settle.CONTINUE
     if operation.request.kind in {OperationKind.INSTALL, OperationKind.UPDATE}:
         root_id = store.route_root(operation.id)
-        while not _defer_to_newer_executor(config, operation):
-            _execute_application(config, store, operation)
+        while True:
+            # Every step of a route runs its own installer step: after the previous step's
+            # switch was committed, this process may be the installer the next step leaves.
+            if forward(config, store, operation):
+                return Settle.STOP
+            _execute_application(config, store, store.get(operation.id))
+            if settle_journal(config, store) is Settle.STOP:
+                return Settle.STOP
             current = store.current_step(root_id)
             if current.id == operation.id or current.stage.terminal:
                 break
             operation = current
-        return
+        return Settle.CONTINUE
     if (store.artifact_path(ArtifactKind.STAGING, operation_id) / LEGACY_ADOPTION).exists():
         adopt_legacy(config, store, operation_id, _probe)
-        return
+        return Settle.CONTINUE
     with contextlib.suppress(OwnershipConflict), store.claim(operation_id) as owner:
         operation = store.get(operation_id)
         if (
@@ -359,7 +388,7 @@ def execute(config: dict, store: OperationStore, operation_id: UUID) -> None:
                 owner.checkpoint(Checkpoint(OperationStage.FAILED, failed, reason))
             else:
                 owner.checkpoint(Checkpoint(stage, failed, reason))
-            return
+            return Settle.CONTINUE
 
         if stage in {OperationStage.PREPARED, OperationStage.RECOVERY_REQUIRED}:
             stage = owner.checkpoint(Checkpoint(OperationStage.RECOVERING)).stage
@@ -413,7 +442,7 @@ def execute(config: dict, store: OperationStore, operation_id: UUID) -> None:
                         observation=Observation(observed_digest=old.split("@")[1]),
                     )
                 )
-            return
+            return Settle.CONTINUE
 
         if stage is OperationStage.RECOVERING:
             owner.checkpoint(Checkpoint(OperationStage.RESUMING, outcome))
@@ -424,3 +453,4 @@ def execute(config: dict, store: OperationStore, operation_id: UUID) -> None:
                 observation=Observation(observed_digest=target.split("@")[1]),
             )
         )
+    return Settle.CONTINUE

@@ -263,6 +263,13 @@ def build(args: argparse.Namespace) -> str:
         "platforms": {PLATFORM: {"compose": compose_info, "bootstrap": bootstrap_info, "images": images}},
     }
     manifest = ReleaseManifest.model_validate(payload)
+    # Installers ignore fields they do not know, so the producer must not sign any: a misspelt
+    # policy key would otherwise be dropped silently.
+    if (
+        manifest.model_dump(mode="json", by_alias=True, exclude_unset=True) != payload
+        or cert.model_dump(mode="json", by_alias=True) != signer["signing_key"]
+    ):
+        raise ValueError("The release payload or signing key has fields unknown to this producer")
     compatibility = manifest.compatibility
     if manifest.database_schema.initial_install and (
         Version(compatibility.minimum_preparer_version) > Version(compatibility.executor_version)

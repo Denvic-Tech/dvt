@@ -14,9 +14,22 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 
-from services.installation_manager import candidate_executor
-from services.installation_manager.infrastructure.operation_store import FORMAT_VERSION
+from services.installation_manager import candidate_api, candidate_executor, host_bootstrap
+from services.installation_manager.candidate_api import create_app
+from services.installation_manager.domain.operation_state import (
+    Checkpoint,
+    InstanceIdentity,
+    OperationKind,
+    OperationRequest,
+    OperationStage,
+    ReleasePin,
+)
+from services.installation_manager.infrastructure.operation_store import (
+    FORMAT_VERSION,
+    OperationStore,
+)
 
 
 def _server_tls(tmp_path, certificate_name):
@@ -106,3 +119,94 @@ def test_manager_probe_uses_numeric_tcp_with_verified_localhost_and_bearer(
         finally:
             server.shutdown()
             serve.join(timeout=2)
+
+
+def _manager(tmp_path):
+    instance = uuid4()
+    control = tmp_path / host_bootstrap.CONTROL
+    control.mkdir(mode=0o700)
+    for name, contents in (("session-key", b"k" * 32), ("machine-token", b"fixture-token")):
+        host_bootstrap.atomic_write(control / name, contents)
+    config = {
+        "instance": str(instance), "data": str(tmp_path), "project": "fixture",
+        "address": "127.0.0.1", "port": 8888, "public_url": "http://fixture.invalid",
+        "manager": f"fixture.invalid/dvt@sha256:{'1' * 64}",
+        "candidate": f"fixture.invalid/dvt@sha256:{'2' * 64}",
+        "executor": f"fixture.invalid/dvt@sha256:{'3' * 64}",
+    }
+    store = OperationStore.for_host(tmp_path)
+    store.establish_identity(InstanceIdentity(
+        instance, str(tmp_path), "fixture", "127.0.0.1", 8888, "http://fixture.invalid",
+    ))
+    return config, store
+
+
+def test_handover_endpoint_reports_the_installer_and_the_journal_stage(tmp_path, monkeypatch):
+    config, store = _manager(tmp_path)
+    monkeypatch.setattr(candidate_api, "installer_version", lambda: "1.26.0")
+    operation = store.admit(
+        OperationRequest(OperationKind.UPDATE, ReleasePin("dvt-1.26.0", "sha256:" + "a" * 64)),
+        idempotency_key="handover",
+    )
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+    client = TestClient(create_app(config, store, None), base_url="https://localhost:8888")
+    path = f"/api/installer/handover/{operation.id}"
+
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers={"Authorization": "Bearer other"}).status_code == 401
+    response = client.get(path, headers={"Authorization": "Bearer fixture-token"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "format": 1, "version": "1.26.0", "instance": config["instance"],
+        "operation": str(operation.id), "stage": "installer",
+    }
+    unknown = client.get(
+        f"/api/installer/handover/{uuid4()}", headers={"Authorization": "Bearer fixture-token"},
+    )
+    assert unknown.status_code == 404
+
+
+_EXPECTED = {"version": "1.26.0", "instance": "i", "operation": "o"}
+
+
+def _wait(monkeypatch, replies):
+    paths = []
+
+    def reply(_config, _auth, _tls, path):
+        paths.append(path)
+        item = replies.pop(0) if replies else None
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(candidate_executor, "CandidateAuth", lambda _: SimpleNamespace(
+        host="localhost:8888", machine="token", probe_tls=lambda: None,
+    ))
+    monkeypatch.setattr(candidate_executor, "_manager_json", reply)
+    monkeypatch.setattr(candidate_executor.time, "sleep", lambda _: None)
+    candidate_executor.wait_for_installer(
+        {"address": "127.0.0.1", "port": 8888}, version="1.26.0", instance="i",
+        operation_id="o", seconds=0.2,
+    )
+    return paths
+
+
+def test_wait_for_installer_accepts_the_expected_installer_and_ignores_unknown_keys(monkeypatch):
+    answer = {"format": 1, **_EXPECTED, "stage": "installer", "later": [1]}
+    paths = _wait(monkeypatch, [None, OSError("refused"), answer])
+    assert paths == ["/api/installer/handover/o"] * 3
+
+
+@pytest.mark.parametrize("change", [
+    {"version": "1.25.0"},
+    {"instance": "other"},
+    {"operation": "other"},
+    {"stage": "preparing"},
+    {"format": 2},
+    {"format": True},
+])
+def test_wait_for_installer_rejects_another_installer_or_stage(monkeypatch, change):
+    answer = {"format": 1, **_EXPECTED, "stage": "installer", **change}
+    with pytest.raises(RuntimeError):
+        _wait(monkeypatch, [answer] * 1000)

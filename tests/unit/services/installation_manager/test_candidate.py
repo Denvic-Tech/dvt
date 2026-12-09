@@ -16,7 +16,15 @@ from tests.data.installation_manager.verified_staging.fixtures import (
     sign_manifest,
 )
 
-from services.installation_manager import candidate_api, catalog_api, host_bootstrap, operator_api
+from core.operator_contract import OperationView
+
+from services.installation_manager import (
+    candidate_api,
+    candidate_main,
+    catalog_api,
+    host_bootstrap,
+    operator_api,
+)
 from services.installation_manager.candidate_api import create_app
 from services.installation_manager.candidate_auth import CandidateAuth
 from services.installation_manager.candidate_executor import execute
@@ -25,6 +33,7 @@ from services.installation_manager.domain.operation_state import (
     ArtifactKind,
     Checkpoint,
     CheckpointOutcome,
+    FailureReason,
     InstanceIdentity,
     InvalidTransition,
     Observation,
@@ -32,6 +41,13 @@ from services.installation_manager.domain.operation_state import (
     OperationRequest,
     OperationStage,
     ReleasePin,
+)
+from services.installation_manager.domain.release_manifest import InstallerTooOld
+from services.installation_manager.infrastructure.installer_snapshot import (
+    SwitchInstaller,
+    SwitchRecord,
+    SwitchState,
+    write_record,
 )
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.operator_wiring import wire_gateway
@@ -426,6 +442,32 @@ def test_operator_install_admission_is_single_and_replay_survives_web_restart(ca
     assert store.history() == [operation]
 
 
+def test_admission_names_the_installer_to_install_first(candidate, monkeypatch):
+    config, store, dispatched = candidate
+    digest = "sha256:" + "1" * 64
+    entry = SimpleNamespace(version="1.30.0", channel="stable", manifest_digest=digest)
+
+    def select(*_args, **_kwargs):
+        raise InstallerTooOld("1.29.0")
+
+    monkeypatch.setattr(catalog_api, "catalog_client", lambda _: SimpleNamespace(
+        verify=True, select=select,
+        refresh=lambda: SimpleNamespace(releases=[entry], fetched_at=None, error=None),
+    ))
+    monkeypatch.setattr(catalog_api, "observe_source", lambda *_: None)
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+
+    response = client.post("/api/operator/operations", headers={
+        **MACHINE, "Idempotency-Key": "too-old",
+    }, json={"kind": "install", "version": entry.version, "manifest_digest": entry.manifest_digest})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "reason": "incompatible_release", "install_first": "1.29.0",
+    }
+    assert store.active() is None and not dispatched
+
+
 def test_legacy_install_replay_preserves_saved_default_and_retries_contention(
     candidate, monkeypatch, tmp_path,
 ):
@@ -517,6 +559,55 @@ def test_update_requires_explicit_apply_from_the_same_prepared_operation(candida
     status = client.get(summary, headers=bridge).json()
     assert (status["id"], status["state"]) == (str(operation.id), "running")
 
+
+
+def test_gateway_sees_the_installer_step_as_preparation(candidate):
+    config, store, dispatched = candidate
+    digest = "sha256:" + "2" * 64
+    config_id = uuid4()
+    marker = {"kind": "update", "version": "1.26.0", "manifest_digest": digest, "confirm_rc": False}
+    write_artifact(
+        artifact_directory(store, ArtifactKind.CONFIG, config_id) / "operator.json",
+        json.dumps(marker).encode(),
+    )
+    operation = store.admit(
+        OperationRequest(OperationKind.UPDATE, ReleasePin("target", digest), config_id=config_id),
+        idempotency_key="installer-step",
+    )
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+        owner.checkpoint(Checkpoint(
+            OperationStage.INSTALLER, CheckpointOutcome.BLOCKED, FailureReason.MANAGER_UNAVAILABLE,
+        ))
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+    bridge = {"Authorization": f"Bearer {CandidateAuth(config).gateway_token}"}
+    operations = "/api/operator/operations"
+    path = f"{operations}/{operation.id}"
+
+    own = client.get(path, headers=MACHINE).json()
+    view = OperationView.model_validate(own)
+    assert view.stage == "installer" and view.failure == "manager_unavailable"
+    assert view.actions == ["resume", "cancel_preparation"]
+    gateway = client.get(path, headers=bridge).json()
+    assert gateway == {**own, "stage": "preparing"}
+    assert client.get(operations + "/active", headers=bridge).json() == gateway
+    assert client.get(operations, headers=bridge).json() == [gateway]
+
+    own = client.get(path + "/diagnostics", headers=MACHINE)
+    assert [event["stage"] for event in own.json()["events"]][-2:] == ["installer", "installer"]
+    gateway = client.get(path + "/diagnostics", headers=bridge)
+    assert '"installer"' not in gateway.text
+    assert gateway.json() == json.loads(own.text.replace('"installer"', '"preparing"'))
+    assert client.get("/api/operator/update-summary", headers=bridge).json() is None
+
+    replay = client.post(operations, headers={
+        **bridge, "Idempotency-Key": "installer-step",
+    }, json={"kind": "update", "version": "1.26.0", "manifest_digest": digest})
+    assert replay.status_code == 202 and replay.json()["stage"] == "preparing"
+    resumed = client.post(path + "/actions/resume", headers=bridge, json={})
+    assert resumed.status_code == 202 and resumed.json()["stage"] == "preparing"
+    assert dispatched == [operation.id, operation.id]
+    assert store.get(operation.id).stage is OperationStage.INSTALLER
 
 def test_operator_plan_reports_staged_transition_and_excludes_private_metadata(candidate):
     config, store, _ = candidate
@@ -766,3 +857,40 @@ def test_wizard_rejected_directory_can_be_corrected(candidate, tmp_path, monkeyp
     headers["Idempotency-Key"] = "second"
     assert client.post(url, headers=headers, json={**data, "install_dir": "/srv/new"}).status_code == 503
     assert store.active() is None
+
+
+@pytest.mark.parametrize("case", ["active", "switch", "intent", "nothing"])
+def test_installer_resume_starts_what_the_host_needs_without_opening_the_journal(
+    tmp_path, monkeypatch, case,
+):
+    control = tmp_path / host_bootstrap.CONTROL
+    control.mkdir(mode=0o700)
+    config = {"data": str(tmp_path), "instance": str(uuid4()), "manager": "first-installer"}
+    active, switched = str(uuid4()), uuid4()
+    if case == "switch":
+        write_record(tmp_path, SwitchRecord(
+            instance=config["instance"], operation=switched,
+            release=ReleasePin("dvt-1.26.0", "sha256:" + "a" * 64),
+            from_=SwitchInstaller(f"registry.example.com/dvt/im@sha256:{'1' * 64}", "1.25.0", 1),
+            to=SwitchInstaller(f"registry.example.com/dvt/im@sha256:{'2' * 64}", "1.26.0", 1),
+            state=SwitchState.SWITCHING,
+        ))
+    if case == "intent":
+        (control / "install-intent.json").write_text("{}")
+    calls = []
+    monkeypatch.setattr(candidate_main, "load_host", lambda data: config)
+    monkeypatch.setattr(candidate_main, "_store", lambda _: pytest.fail("The journal was opened"))
+    monkeypatch.setattr(candidate_main.os, "umask", lambda _mask: 0o022)
+    monkeypatch.setattr(candidate_main, "active_id", lambda _: active if case == "active" else None)
+    monkeypatch.setattr(candidate_main, "launch", lambda _, op: calls.append(("launch", op)))
+    monkeypatch.setattr(candidate_main, "init_container", lambda _, action: calls.append(action))
+    monkeypatch.setattr(candidate_main, "start_verified_manager", lambda _: calls.append("manager"))
+
+    candidate_main.run("installer-resume", tmp_path)
+
+    assert calls == {
+        "active": [("launch", active)],
+        "switch": [("launch", str(switched))],
+        "intent": ["candidate-init", "manager"],
+        "nothing": ["manager"],
+    }[case]

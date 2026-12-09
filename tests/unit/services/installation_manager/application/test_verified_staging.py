@@ -28,6 +28,7 @@ from services.installation_manager.application import application_apply, verifie
 from services.installation_manager.application.verified_staging import VerifiedStaging
 from services.installation_manager.domain.operation_state import (
     ArtifactKind,
+    Checkpoint,
     CheckpointOutcome,
     FailureReason,
     InstanceIdentity,
@@ -383,6 +384,32 @@ def test_prepare_and_continue_same_update_without_touching_working_config(
     assert state.observation.target_digest == pin.manifest_digest
     assert state.observation.staging_id == operation.id
     assert working.read_text() == "DVT_VERSION=1.23.0\n"
+
+
+def test_update_at_installer_step_is_prepared_like_an_admitted_one(setup):
+    service, config_id, _, pin = setup
+    runtime = set(CORE) - {"migrate"}
+    service.docker.running = [_container(name) for name in sorted(runtime)]
+    applied = ReleasePin("old", digest_of(b"older manifest"))
+    observed = ObservedRelease(
+        version="1.23.0", revision="0068", pin=applied, images=dict.fromkeys(runtime, SOURCE_IMAGE)
+    )
+    operation = _admit(service, config_id, pin, OperationKind.UPDATE)
+    with service.store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+
+    prepared = service.prepare(operation.id, MANIFEST_URL, observed=observed, applied=applied)
+
+    assert prepared.pin == pin
+    assert service.store.get(operation.id).stage is OperationStage.PREPARED
+    assert [
+        (event.previous_stage, event.stage)
+        for event in service.store.events(operation.id) if event.previous_stage
+    ] == [
+        (OperationStage.ADMITTED, OperationStage.INSTALLER),
+        (OperationStage.INSTALLER, OperationStage.PREPARING),
+        (OperationStage.PREPARING, OperationStage.PREPARED),
+    ]
 
 
 @pytest.mark.parametrize(

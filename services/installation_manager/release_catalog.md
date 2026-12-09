@@ -58,3 +58,17 @@ CA bundle в `.bootstrap/release-catalog-ca.pem` (0600) до старта мас
   Подготовленная операция продолжает пользоваться своим staging и pin, а
   рабочее приложение и API журнала от каталога не зависят. Истечение/отзыв
   подчиняются [политике staging](verified_staging.md) и [применения](migration_apply.md).
+
+## Installer version rule and releases this installer cannot fully read
+
+- The catalog is read entry by entry. An entry this installer cannot read is skipped and
+  never hides another release; unknown fields are ignored.
+- Selection verifies the manifest signature over the signed bytes and reads the header
+  first: version, channel, installer image and `minimum_preparer_version`. If the installer
+  that will start the step is older than that minimum, selection answers `422` with
+  `reason: incompatible_release` and `install_first` naming the version to install first.
+  In a route, each later step is checked against the previous step's version.
+- For an online update, a release whose header is valid but whose manifest body this
+  installer cannot read is still selected: the source release, revision and platform are
+  then checked against the catalog entry, and the target release's own installer performs
+  the full check after the hand-over. A first installation of such a release is refused.
