@@ -18,6 +18,8 @@ Set `target_project_id` to the accessible project's immutable ID; `target_projec
 
 Without `variables_df`, one child is submitted. With it, the entire frame is computed in memory and each row starts one child sequentially; row columns override base variables with the same names. Forwarded variables override the child's stored variables with the same names; variables defined only in the child keep their stored values. Column names must be unique non-empty strings; nulls and pandas/numpy scalars are normalized. An empty frame starts no children. Metadata mode starts no tasks. Nested synchronous runs are subject to runtime capacity and access checks; a later failure does not undo completed children.
 
+A synchronous wait keeps the parent's worker slot busy, so each child wait is admitted only when at least one other worker is alive and, counting this parent, waiting parents would hold fewer than all alive worker slots. Otherwise the child ends `ERROR` with termination reason `NESTED_WAIT_CAPACITY_LOST` and the node fails with `Child task <id> failed: Nested wait ...`; on an instance with one worker every waiting run fails this way. If alive workers later drop below that limit, the newest waiting parents are stopped with the same reason.
+
 ## Examples
 
 Assume the selected child accepts variable `region`. Connect a frame with rows {region: "north"}, {region: "south"} to `variables_df` and set:

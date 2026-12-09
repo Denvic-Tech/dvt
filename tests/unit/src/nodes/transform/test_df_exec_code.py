@@ -1,5 +1,6 @@
 import dask.dataframe as dd
 import pandas as pd
+import pytest
 
 from core.types.dataframe_index import PhysicalDataFrameIndex
 from core.utils.dataframe_index import get_physical_index, set_physical_index
@@ -10,6 +11,7 @@ from src.node_dsl.input_expressions import (
 )
 from src.node_dsl.variables import VariableOutput
 from src.nodes.transform.df_exec_code import DataFrameExecCode
+from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.internal.project_variables import ProjectVariables
 
 
@@ -46,3 +48,26 @@ def test_df_exec_code_uses_shared_immutable_variable_views() -> None:
     assert node.output.compute().to_dict(orient="records") == [{"value": 1}]
     assert get_physical_index(node.output) is None
     assert get_physical_index(input_df) == descriptor
+
+
+@pytest.mark.asyncio
+async def test_df_exec_code_publishes_output_variables_written_without_input_variables() -> None:
+    node = DataFrameExecCode(
+        user_id="user-1",
+        project_id="project-1",
+        task_id="task-1",
+        node_id="node-python-1",
+        df=dd.from_pandas(pd.DataFrame({"value": [1, 2, 3, 4]}), npartitions=2),
+        code=(
+            "from src.node_dsl.variables import VariableOutput\n"
+            "output_variables['answer'] = VariableOutput(name='answer', type='STRING', value='yes')\n"
+            "df_out = df_in"
+        ),
+        project_variables=ProjectVariables(variables={}),
+    )
+
+    await node.execute(PipelineExecutionMode.FULL)
+
+    expected = VariableOutput(name="answer", type="STRING", value="yes")
+    assert node.output_variables == {"answer": expected}
+    assert node.get_outputs()["output_variables"].value == {"answer": expected}

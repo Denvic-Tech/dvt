@@ -32,9 +32,9 @@ class ExecutePython(DFOutputBaseNode):
 
     df_in: Optional[dd.DataFrame] = InputField(
         agent_description=(
-            "Optionally connect a DataFrame exposed to Python as df_in. Keep transformations lazy "
-            "for large inputs; calling compute materializes data in worker memory. Omit when the "
-            "code does not operate on a DataFrame."
+            "Optionally connect a DataFrame exposed to Python as df_in, a lazy Dask DataFrame. "
+            "Keep all transformations lazy; calling compute materializes data in worker memory. "
+            "Omit when the code does not operate on a DataFrame."
         ),
         default=None,
     )
@@ -48,13 +48,20 @@ class ExecutePython(DFOutputBaseNode):
     )
     code: str = InputField(
         agent_description=(
-            "Use only when built-in nodes cannot express the required operation, and explain that "
-            "reason in a short code comment. Write Python using df_in, json_in, pd, dd, "
-            "input_variables, project_variables, and output_variables. Assign df_out to a "
-            "pandas/Dask DataFrame and/or json_out to JSON-compatible data; unassigned outputs "
-            "remain null. DVT template expressions are disabled in code. Metadata mode does not "
-            "execute it or infer its real output schema; arbitrary code runs with worker "
-            "privileges."
+            "Use only when built-in nodes cannot express the operation; explain why in the node "
+            "comment. Code sees df_in, json_in, pd, dd, node, logger, input_variables, "
+            "project_variables and output_variables; assign df_out (DataFrame) and/or json_out "
+            "(JSON-compatible); unassigned outputs stay null. Globals and locals are separate: "
+            "top-level names (imports, pd, dd, df_in) are invisible inside def/lambda bodies; "
+            "import inside the function. Compute on Dask with lazy DataFrame, Series and Scalar "
+            "operations; use reductions such as df_in['x'].sum() directly in expressions. Do not "
+            "call compute(), persist(), len(), head() or iterrows() on data, do not convert it to "
+            "pandas or numpy (a pandas df_out becomes one partition), and do not force "
+            "repartition(npartitions=1). Avoid reset_index() except "
+            "groupby(...).agg(...).reset_index(). Only json_out and output_variables need concrete "
+            "values: compute just that small final aggregate. A single-file SaveExcel downstream "
+            "materializes the result. Templates are disabled; metadata mode skips the code and "
+            "does not infer its output schema. Code runs with worker privileges."
         ),
         multiline=True,
         allow_expressions=False,
