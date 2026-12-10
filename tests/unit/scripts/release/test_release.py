@@ -1,5 +1,7 @@
 import io
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,7 @@ from scripts.release.build_manifest import (
     BOOTSTRAP,
     COMPOSE,
     build,
+    load_compose,
     pinned_compose,
     source_repository,
 )
@@ -112,10 +115,10 @@ def test_production_packager_rejects_invalid_image_set(package, problem):
     if problem == "missing_role":
         del inventory["ui"]
     elif problem == "stale_mcp_role":
-        # The Gateway serves MCP, so an inventory still carrying the old image is not this Compose.
-        inventory["dvt-ai-mcp"] = dict(
+        # An inventory carrying an image this Compose does not run is not this Compose.
+        inventory["retired-service"] = dict(
             inventory["gateway"], reference=inventory["gateway"]["reference"].replace(
-                "/gateway@", "/dvt-ai-mcp@"
+                "/gateway@", "/retired-service@"
             ),
         )
     else:
@@ -340,7 +343,7 @@ def test_inventory_keeps_predecessor_infrastructure_leaves(tmp_path, monkeypatch
     )
     args.metadata.write_bytes(canonical_json({
         role: {"containerimage.digest": product_digest}
-        for role in image_inventory.PRODUCT_ROLES
+        for role in image_inventory.product_roles(load_compose((ROOT / COMPOSE).read_bytes()))
     }))
     args.infrastructure.write_bytes(canonical_json(infrastructure))
     monkeypatch.setattr(image_inventory, "git", lambda *_: (ROOT / COMPOSE).read_bytes())
@@ -349,6 +352,132 @@ def test_inventory_keeps_predecessor_infrastructure_leaves(tmp_path, monkeypatch
     inventory = image_inventory.build_inventory(args, "auth")
     assert {role: inventory[role]["reference"] for role in infrastructure} == infrastructure
     assert inventory["migrate"] == inventory["gateway"]
+
+
+MCP_SERVICE = {
+    "profiles": ["ai-mcp"],
+    "image": image_inventory.PRODUCT_REPOSITORY + "dvt-ai-mcp:${DVT_VERSION:-latest}",
+}
+
+
+def bake_release_targets() -> list[str]:
+    bake = (ROOT / "docker/docker-bake.release.hcl").read_text(encoding="utf-8")
+    group = re.search(r'group "release" \{\s*targets = \[(.*?)\]', bake, re.S)
+    return re.findall(r'"([^"]+)"', group[1])
+
+
+def read_pipeline_lock(path: Path) -> dict[str, str]:
+    """The pipeline's read_lock rules (dvt-cicd promote_dvt_release.py) for the candidate lock."""
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, separator, raw = line.partition("=")
+        parsed = shlex.split(raw, comments=False)
+        assert separator and key not in values and len(parsed) == 1
+        values[key] = parsed[0]
+    roles = values.pop("DVT_CANDIDATE_IMAGES", "").split()
+    assert {"installation_manager", "gateway"} <= set(roles)
+    assert not {"postgres", "valkey", "migrate"} & set(roles)
+    keys = {"DVT_CANDIDATE_DIGEST_" + role.upper().replace("-", "_") for role in roles}
+    assert len(keys) == len(roles) and values.keys() == keys
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in values.values())
+    return {role: values["DVT_CANDIDATE_DIGEST_" + role.upper().replace("-", "_")] for role in roles}
+
+
+def root_compose() -> dict:
+    return load_compose((ROOT / COMPOSE).read_bytes())
+
+
+def test_product_roles_are_the_bake_release_group():
+    roles = image_inventory.product_roles(root_compose())
+    assert len(roles) == len(set(roles))
+    assert set(roles) == set(bake_release_targets())
+
+
+def test_product_roles_include_a_profile_service_only_when_compose_defines_it():
+    compose = root_compose()
+    compose["services"].pop("dvt-ai-mcp", None)
+    assert "dvt-ai-mcp" not in image_inventory.product_roles(compose)
+    compose["services"]["dvt-ai-mcp"] = MCP_SERVICE
+    assert "dvt-ai-mcp" in image_inventory.product_roles(compose)
+
+
+@pytest.mark.parametrize("problem", ["migrate_image", "renamed_service", "no_installer"])
+def test_product_roles_reject_an_inconsistent_compose(problem):
+    compose = root_compose()
+    services = compose["services"]
+    if problem == "migrate_image":
+        services["migrate"]["image"] = image_inventory.PRODUCT_REPOSITORY + "orchestrator:1.0.0"
+    elif problem == "renamed_service":
+        services["api"] = services.pop("gateway")
+    else:
+        del services["installation_manager"]
+    with pytest.raises(ValueError):
+        image_inventory.product_roles(compose)
+
+
+def _metadata_inventory(tmp_path, monkeypatch, compose: dict, built: list[str]):
+    upstream = "registry.example.test/dvt"
+    args = SimpleNamespace(
+        references=None, infrastructure=None, metadata=tmp_path / "build.json",
+        integration_lock=tmp_path / "integration.env", upstream=upstream, source=ROOT,
+        scratch=tmp_path, auth_file=None, output=tmp_path / "images.json",
+        previous_manifest=None, trust=None,
+    )
+    metadata = {
+        role: {"containerimage.digest": digest_of(role.encode())} for role in built
+    } | {"buildx.build.warnings": []}
+    args.metadata.write_bytes(canonical_json(metadata))
+    content = yaml.safe_dump(compose, sort_keys=False).encode()
+    monkeypatch.setattr(image_inventory, "git", lambda *_: content)
+    # The leaf differs from the BuildKit result, as for a multi-platform index.
+    monkeypatch.setattr(
+        image_inventory, "leaf_reference",
+        lambda ref, _: ref.rsplit("@", 1)[0] + "@" + digest_of(ref.encode()),
+    )
+    monkeypatch.setattr(image_inventory, "measure", lambda *_: (1, 1, 1))
+    return args
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_integration_lock_lists_the_tagged_compose_product_roles(tmp_path, monkeypatch, mcp):
+    compose = root_compose()
+    compose["services"].pop("dvt-ai-mcp", None)
+    if mcp:
+        compose["services"]["dvt-ai-mcp"] = MCP_SERVICE
+    roles = image_inventory.product_roles(compose)
+    args = _metadata_inventory(tmp_path, monkeypatch, compose, list(roles))
+    monkeypatch.setattr(sys, "argv", [
+        "image_inventory", "--metadata", str(args.metadata), "--upstream", args.upstream,
+        "--output", str(args.output), "--integration-lock", str(args.integration_lock),
+        "--scratch", str(tmp_path),
+    ])
+    assert image_inventory.main() == 0
+    lock = read_pipeline_lock(args.integration_lock)
+    inventory = strict_json(args.output.read_bytes())
+    assert ("dvt-ai-mcp" in lock) is mcp
+    assert set(lock) == set(roles)
+    assert lock == {role: inventory[role]["reference"].rsplit("@", 1)[1] for role in roles}
+    assert all(
+        inventory[role]["reference"].startswith(image_inventory.PRODUCT_REPOSITORY + role + "@")
+        for role in roles
+    )
+
+
+@pytest.mark.parametrize("problem", ["missing_target", "extra_target"])
+def test_inventory_rejects_build_targets_outside_the_tagged_compose(
+    tmp_path, monkeypatch, problem,
+):
+    compose = root_compose()
+    built = list(image_inventory.product_roles(compose))
+    if problem == "missing_target":
+        built.remove("ui")
+    else:
+        built.append("retired-service")
+    args = _metadata_inventory(tmp_path, monkeypatch, compose, built)
+    with pytest.raises(ValueError):
+        image_inventory.build_inventory(args, "auth")
 
 
 def _cached_inventory(package, tmp_path, monkeypatch):
