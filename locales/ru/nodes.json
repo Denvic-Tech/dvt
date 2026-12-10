@@ -4782,6 +4782,69 @@
             "display_name": "Iceberg подключение",
             "description": "Загружает доступное сохранённое подключение к каталогу Apache Iceberg."
         },
+        "WriteDataFrameToIceberg": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "вход_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "входящие переменные"
+                },
+                "signal_in": {
+                    "display_name": "сигнал_вход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (вход)"
+                },
+                "connection": {
+                    "display_name": "подключение",
+                    "display_type": "ICEBERG_CONNECTION",
+                    "description": "Подключение к каталогу Iceberg"
+                },
+                "table": {
+                    "display_name": "таблица",
+                    "display_type": "STRING",
+                    "description": "Идентификатор таблицы в каталоге: namespace.table"
+                },
+                "df": {
+                    "display_name": "df",
+                    "display_type": "DATAFRAME",
+                    "description": null
+                },
+                "mode": {
+                    "display_name": "режим",
+                    "display_type": "STRING",
+                    "description": "append добавляет строки, overwrite заменяет их."
+                },
+                "overwrite_filter": {
+                    "display_name": "фильтр_перезаписи",
+                    "display_type": "STRING",
+                    "description": "Строки для замены в режиме overwrite. Пустой фильтр заменяет всю таблицу."
+                },
+                "sync_column_descriptions": {
+                    "display_name": "синхронизировать_описания_колонок",
+                    "display_type": "BOOLEAN",
+                    "description": "Сохранять описания колонок из Data Catalog в таблице Iceberg."
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "исх_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "Переменные (выход)"
+                },
+                "signal_out": {
+                    "display_name": "сигнал_выход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (выход)"
+                },
+                "signal_error": {
+                    "display_name": "сигнал_ошибки",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения по ошибке (выход)"
+                }
+            },
+            "display_name": "Запись в таблицу Iceberg",
+            "description": "Записывает DataFrame в существующую таблицу Apache Iceberg файлами Parquet за одну транзакцию каталога."
+        },
         "LoadIcebergTable": {
             "input_definitions": {
                 "input_variables": {
