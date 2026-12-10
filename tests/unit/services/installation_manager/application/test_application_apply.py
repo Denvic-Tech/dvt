@@ -60,6 +60,7 @@ def test_apply_waits_for_full_readiness_and_retries_resume_without_migration(tmp
         "resumed": False,
         "historical": False,
         "receipt": False,
+        "pg": "postgres",
     }
     release = SimpleNamespace(
         version="1.2.3",
@@ -88,11 +89,14 @@ def test_apply_waits_for_full_readiness_and_retries_resume_without_migration(tmp
             calls.append((service, store.get(operation.id).stage))
             if service == "postgres":
                 state["postgres"] = True
+            if service == "migrate":
+                # Compose recreates PostgreSQL when its definition changed in the release.
+                state["pg"] = "postgres-recreated"
             return True
 
         @staticmethod
         def wait_for_database():
-            return "postgres"
+            return state["pg"]
 
         @staticmethod
         def phase(*_args):
@@ -111,11 +115,13 @@ def test_apply_waits_for_full_readiness_and_retries_resume_without_migration(tmp
             return state["migrated"]
 
         @staticmethod
-        def wait_for_migration(*_args):
+        def wait_for_migration(pg, *_args):
+            assert pg == state["pg"]  # Never the container that Compose replaced.
             state["migrated"] = True
 
         @staticmethod
-        def app_ready(*_args):
+        def app_ready(pg, *_args):
+            assert pg == state["pg"]
             return state["ready"]
 
         @staticmethod
@@ -352,6 +358,29 @@ def test_return_to_source_expects_the_switched_installer_only_while_switched(
     else:
         with pytest.raises(apply.ApplyError, match="The working source changed"):
             executor._return_before_migration(store.get(operation.id))
+
+
+@pytest.mark.parametrize("switched", [False, True])
+def test_return_to_source_expects_the_running_manager_to_be_ready(
+    source_at_backup, monkeypatch, switched,
+):
+    data, instance, store, operation, executor, stage = source_at_backup
+    plans = []
+
+    def host(_config, _directory, _model, plan, _deadline):
+        plans.append(plan)
+        raise _Reached
+
+    monkeypatch.setattr(apply, "ComposeApplicationHost", host)
+    if switched:
+        _switch(data, instance, SwitchState.SWITCHING, SwitchState.SWITCHED)
+    stage(_SWITCHED if switched else _SOURCE)
+    with pytest.raises(_Reached):
+        executor._return_before_migration(store.get(operation.id))
+    # Readiness compares the running containers with these images: after a switch the target
+    # release's installer is the manager until the installer return.
+    manager = _TARGET_INSTALLER if switched else _COMMITTED["installation_manager"]
+    assert plans[0]["services"] == {**_COMMITTED, "installation_manager": manager}
 
 
 def test_return_to_source_stops_on_an_unreadable_switch_record(source_at_backup):

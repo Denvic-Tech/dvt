@@ -602,7 +602,10 @@ class ApplicationApply:
         deadline = Deadline(RetryPolicy(), Path(self.config["temporary"]))
         model = _compose_value(strict_json(compose))
         host = ComposeApplicationHost(self.config, directory, model, {
-            "services": prior["images"], "profiles": prior["profiles"], "platform": plan["platform"],
+            # The readiness check below compares the running containers with these images, and
+            # the manager that runs until the installer return is the one named in ``source``.
+            "services": {**prior["images"], **source},
+            "profiles": prior["profiles"], "platform": plan["platform"],
             "observed_images": saved["source_images"],
         }, deadline)
         host.bind_images()
@@ -808,6 +811,10 @@ class ApplicationApply:
                                 logger.warning(
                                     "Compose did not confirm startup of the one-shot migrator"
                                 )
+                            # Compose recreates PostgreSQL together with the migrator when the
+                            # release changed its service definition, so the container confirmed
+                            # above may be gone. The receipt check compares the database identity.
+                            pg = host.wait_for_database()
                         host.wait_for_migration(pg, context_text)
                     self._support(host, directory, MigrationState.TARGET_CONFIRMED)
                     owner.checkpoint(
