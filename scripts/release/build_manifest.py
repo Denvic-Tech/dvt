@@ -159,6 +159,48 @@ def source_head(source: Path, revision: str | None) -> str:
     return migration_head(files)
 
 
+def utc_text(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def ttl_days(days: object) -> int:
+    if type(days) is not int or days < 1:
+        raise ValueError("The release manifest TTL must be a positive integer")
+    return days
+
+
+def manifest_expiry(issued: datetime, days: int, cert: SigningKey) -> datetime:
+    """Return the expiry of a manifest issued now: ``days`` later, capped by the certificate."""
+    until = datetime.fromisoformat(cert.valid_until)
+    # Compare first so an arbitrarily large configured integer cannot overflow timedelta.
+    return until if days > (until - issued).days else issued + timedelta(days=days)
+
+
+def load_signer(path: Path) -> tuple[dict, SigningKey]:
+    """Read the signing credentials file: certificate, root signature and private key."""
+    signer = strict_json(path.read_bytes())
+    expected = {"signing_key", "key_signature", "private_key"}
+    if not isinstance(signer, dict) or set(signer) != expected:
+        raise ValueError("The signing credentials have an unexpected format")
+    cert = SigningKey.model_validate(signer["signing_key"])
+    if cert.model_dump(mode="json", by_alias=True) != signer["signing_key"]:
+        raise ValueError("The signing key has fields unknown to this producer")
+    return signer, cert
+
+
+def sign_envelope(payload: dict, signer: dict) -> bytes:
+    """Sign ``payload`` with ``load_signer`` credentials; return the canonical envelope."""
+    private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signer["private_key"]))
+    envelope = {
+        "payload": payload,
+        "signing_key": signer["signing_key"],
+        "key_signature": signer["key_signature"],
+        "manifest_signature": private_key.sign(MANIFEST_CONTEXT + canonical_json(payload)).hex(),
+    }
+    SignedRelease.model_validate(envelope)
+    return canonical_json(envelope)
+
+
 def project_policy(project: dict, version: str, head: str, issued: datetime, cert: SigningKey) -> dict:
     settings = project["tool"]["dvt"]["release"]
     expected = {
@@ -167,13 +209,9 @@ def project_policy(project: dict, version: str, head: str, issued: datetime, cer
     }
     if set(settings) != expected:
         raise ValueError("The source release settings have missing or extra fields")
-    days = settings["manifest_ttl_days"]
-    if type(days) is not int or days < 1:
-        raise ValueError("The release manifest TTL must be a positive integer")
+    days = ttl_days(settings["manifest_ttl_days"])
     minimum = normalized_version(settings["minimum_preparer_version"])
-    until = datetime.fromisoformat(cert.valid_until)
-    # Compare first so an arbitrarily large configured integer cannot overflow timedelta.
-    expires = until if days > (until - issued).days else issued + timedelta(days=days)
+    expires = manifest_expiry(issued, days, cert)
     return {
         "environment": settings["environment"],
         "schema": {
@@ -186,7 +224,7 @@ def project_policy(project: dict, version: str, head: str, issued: datetime, cer
             "manager_version": version, "executor_version": version,
             "minimum_preparer_version": minimum, "journal_format": settings["journal_format"],
         },
-        "expires_at": expires.isoformat().replace("+00:00", "Z"),
+        "expires_at": utc_text(expires),
     }
 
 
@@ -227,10 +265,7 @@ def build(args: argparse.Namespace) -> str:
     origin = https_origin(args.asset_origin)
     images = strict_json(args.images.read_bytes())
     issued = datetime.now(UTC).replace(microsecond=0)
-    signer = strict_json(args.signer.read_bytes())
-    if set(signer) != {"signing_key", "key_signature", "private_key"}:
-        raise ValueError("The signing credentials have an unexpected format")
-    cert = SigningKey.model_validate(signer["signing_key"])
+    signer, cert = load_signer(args.signer)
     if not datetime.fromisoformat(cert.valid_from) <= issued < datetime.fromisoformat(cert.valid_until):
         raise ValueError("The signing certificate is not currently valid")
     head = source_head(args.source, revision) if not args.isolated or policy_path is None else None
@@ -258,32 +293,21 @@ def build(args: argparse.Namespace) -> str:
         "channel": "rc" if "-rc" in version else "stable",
         "backend_sha": backend_sha,
         "ui_sha": ui_sha,
-        "issued_at": issued.isoformat().replace("+00:00", "Z"),
+        "issued_at": utc_text(issued),
         **policy,
         "platforms": {PLATFORM: {"compose": compose_info, "bootstrap": bootstrap_info, "images": images}},
     }
     manifest = ReleaseManifest.model_validate(payload)
     # Installers ignore fields they do not know, so the producer must not sign any: a misspelt
     # policy key would otherwise be dropped silently.
-    if (
-        manifest.model_dump(mode="json", by_alias=True, exclude_unset=True) != payload
-        or cert.model_dump(mode="json", by_alias=True) != signer["signing_key"]
-    ):
-        raise ValueError("The release payload or signing key has fields unknown to this producer")
+    if manifest.model_dump(mode="json", by_alias=True, exclude_unset=True) != payload:
+        raise ValueError("The release payload has fields unknown to this producer")
     compatibility = manifest.compatibility
     if manifest.database_schema.initial_install and (
         Version(compatibility.minimum_preparer_version) > Version(compatibility.executor_version)
     ):
         raise ValueError("The initial release requires a newer preparer than its packaged executor")
-    private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signer["private_key"]))
-    envelope = {
-        "payload": payload,
-        "signing_key": signer["signing_key"],
-        "key_signature": signer["key_signature"],
-        "manifest_signature": private_key.sign(MANIFEST_CONTEXT + canonical_json(payload)).hex(),
-    }
-    SignedRelease.model_validate(envelope)
-    content = canonical_json(envelope)
+    content = sign_envelope(payload, signer)
     digest = digest_of(content)
     trust = TrustPolicy.from_document(strict_json(args.trust.read_bytes()))
     trust.verify(content, ReleasePin(release_id=args.release_id, manifest_digest=digest))
