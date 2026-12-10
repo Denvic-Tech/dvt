@@ -4,6 +4,7 @@ import json
 import stat
 import subprocess
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ from services.installation_manager import (
     host_bootstrap,
     operator_api,
 )
+from services.installation_manager.application import host_takeover
 from services.installation_manager.candidate_api import create_app
 from services.installation_manager.candidate_auth import CandidateAuth
 from services.installation_manager.candidate_executor import execute
@@ -859,7 +861,7 @@ def test_wizard_rejected_directory_can_be_corrected(candidate, tmp_path, monkeyp
     assert store.active() is None
 
 
-@pytest.mark.parametrize("case", ["active", "switch", "intent", "nothing"])
+@pytest.mark.parametrize("case", ["active", "switch", "unreadable", "intent", "nothing"])
 def test_installer_resume_starts_what_the_host_needs_without_opening_the_journal(
     tmp_path, monkeypatch, case,
 ):
@@ -875,22 +877,108 @@ def test_installer_resume_starts_what_the_host_needs_without_opening_the_journal
             to=SwitchInstaller(f"registry.example.com/dvt/im@sha256:{'2' * 64}", "1.26.0", 1),
             state=SwitchState.SWITCHING,
         ))
+    if case == "unreadable":
+        (control / "installer-switch").mkdir(mode=0o700)
+        host_bootstrap.atomic_write(control / "installer-switch" / "switch.json", b"{not json")
     if case == "intent":
         (control / "install-intent.json").write_text("{}")
     calls = []
     monkeypatch.setattr(candidate_main, "load_host", lambda data: config)
     monkeypatch.setattr(candidate_main, "_store", lambda _: pytest.fail("The journal was opened"))
     monkeypatch.setattr(candidate_main.os, "umask", lambda _mask: 0o022)
-    monkeypatch.setattr(candidate_main, "active_id", lambda _: active if case == "active" else None)
-    monkeypatch.setattr(candidate_main, "launch", lambda _, op: calls.append(("launch", op)))
-    monkeypatch.setattr(candidate_main, "init_container", lambda _, action: calls.append(action))
-    monkeypatch.setattr(candidate_main, "start_verified_manager", lambda _: calls.append("manager"))
+    monkeypatch.setattr(host_bootstrap, "active_id", lambda _: active if case == "active" else None)
+    monkeypatch.setattr(host_bootstrap, "launch", lambda _, op: calls.append(("launch", op)))
+    monkeypatch.setattr(host_bootstrap, "init_container", lambda _, action: calls.append(action))
+    monkeypatch.setattr(host_bootstrap, "start_verified_manager", lambda _: calls.append("manager"))
 
-    candidate_main.run("installer-resume", tmp_path)
+    if case == "unreadable":
+        with pytest.raises(SystemExit) as exit_:
+            candidate_main.run("installer-resume", tmp_path)
+        assert exit_.value.code == 1
+    else:
+        candidate_main.run("installer-resume", tmp_path)
 
     assert calls == {
         "active": [("launch", active)],
         "switch": [("launch", str(switched))],
+        "unreadable": ["manager"],
         "intent": ["candidate-init", "manager"],
         "nothing": ["manager"],
     }[case]
+
+
+def _host_files(state: str, reason: str | None = None) -> host_takeover.HostFiles:
+    return host_takeover.HostFiles(
+        host_takeover.HostFilesState(state), reason, datetime(2026, 12, 9, tzinfo=UTC),
+    )
+
+
+def test_operator_refreshes_the_host_files_and_the_settings_show_the_result(
+    candidate, monkeypatch,
+):
+    config, store, _ = candidate
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+    settings = "/api/operator/settings"
+    path = "/api/operator/host-files/refresh"
+    assert client.get(settings, headers=MACHINE).json()["host_files"] is None
+    # Nothing is committed on this host yet.
+    answer = client.post(path, headers=MACHINE)
+    assert answer.status_code == 200
+    assert (answer.json()["state"], answer.json()["reason"]) == ("not_applicable", None)
+
+    calls = []
+
+    def take_over(_config, _store, *, caller):
+        calls.append(caller)
+        return _host_files("failed", "launcher_mismatch")
+
+    monkeypatch.setattr(host_takeover, "take_over", take_over)
+    gateway = {"Authorization": f"Bearer {CandidateAuth(config).gateway_token}"}
+    assert client.post(path, headers=gateway).status_code == 401
+    assert client.post(path).status_code == 401
+    assert calls == []
+    answer = client.post(path, headers=MACHINE)
+    assert answer.status_code == 200
+    assert calls == [host_takeover.Caller.MANAGER]
+    assert (answer.json()["state"], answer.json()["reason"]) == ("failed", "launcher_mismatch")
+    assert client.get(settings, headers=MACHINE).json()["host_files"] == answer.json()
+
+
+@pytest.mark.parametrize("wizard", [False, True])
+def test_manager_background_tasks_survive_failures_and_stop_with_the_app(
+    candidate, monkeypatch, wizard,
+):
+    config, store, _ = candidate
+    config["wizard_temporary"] = wizard
+    for name in ("FIRST_PASS_SECONDS", "RETRY_SECONDS", "IDLE_SECONDS", "RESUME_SECONDS"):
+        monkeypatch.setattr(host_takeover, name, 0.01)
+    passes, starts = [], []
+
+    def manager_pass(_config, _store, previous):
+        passes.append(previous)
+        if len(passes) == 1:
+            raise RuntimeError("The first pass fails")
+        return _host_files("waiting", "busy")
+
+    def manager_start(_config, _store):
+        starts.append(1)
+        raise RuntimeError("The start check fails")
+
+    monkeypatch.setattr(host_takeover, "manager_pass", manager_pass)
+    monkeypatch.setattr(host_takeover, "manager_start", manager_start)
+    with TestClient(create_app(config, store, None), base_url=ORIGIN) as client:
+        deadline = time.monotonic() + 5
+        while (len(passes) < 3 or not starts) and time.monotonic() < deadline and not wizard:
+            time.sleep(0.01)
+        if wizard:
+            time.sleep(0.1)
+        host_files = client.get("/api/operator/settings", headers=MACHINE).json()["host_files"]
+    stopped = len(passes)
+    time.sleep(0.1)
+    assert len(passes) == stopped
+    if wizard:
+        assert (passes, starts, host_files) == ([], [], None)
+    else:
+        assert starts == [1]
+        assert passes[1] is None and passes[2].reason == "busy"
+        assert (host_files["state"], host_files["reason"]) == ("waiting", "busy")

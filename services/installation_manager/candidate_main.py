@@ -12,6 +12,7 @@ from uuid import UUID
 import uvicorn
 
 from .application.application_apply import ApplicationApply
+from .application.host_takeover import after_executor
 from .application.installer_step import (
     InstallerSwitchError,
     Settle,
@@ -29,13 +30,10 @@ from .candidate_executor import _probe, execute
 from .domain.operation_state import ArtifactKind, InstanceIdentity, OwnershipConflict
 from .host_bootstrap import (
     CONTROL,
-    active_id,
     atomic_write,
-    init_container,
-    launch,
     launch_after_executor,
     load_host,
-    start_verified_manager,
+    resume_host,
 )
 from .infrastructure.installer_snapshot import UnreadableSwitchRecord, read_record
 from .infrastructure.operation_files import _require_regular_file
@@ -148,27 +146,31 @@ def _run_executor(action: str, config: dict, operation_id: UUID) -> None:
     if settle_files(config) is Settle.STOP:
         return
     store = _store(config)
-    if settle_journal(config, store) is Settle.STOP:
+    if settle_journal(config, store) is Settle.STOP and not (
+        # This installer just finished the return of an interrupted switch and recorded its
+        # outcome, so the operation is its own again and still before preparation. A cancel
+        # the operator sent is carried out; any other action waits for the next request.
+        action == "candidate-cancel-preparation"
+        and read_record(Path(config["data"])) is None
+    ):
         return
-    if _execute_action(action, config, store, operation_id) is not Settle.STOP:
+    if (
+        _execute_action(action, config, store, operation_id) is not Settle.STOP
         # Performs a return decided during the action and the commit after success.
-        settle_journal(config, store)
+        and settle_journal(config, store) is Settle.CONTINUE
+    ):
+        # No switch is open now; the committed installer takes over the host files.
+        after_executor(config, store)
 
 
 def _resume(config: dict) -> None:
     """Start the executor that the host needs at boot; the executor settles any switch.
 
-    The journal is read with plain SQL only, because it may be another installer's.
+    The same decision as the host launcher's ``resume``: the journal is read with plain SQL
+    only, because it may be another installer's.
     """
-    operation = active_id(config)
-    if operation:
-        launch(config, operation)
-    elif (record := read_record(Path(config["data"]))) is not None:
-        launch(config, str(record.operation))
-    else:
-        if (Path(config["data"]) / CONTROL / "install-intent.json").is_file():
-            init_container(config, "candidate-init")
-        start_verified_manager(config)
+    if resume_host(config, contained=True):
+        raise SystemExit(1)
 
 
 def _force_return(config: dict) -> None:

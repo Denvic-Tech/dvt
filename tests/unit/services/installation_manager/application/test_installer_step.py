@@ -963,6 +963,27 @@ def test_cancel_action_after_the_switch_returns_through_the_end_settle(host, mon
     _finish_cancel(host, before)
 
 
+def test_cancel_sent_after_an_interrupted_switch_cancels_the_operation(host, monkeypatch):
+    before = _tree(host.control)
+    _crash_while_switching(host, monkeypatch)
+
+    _run(host, monkeypatch, "candidate-cancel-preparation", host.operation.id)
+    # The return is finished first, then the cancel the operator asked for is carried out.
+    assert host.events == [("record", "returning"), *_RETURN]
+    assert _current(host).stage is OperationStage.CANCELLED
+    _returned(host, {"result": "retry", "reason": "manager_unavailable"})
+    assert _tree(host.control) == before
+
+
+def test_resume_after_an_interrupted_switch_only_finishes_the_return(host, monkeypatch):
+    _crash_while_switching(host, monkeypatch)
+    monkeypatch.setattr(candidate_main, "execute", lambda *_: pytest.fail("Not retried"))
+
+    _run(host, monkeypatch, "candidate-executor", host.operation.id)
+    assert _current(host).stage is OperationStage.INSTALLER
+    assert _last_checkpoint(host) == _retry_checkpoint()
+
+
 def test_maintenance_deferral_after_the_switch_returns_instead_of_applying(host, monkeypatch):
     before = _tree(host.control)
     _switched(host)

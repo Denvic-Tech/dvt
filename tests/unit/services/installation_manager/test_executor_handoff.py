@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,10 +12,13 @@ from services.installation_manager import (
     host_bootstrap,
     operator_api,
 )
+from services.installation_manager.application import host_takeover
 from services.installation_manager.application.installer_step import Settle
 from services.installation_manager.candidate_api import create_app
 from services.installation_manager.domain.operation_state import (
     ArtifactKind,
+    Checkpoint,
+    CheckpointOutcome,
     InstanceIdentity,
     OperationKind,
     OperationRequest,
@@ -277,3 +281,47 @@ def test_online_update_before_preparation_goes_to_online_preparation(monkeypatch
     )
     candidate_executor._execute_application({}, SimpleNamespace(), operation)
     assert prepared == [operation]
+
+
+def test_update_admission_takes_over_the_host_files_before_naming_the_executor(
+    manager, monkeypatch,
+):
+    events = []
+
+    def take_over(_config, _store, *, caller):
+        events.append(("take_over", caller))
+        return host_takeover.HostFiles(
+            host_takeover.HostFilesState.CURRENT, None, datetime.now(UTC),
+        )
+
+    original = operator_api.select_installer
+
+    def select_installer(config, image):
+        events.append(("select", image))
+        original(config, image)
+
+    monkeypatch.setattr(host_takeover, "take_over", take_over)
+    monkeypatch.setattr(operator_api, "select_installer", select_installer)
+    assert _admit(manager).status_code == 202
+    assert events == [("take_over", host_takeover.Caller.ADMISSION), ("select", COMMITTED)]
+    settings = manager.client.get("/api/operator/settings", headers=MACHINE).json()
+    assert settings["host_files"]["state"] == "current"
+
+
+def test_host_file_take_over_never_blocks_an_update(manager, monkeypatch):
+    # The real take-over refuses here: current-manager names the first installer.
+    assert _admit(manager, "refused").status_code == 202
+    settings = manager.client.get("/api/operator/settings", headers=MACHINE).json()
+    assert (settings["host_files"]["state"], settings["host_files"]["reason"]) == (
+        "failed", "manager_mismatch",
+    )
+    with manager.store.claim(manager.store.active().id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.CANCELLED, CheckpointOutcome.VERIFIED))
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(host_takeover, "take_over", broken)
+    assert _admit(manager, "broken").status_code == 202
+    assert manager.store.active() is not None
+    assert _executor(manager) == COMMITTED

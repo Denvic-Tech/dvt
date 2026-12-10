@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from subprocess import SubprocessError
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from core.operator_contract import (
     UpdateRequest,
 )
 
+from .application import host_takeover
 from .application.first_install import (
     INTENT,
     MAX_INTENT_BYTES,
@@ -57,6 +59,22 @@ Admission = Annotated[InstallRequest | UpdateRequest, Field(discriminator="kind"
 LIMIT = 256 * 1024
 
 
+class HostFilesStatus(BaseModel):
+    """Whether the host launcher files name the committed release's installer."""
+
+    state: Literal["current", "waiting", "failed", "not_applicable"]
+    reason: Literal[
+        "operation_active", "switch_open", "executor_running", "busy", "manager_mismatch",
+        "manifest_unavailable", "launcher_mismatch", "launch_config_invalid",
+        "switch_unreadable", "write_failed",
+    ] | None = None
+    checked_at: datetime
+
+    @classmethod
+    def of(cls, result: host_takeover.HostFiles) -> HostFilesStatus:
+        return cls(state=result.state.value, reason=result.reason, checked_at=result.checked_at)
+
+
 class InstallerStatus(BaseModel):
     instance_id: UUID
     app_origin: str
@@ -69,6 +87,7 @@ class InstallerStatus(BaseModel):
     initial_release_version: str | None = None
     setup_operation_id: UUID | None
     ui_version: str
+    host_files: HostFilesStatus | None = None
 
 
 def _conflict(operation_id: UUID) -> HTTPException:
@@ -164,22 +183,58 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                 (control / INTENT).unlink(missing_ok=True)
                 return
 
+    async def keep_host_files():
+        delay = host_takeover.FIRST_PASS_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            previous = host_files["status"]
+            try:
+                result = await asyncio.to_thread(
+                    host_takeover.manager_pass, config, store, previous,
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("The host-file check failed")
+                result = None
+            else:
+                host_files["status"] = result
+                if result.state is host_takeover.HostFilesState.FAILED and (
+                    previous is None or (previous.state, previous.reason)
+                    != (result.state, result.reason)
+                ):
+                    logging.getLogger(__name__).warning(
+                        "The host files were not refreshed: %s", result.reason,
+                    )
+            delay = host_takeover.next_delay(result)
+
+    async def resume_at_start():
+        await asyncio.sleep(host_takeover.RESUME_SECONDS)
+        try:
+            await asyncio.to_thread(host_takeover.manager_start, config, store)
+        except Exception:
+            logging.getLogger(__name__).exception("The executor check at manager start failed")
+
     @asynccontextmanager
     async def lifespan(_app):
-        task = None
-        if not config.get("wizard_temporary") and (control / INTENT).is_file():
-            task = asyncio.create_task(finish_first_install())
+        tasks = []
+        if not config.get("wizard_temporary"):
+            if (control / INTENT).is_file():
+                tasks.append(asyncio.create_task(finish_first_install()))
+            tasks.append(asyncio.create_task(keep_host_files()))
+            tasks.append(asyncio.create_task(resume_at_start()))
         try:
             yield
         finally:
-            if task is not None:
+            for task in tasks:
                 task.cancel()
+            for task in tasks:
                 with suppress(asyncio.CancelledError):
                     await task
 
     router = APIRouter(prefix="/api/operator", lifespan=lifespan)
     directory = Path(config["data"])
     control = directory / CONTROL
+    # The last host-file take-over or check; computed only by its own callers.
+    host_files: dict[str, host_takeover.HostFiles | None] = {"status": None}
     operator = [Depends(auth.operator_or_gateway)]
     paired = [Depends(auth.require_operator)]
     gateway = [Depends(auth.require_gateway)]
@@ -280,7 +335,14 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
             setup_required=requires_setup,
             setup_operation_id=operation.id if requires_setup else None,
             ui_version=version,
+            host_files=HostFilesStatus.of(host_files["status"]) if host_files["status"] else None,
         )
+
+    @router.post("/host-files/refresh", dependencies=paired)
+    def refresh_host_files() -> HostFilesStatus:
+        result = host_takeover.take_over(config, store, caller=host_takeover.Caller.MANAGER)
+        host_files["status"] = result
+        return HostFilesStatus.of(result)
 
     @router.post("/operations", status_code=202, dependencies=operator)
     def admit(
@@ -376,6 +438,23 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                         applied = read_artifact(control / "current-release.json", LIMIT)
                         if applied is None:
                             raise HTTPException(409, "No installed release is committed")
+                        # The host files follow the committed installer before the update
+                        # starts; a refusal never blocks the update.
+                        try:
+                            taken = host_takeover.take_over(
+                                config, store, caller=host_takeover.Caller.ADMISSION,
+                            )
+                        except Exception:
+                            logging.getLogger(__name__).exception(
+                                "The host files were not refreshed before the update",
+                            )
+                        else:
+                            host_files["status"] = taken
+                            if taken.state is host_takeover.HostFilesState.FAILED:
+                                logging.getLogger(__name__).warning(
+                                    "The host files were not refreshed before the update: %s",
+                                    taken.reason,
+                                )
                         # The committed release's installer runs the update's executor; it
                         # hands the update to the target release's installer.
                         select_installer(

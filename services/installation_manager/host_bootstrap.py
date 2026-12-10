@@ -38,6 +38,10 @@ STATE = ".installation-state"
 WIZARD_PROTOCOL = 1
 LAUNCH_DIGEST = "launch-bootstrap.sha256"
 HOST_OS_RELEASE = Path("/run/dvt-host-os")
+# The switch record of infrastructure/installer_snapshot.py, read here without the package.
+SWITCH_RECORD = Path("installer-switch") / "switch.json"
+SWITCH_RECORD_MAX_BYTES = 64 * 1024
+INSTALLER_INFO_MAX_BYTES = 4096
 
 
 def host_os_release() -> Path:
@@ -220,6 +224,56 @@ def select_installer(config, image):
             atomic_write(data / CONTROL / "host.json", json.dumps(saved).encode())
 
 
+def check_executor(image):
+    """Require an installer image whose ``installer-info`` lists kernel 1 and journal format 1."""
+    output = docker(
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        "none",
+        "--label",
+        "com.docker.compose.project=",
+        "--label",
+        "com.docker.compose.service=",
+        image,
+        "installer-info",
+        timeout=60,
+    ).stdout
+    lines = output.splitlines()
+    value = None
+    if len(lines) == 1 and len(output.encode("utf-8")) <= INSTALLER_INFO_MAX_BYTES:
+        with contextlib.suppress(ValueError, RecursionError):
+            value = json.loads(lines[0])
+    if (
+        not isinstance(value, dict)
+        or type(value.get("format")) is not int
+        or value["format"] != 1
+        or not all(
+            isinstance(value.get(key), list)
+            and any(type(item) is int and item == 1 for item in value[key])
+            for key in ("kernels", "journal_formats")
+        )
+    ):
+        raise ValueError("The executor image does not support installer kernel 1 and journal format 1")
+
+
+def set_executor(config, image):
+    """Save ``image`` as the executor under the launch lock; return the saved configuration."""
+    import fcntl
+
+    data = Path(config["data"])
+    with (data / CONTROL / "launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = load_host(data)
+        if saved["instance"] != config["instance"]:
+            raise ValueError("The executor belongs to a different installation")
+        if saved.get("executor") != image:
+            saved = {**saved, "executor": image}
+            atomic_write(data / CONTROL / "host.json", json.dumps(saved).encode())
+        return saved
+
+
 def launch_after_executor(config, operation_id):
     """Run inside the already verified web manager while the preceding executor exits."""
     manager = (Path(config["data"]) / CONTROL / "current-manager").read_text().strip()
@@ -331,6 +385,90 @@ def active_operation(config):
 def active_id(config):
     row = active_operation(config)
     return row[0] if row else None
+
+
+def _unique_keys(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("Duplicate JSON key")
+        value[key] = item
+    return value
+
+
+def switch_operation(data):
+    """Return the operation of the installer switch record, or None when there is none.
+
+    Accepts what ``infrastructure/installer_snapshot.read_record`` accepts as far as this
+    reader looks: an owner-only regular file in an owner-only directory, format 1 and a
+    canonical nonzero operation UUID. Raises ValueError or OSError for any other record.
+    """
+    from uuid import UUID
+
+    path = Path(data) / CONTROL / SWITCH_RECORD
+    if not os.path.lexists(path):
+        return None
+    folder = path.parent.lstat()
+    if (
+        not stat.S_ISDIR(folder.st_mode)
+        or folder.st_uid != os.geteuid()
+        or stat.S_IMODE(folder.st_mode) != 0o700
+    ):
+        raise ValueError("The installer switch directory is unsafe")
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise ValueError("The installer switch record is unsafe")
+        content = stream.read(SWITCH_RECORD_MAX_BYTES + 1)
+    if len(content) > SWITCH_RECORD_MAX_BYTES:
+        raise ValueError("The installer switch record is too large")
+    try:
+        value = json.loads(content.decode("utf-8"), object_pairs_hook=_unique_keys)
+    except RecursionError:
+        raise ValueError("The installer switch record is nested too deeply") from None
+    if not isinstance(value, dict) or type(value.get("format")) is not int or value["format"] != 1:
+        raise ValueError("Unsupported installer switch record format")
+    operation = value.get("operation")
+    if not isinstance(operation, str) or str(UUID(operation)) != operation or not UUID(operation).int:
+        raise ValueError("The installer switch record names no valid operation")
+    return operation
+
+
+def resume_host(config, *, contained):
+    """Start what the instance needs after a boot or Resume; return the exit code.
+
+    An open operation, or else a leftover switch record, gets its executor, which settles the
+    switch in either direction. No manager is started then: during a return it must stay
+    down. Otherwise the contained launcher starts the verified manager. When the journal or
+    the record cannot be read, the rest is still done and 1 is returned.
+    """
+    status = 0
+    try:
+        operation = active_id(config)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"The installation journal cannot be read: {error}", file=sys.stderr)
+        operation, status = None, 1
+    if operation:
+        launch(config, operation)
+        return status
+    try:
+        operation = switch_operation(config["data"])
+    except (OSError, ValueError) as error:
+        print(f"The installer switch record cannot be read: {error}", file=sys.stderr)
+        status = 1
+    if operation:
+        launch(config, operation)
+    elif contained:
+        # The initial setup hand-over is finished only from a readable state.
+        if not status and (Path(config["data"]) / CONTROL / "install-intent.json").is_file():
+            init_container(config, "candidate-init")
+        start_verified_manager(config)
+    return status
 
 
 def restore_initial_manager(config, operation_id):
@@ -555,7 +693,6 @@ def install_unit(data, config):
     control = data / CONTROL
     script = control / "host_bootstrap.py"
     unit = UNIT_DIR / f"dvt-bootstrap-{config['project']}.service"
-    atomic_write(script, Path(__file__).read_bytes())
     content = f"""[Unit]
 Description=DVT resume for {config["project"]}
 After=docker.service network-online.target
@@ -569,8 +706,12 @@ ExecStart=/usr/bin/python3 {script} resume --dir {data}
 [Install]
 WantedBy=multi-user.target
 """.encode()
+    # Both checks come before the script is written, so a refusal leaves it intact.
     if unit.exists() and unit.read_bytes() != content:
         raise ValueError("A different resume service already owns this project")
+    if os.path.lexists(control / LAUNCH_DIGEST):
+        raise ValueError("The saved launcher checks this script's digest; use host-launch.sh")
+    atomic_write(script, Path(__file__).read_bytes())
     if not unit.exists():
         atomic_write(unit, content, 0o644)
     command(["systemctl", "daemon-reload"])
@@ -1172,38 +1313,35 @@ def main():
             if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", path):
                 path = "/"
             print(key, path)
+        elif args.action == "resume":
+            return resume_host(load_host(safe_path(args.dir)), contained=args.contained)
         elif args.action != "bootstrap":
             config = load_host(safe_path(args.dir))
             operation = active_id(config)
-            if args.action == "resume":
-                if operation:
-                    launch(config, operation)
-                elif args.contained:
-                    if (Path(config["data"]) / CONTROL / "install-intent.json").is_file():
-                        init_container(config, "candidate-init")
-                    start_verified_manager(config)
-            else:
-                if not args.operation_id or args.operation_id != operation:
-                    raise ValueError("Select the active update operation with --operation-id")
-                if args.action == "restore-start":
-                    from uuid import UUID
+            if not args.operation_id or args.operation_id != operation:
+                raise ValueError("Select the active update operation with --operation-id")
+            if args.action == "restore-start":
+                from uuid import UUID
 
-                    marker = safe_path(
-                        Path(config["data"]) / STATE / "artifacts" / "staging" / str(UUID(operation))
-                        / "restored-data.json"
-                    )
-                    if not marker.is_file():
-                        raise ValueError("The selected operation has no prepared recovery data")
-                    for key in ("temporary", "backup"):
-                        safe_path(config[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
-                    if args.executor and args.executor != config["executor"]:
-                        check_image(args.executor)
-                        config = {**config, "executor": args.executor}
-                        atomic_write(
-                            Path(config["data"]) / CONTROL / "host.json", json.dumps(config).encode()
-                        )
+                marker = safe_path(
+                    Path(config["data"]) / STATE / "artifacts" / "staging" / str(UUID(operation))
+                    / "restored-data.json"
+                )
+                if not marker.is_file():
+                    raise ValueError("The selected operation has no prepared recovery data")
+                for key in ("temporary", "backup"):
+                    safe_path(config[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
+                executor = args.executor if args.executor != config["executor"] else None
+                if executor:
+                    check_image(executor)
+                    check_executor(executor)
+                # Inside the installer container there is no host systemd or /etc to write.
+                if not args.contained:
                     install_unit(Path(config["data"]), config)
-                launch(config, operation, f"candidate-{args.action}")
+                # Saved after every refusal, so a refused start leaves host.json unchanged.
+                if executor:
+                    config = set_executor(config, executor)
+            launch(config, operation, f"candidate-{args.action}")
         else:
             bootstrap_with_lock(args)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error) as error:

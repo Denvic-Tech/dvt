@@ -81,6 +81,11 @@ _JOURNAL_SIDECARS = ("-journal", "-wal", "-shm")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
+# The host launcher's files, in the order they are written: the script right before the digest
+# the saved host-launch.sh checks it against. A restore writes them after the other control
+# files, so current-manager comes before host.json as in select_installer.
+HOST_FILES = ("host.json", "launch-host.conf", "host_bootstrap.py", "launch-bootstrap.sha256")
+
 
 class SwitchState(StrEnum):
     SWITCHING = "switching"
@@ -572,6 +577,11 @@ def _restore_journal(source: Path, state: Path, digest: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _restore_order(name: str) -> tuple[int, str]:
+    """The other control files by name first, then HOST_FILES in their write order."""
+    return (HOST_FILES.index(name), "") if name in HOST_FILES else (-1, name)
+
+
 def _restore_files(control: Path, files: dict[str, tuple[bytes, int]]) -> None:
     present, directories = _walk(control)
     for name, path, _ in present:
@@ -586,7 +596,8 @@ def _restore_files(control: Path, files: dict[str, tuple[bytes, int]]) -> None:
                 raise
         else:
             sync_directory(directory.parent)
-    for name, (content, mode) in sorted(files.items()):
+    for name in sorted(files, key=_restore_order):
+        content, mode = files[name]
         parent = control
         for part in name.split("/")[:-1]:
             parent = parent / part
@@ -600,8 +611,13 @@ def _restore_files(control: Path, files: dict[str, tuple[bytes, int]]) -> None:
                 if not stat.S_ISDIR(info.st_mode):
                     raise SnapshotError(f"A restored control file needs a directory: {name}")
         target = parent / name.rsplit("/", 1)[-1]
-        if os.path.lexists(target) and not stat.S_ISREG(target.lstat().st_mode):
-            raise SnapshotError(f"A restored control file is blocked by another entry: {name}")
+        if os.path.lexists(target):
+            info = target.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise SnapshotError(f"A restored control file is blocked by another entry: {name}")
+            # An equal file is kept, so a repeated restore rewrites nothing.
+            if stat.S_IMODE(info.st_mode) == mode and _read_regular(target)[0] == content:
+                continue
         atomic_write(target, content, mode)
 
 

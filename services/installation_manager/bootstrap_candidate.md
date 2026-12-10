@@ -144,6 +144,11 @@ it finishes an interrupted switch or return, commits the switch after the update
 (the record moves to the history), or hands the operation to the other installer. An
 installer that is neither side of the recorded switch refuses and changes nothing.
 
+Once no operation, switch or executor runs, the committed release's installer points the host
+launcher files (`host.json`, `launch-host.conf`, the saved `host_bootstrap.py` and its digest)
+at itself: the executor after its final settle, admission before an update, and the manager
+in the background. See [host files after an update](recovery.md#host-files-after-an-update).
+
 Actions of the installer image that other installers and the host rely on:
 
 - `installer-info`: prints one JSON line with `format`, `version`, `kernels` and

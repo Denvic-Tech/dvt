@@ -162,6 +162,14 @@ PostgreSQL с закреплённым предыдущим комплектом
 и frozen gate перед запуском Compose. После успешной готовности прежних образов, воркеров,
 профилей, URL и защищённого мастера операция остаётся в `verifying`.
 
+From the saved launcher (`host-launch.sh restore-start <dir> --operation-id ID`) the step runs
+in the installer container and only starts the executor. A call of `host_bootstrap.py
+restore-start` with the host's Python installs the Python resume unit first; it is refused, with
+the saved script unchanged, when another resume unit owns the project or the instance has a
+saved launcher (`launch-bootstrap.sha256`). `--executor IMAGE` is accepted only when the image's
+`installer-info` lists kernel 1 and journal format 1; `host.json` names it only after every
+check has passed.
+
 Войдите прежним администратором DVT и подготовьте свежее значение access cookie. Команда
 запрашивает его без эха и проверяет аутентификацию, существующий проект, установленные расширения
 через локальный Gateway, а также отсутствие незавершённых задач в замороженной БД.
@@ -196,7 +204,15 @@ see [the installer step](bootstrap_candidate.md)). The Gateway reports this stag
   Resume repeats the step from its start.
 - **Interrupted switch or return.** The next executor start finishes it: Resume, any other
   action on the operation, or the host unit after a reboot. Nothing has to be repaired by
-  hand.
+  hand. An interrupted switch ends with a retryable `manager_unavailable` at `installer`;
+  when the action that finished it was a cancel, the operation is cancelled right after.
+- **Boot or Resume with a switch record left.** The host unit, `host-launch.sh resume` and
+  `installer-resume` start the executor of the active operation; with no active operation, a
+  record left in `.bootstrap/installer-switch/` gets the executor of its operation, which
+  finishes the switch or the return. No manager is started in either case. Only when neither
+  exists does the launcher start the manager (the Python unit starts nothing). When the
+  journal or the record cannot be read, the resume still starts a readable record's executor,
+  or else the launcher starts the manager, and it exits with status 1.
 - **Cancel before migration.** Cancelling the preparation, deferring the maintenance window
   or returning to the source after the backup puts the previous installer back from the
   snapshot: the manager container, the journal and the control files. The previous installer
@@ -204,9 +220,48 @@ see [the installer step](bootstrap_candidate.md)). The Gateway reports this stag
   `.bootstrap/installer-history/<operation_id>/` for support.
 - **New update while a switch is still open.** Admission answers `503` and starts the
   executor that closes the switch; repeat the request shortly.
+- **Manager start.** 60 seconds after it starts, the manager starts the executor that a boot
+  would start: the active operation's executor, unless that executor runs or holds its lock
+  or the operation stopped with a failure at its current stage (it then waits for Resume, so
+  a return that restarts the manager does not retry it); with no active operation, the
+  executor of a switch record that is left. A start that the boot unit, a hand-over or an
+  action already made is not repeated: all of them start the executor under `launch.lock`.
 - **After migration started** there is no installer return. Use the restore from a full
   copy on a clean host (above). A copy taken during such an update names the committed
   release's installer, so it restores with that release.
+
+### Host files after an update
+
+When nothing runs any more, the committed release's installer points the host launcher files
+at itself, in this order: `host.json` (`executor`, `manager`, `candidate`), line 2 of
+`launch-host.conf`, the saved `host_bootstrap.py` and `launch-bootstrap.sha256`. Only files
+that exist are written. `host-launch.sh`, `current-manager`, the release pin on line 6 of the
+conf and the resume unit are never changed. The take-over runs:
+
+- in the executor, after its final settle continued (a committed switch is archived first);
+- at update admission, before the update's executor is named; a refusal never blocks it;
+- in the manager, 30 seconds after start, then every 60 seconds until the files are current,
+  then every 10 minutes as a read-only comparison that refreshes only on a difference;
+- on `POST /api/operator/host-files/refresh` (paired operator only).
+
+Nothing is written while an operation is active, a switch record exists, the executor runs or
+holds its lock, or when `current-manager` or the running manager is not the committed
+release's installer. The saved script must be the launcher that the committed release
+published (the size and digest of the manifest's `bootstrap` and the staged `bootstrap.sh`).
+When no manifest naming this installer is found (baseline, adopted or local-image
+installations), the installer's own launcher is saved.
+
+`GET /api/operator/settings` shows the last result as `host_files` (`state`, `reason`,
+`checked_at`). `waiting` (`operation_active`, `switch_open`, `executor_running`, `busy`)
+clears by itself. `failed` names what to fix: `manager_mismatch` (the pointer or the running
+manager is not the committed installer, or Docker did not answer), `launcher_mismatch`,
+`manifest_unavailable`, `launch_config_invalid` (a host file has another owner, mode or
+layout; nothing was written), `switch_unreadable` or `write_failed`. After the fix, call the
+refresh endpoint or wait for the next pass.
+
+A crash between the script and its digest makes `host-launch.sh` stop with "The saved managed
+bootstrap failed its digest check". Docker restarts the manager regardless, and its first pass
+writes the digest; the refresh endpoint repairs it at once.
 
 ### Forced return
 

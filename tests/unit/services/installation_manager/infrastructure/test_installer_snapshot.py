@@ -25,6 +25,7 @@ from services.installation_manager.infrastructure import installer_snapshot
 from services.installation_manager.infrastructure.installer_snapshot import (
     FROZEN_REASONS,
     HISTORY_KEEP,
+    HOST_FILES,
     SnapshotError,
     SwitchInstaller,
     SwitchOutcome,
@@ -365,6 +366,34 @@ def test_snapshot_refuses_links_and_existing_snapshot_and_drops_partial_copies(d
     with pytest.raises(FileExistsError):
         take_snapshot(data, uuid4())
     assert sorted(path.name for path in switch.iterdir()) == ["snapshot"]
+
+
+def test_restore_writes_host_files_last_in_their_order_and_skips_equal_files(data, monkeypatch):
+    control = data / ".bootstrap"
+    for name in ("launch-host.conf", "host_bootstrap.py", "launch-bootstrap.sha256"):
+        _write(control / name, f"saved {name}".encode())
+    expected = _restorable(control)
+    take_snapshot(data, uuid4())
+    for name in (*HOST_FILES, "current-manager", "release-catalog/catalog.json"):
+        (control / name).write_bytes(b"newer")
+    (control / "host-launch.sh").chmod(0o755)  # A changed mode alone is restored too.
+    written = []
+    original = installer_snapshot.atomic_write
+
+    def record(path, content, mode=0o600):
+        written.append(path.relative_to(control).as_posix())
+        original(path, content, mode)
+
+    monkeypatch.setattr(installer_snapshot, "atomic_write", record)
+    restore_snapshot(data)
+
+    assert written == [
+        "current-manager", "host-launch.sh", "release-catalog/catalog.json", *HOST_FILES,
+    ]
+    assert _restorable(control) == expected
+    written.clear()
+    restore_snapshot(data)
+    assert written == []
 
 
 def test_snapshot_bytes_counts_the_journal_and_the_copied_files(data):
