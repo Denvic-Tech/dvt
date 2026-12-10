@@ -132,6 +132,8 @@ def test_apply_starts_roles_without_restarting_verified_migration(tmp_path, monk
         "legacy_job_id": str(operation_id), "source_version": "1.24.0-rc1",
         "source_revision": "0065", "target_version": "1.24.0",
     }))
+    # The installer reads only owner-only state files.
+    (tmp_path / importer.PLAN).chmod(0o600)
     started = []
     stages = []
 
@@ -182,6 +184,9 @@ def test_corrupt_backup_blocks_all_migration_on_resume(tmp_path, monkeypatch):
     }
     (tmp_path / importer.PLAN).write_bytes(canonical_json(saved))
     (tmp_path / "legacy-backup-layout.json").write_bytes(b"{}")
+    # The installer reads only owner-only state files.
+    (tmp_path / importer.PLAN).chmod(0o600)
+    (tmp_path / "legacy-backup-layout.json").chmod(0o600)
     checkpoints = []
     owner = SimpleNamespace(checkpoint=checkpoints.append)
     store = SimpleNamespace(get=lambda _: operation, claim=lambda _: nullcontext(owner))

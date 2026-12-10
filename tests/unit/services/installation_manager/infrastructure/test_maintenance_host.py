@@ -61,6 +61,8 @@ def test_legacy_supervisor_is_recognized_only_for_its_own_import_route(tmp_path,
 
     job_id = str(root)
     (tmp_path / "legacy-import.json").write_bytes(canonical_json({"legacy_job_id": job_id}))
+    # The installer reads only owner-only state files.
+    (tmp_path / "legacy-import.json").chmod(0o600)
     suffix = hashlib.sha256(f"dvt/{job_id}".encode()).hexdigest()[:24]
     container = {
         "Name": f"/dvt-legacy-handoff-{suffix}",

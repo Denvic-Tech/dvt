@@ -30,6 +30,9 @@ def _archive(path, members):
         for name, kind, value in members:
             member = tarfile.TarInfo(name)
             member.type = kind
+            if member.isdir():
+                # A directory without the search bit is readable by root only.
+                member.mode = 0o755
             if member.isfile():
                 member.size = len(value)
                 tar.addfile(member, io.BytesIO(value))
