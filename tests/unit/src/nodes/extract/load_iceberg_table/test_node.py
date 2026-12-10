@@ -28,6 +28,7 @@ from pyiceberg.types import (
 from core.types import DataFrameMetadata
 from src.node_dsl import IcebergConnectionRecord
 from src.nodes.extract.load_iceberg_table import LoadIcebergTable
+from src.node_dsl.runtime.integrations.iceberg import catalog as iceberg_catalog
 from src.nodes.extract.load_iceberg_table import reader
 
 BIG = 2**60 + 1
@@ -48,7 +49,7 @@ def catalog_properties(tmp_path) -> dict:
 
 @pytest.fixture
 def catalog(catalog_properties) -> SqlCatalog:
-    with reader.open_catalog(catalog_properties, {}) as created:
+    with iceberg_catalog.open_catalog(catalog_properties, {}) as created:
         created.create_namespace("sales")
     catalog = SqlCatalog(
         "default",
@@ -300,7 +301,7 @@ def test_partition_spec_survives_pickling_for_process_schedulers(catalog, catalo
         table_metadata=table.metadata,
         io_properties=dict(table.io.properties),
         projected_schema=scan.projection(),
-        row_filter=reader.parse_filter("id > 1"),
+        row_filter=iceberg_catalog.parse_filter("id > 1"),
         target_schema=reader.target_arrow_schema(scan.projection(), None),
     )
 

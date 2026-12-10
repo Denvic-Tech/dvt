@@ -6,6 +6,8 @@ from core.types import Column, DataFrameMetadata, DataType
 from src.node_dsl import DFOutputBaseNode, IcebergConnectionRecord, InputField, OutputField
 from src.node_dsl.types import NodeMetadata
 
+from src.node_dsl.runtime.integrations.iceberg import catalog as iceberg_catalog
+
 from . import reader
 
 
@@ -68,8 +70,8 @@ class LoadIcebergTable(DFOutputBaseNode):
         return list(self.usecols) if self.usecols is not None else None
 
     def _read(self) -> dd.DataFrame:
-        row_filter = reader.parse_filter(self.row_filter)
-        with reader.open_catalog(self.connection.properties, self.connection.secrets) as catalog:
+        row_filter = iceberg_catalog.parse_filter(self.row_filter)
+        with iceberg_catalog.open_catalog(self.connection.properties, self.connection.secrets) as catalog:
             table = catalog.load_table(self.table)
             # Planning stays inside the catalog context: REST catalogs may plan on the server.
             return reader.build_dataframe(
@@ -91,9 +93,9 @@ class LoadIcebergTable(DFOutputBaseNode):
     def infer_metadata(self) -> NodeMetadata:
         """Build column metadata from the table schema without planning data files."""
         try:
-            row_filter = reader.parse_filter(self.row_filter)
+            row_filter = iceberg_catalog.parse_filter(self.row_filter)
             usecols = self._usecols()
-            with reader.open_catalog(self.connection.properties, self.connection.secrets) as catalog:
+            with iceberg_catalog.open_catalog(self.connection.properties, self.connection.secrets) as catalog:
                 table = catalog.load_table(self.table)
                 schema = reader.validate_scan(
                     table,

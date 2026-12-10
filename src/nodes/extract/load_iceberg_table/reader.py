@@ -8,20 +8,14 @@ from the table snapshot.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import dask.dataframe as dd
 import pandas as pd
 import pyarrow as pa
-from db_connection.connectors.iceberg import (
-    build_iceberg_catalog_properties,
-    resolve_iceberg_catalog_properties,
-)
-from pyiceberg.expressions import AlwaysTrue, BooleanExpression
-from pyiceberg.expressions.parser import parse as parse_row_filter
+from pyiceberg.expressions import BooleanExpression
 from pyiceberg.expressions.visitors import bind
 from pyiceberg.io import load_file_io
 from pyiceberg.io.pyarrow import ArrowScan, schema_to_pyarrow
@@ -83,42 +77,6 @@ class FileGroup:
                 for task in self.tasks
             ),
         )
-
-
-def _plain_mapping(value: Any) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="python")
-    return dict(value)
-
-
-@contextmanager
-def open_catalog(properties: Any, secrets: Any) -> Iterator[Any]:
-    """Create the pyiceberg catalog described by a stored Iceberg connection."""
-    raw_properties = _plain_mapping(properties)
-    catalog_props = resolve_iceberg_catalog_properties(raw_properties)
-    config = build_iceberg_catalog_properties(raw_properties, _plain_mapping(secrets))
-    if catalog_props.catalog_type == "sql":
-        from pyiceberg.catalog.sql import SqlCatalog as catalog_class
-    else:
-        from pyiceberg.catalog.rest import RestCatalog as catalog_class
-    # The class is instantiated directly, as db-connection does, so ~/.pyiceberg.yaml and
-    # PYICEBERG_* environment variables never change a stored connection.
-    catalog = catalog_class(catalog_props.catalog_name, **config)
-    try:
-        yield catalog
-    finally:
-        catalog.close()
-
-
-def parse_filter(row_filter: str | None) -> BooleanExpression:
-    if row_filter is None or not row_filter.strip():
-        return AlwaysTrue()
-    try:
-        return parse_row_filter(row_filter)
-    except Exception as exc:
-        raise ValueError(f"Invalid Iceberg row_filter {row_filter!r}: {exc}") from exc
 
 
 def validate_scan(
