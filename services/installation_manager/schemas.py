@@ -12,6 +12,7 @@ class InstallRequest(BaseModel):
     grpc_token: str = ""
     fernet_key: str = ""
     ai_mcp_enabled: bool = False
+    # Sent by older installer screens; accepted and ignored (the secret is no longer used).
     ai_mcp_internal_secret: str = ""
     external_port: str = "80"
     task_workers_count: int = Field(default=1, ge=1)
@@ -20,6 +21,7 @@ class InstallRequest(BaseModel):
 class UpdateRequest(BaseModel):
     version: str = Field(min_length=1)
     ai_mcp_enabled: bool | None = None
+    # Sent by older installer screens; accepted and ignored (the secret is no longer used).
     ai_mcp_internal_secret: str = ""
 
 

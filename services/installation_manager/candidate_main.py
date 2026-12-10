@@ -12,16 +12,45 @@ from uuid import UUID
 import uvicorn
 
 from .application.application_apply import ApplicationApply
+from .application.host_takeover import after_executor
+from .application.installer_step import (
+    InstallerSwitchError,
+    Settle,
+    force_return,
+    settle_files,
+    settle_journal,
+)
+from .application.legacy_import import PLAN as LEGACY_IMPORT, return_to_legacy
 from .application.maintenance_backup import MaintenanceBackup
 from .application.recovery import cancel_preparation
 from .application.restore_runtime import RestoreRuntime
 from .candidate_api import create_app
 from .candidate_auth import CandidateAuth
 from .candidate_executor import _probe, execute
-from .domain.operation_state import InstanceIdentity
-from .host_bootstrap import CONTROL, atomic_write, load_host
+from .domain.operation_state import ArtifactKind, InstanceIdentity, OwnershipConflict
+from .host_bootstrap import (
+    CONTROL,
+    atomic_write,
+    launch_after_executor,
+    load_host,
+    resume_host,
+)
+from .infrastructure.installer_snapshot import UnreadableSwitchRecord, read_record
 from .infrastructure.operation_files import _require_regular_file
 from .infrastructure.operation_store import FORMAT_VERSION, OperationStore
+
+# Actions that run as the operation's executor. Each settles the installer switch before it
+# opens the journal, which may be the other installer's, and again when it ends.
+EXECUTOR_ACTIONS = frozenset({
+    "candidate-executor",
+    "candidate-cancel-preparation",
+    "candidate-recover-manager",
+    "candidate-return-to-source",
+    "candidate-restore-start",
+    "candidate-maintenance",
+    "candidate-maintenance-extend",
+    "candidate-maintenance-defer",
+})
 
 
 def _store(config: dict) -> OperationStore:
@@ -77,9 +106,91 @@ def _tls(directory: Path) -> dict[str, str]:
     raise ValueError("The localhost certificate could not complete a TLS handshake")
 
 
+def _execute_action(
+    action: str, config: dict, store: OperationStore, operation_id: UUID,
+) -> Settle | None:
+    """Run one executor action; return Settle.STOP when it must not be settled again."""
+    if action == "candidate-executor":
+        return execute(config, store, operation_id)
+    if action == "candidate-cancel-preparation":
+        cancel_preparation(config, store, operation_id)
+    elif action == "candidate-recover-manager":
+        ApplicationApply(store, config, _probe).recover_manager(operation_id)
+    elif action == "candidate-return-to-source":
+        directory = store.artifact_path(ArtifactKind.STAGING, operation_id)
+        if (directory / LEGACY_IMPORT).is_file():
+            return_to_legacy(config, store, operation_id)
+        else:
+            ApplicationApply(store, config, _probe).return_to_source(operation_id)
+    elif action == "candidate-restore-start":
+        RestoreRuntime(store, config, _probe).execute(operation_id, authorize=True)
+    else:
+        MaintenanceBackup(store, config).execute(
+            operation_id,
+            confirm=action == "candidate-maintenance",
+            extend=action == "candidate-maintenance-extend",
+            defer=action == "candidate-maintenance-defer",
+        )
+        # A deferral ended before migration: the settle returns to the previous installer.
+        if settle_journal(config, store) is Settle.STOP:
+            return Settle.STOP
+        operation = store.get(operation_id)
+        if operation is not None and operation.observation.backup_id == operation.id:
+            return execute(config, store, operation.id)
+    return None
+
+
+def _run_executor(action: str, config: dict, operation_id: UUID) -> None:
+    # The journal may belong to the other installer until the files are settled, so the
+    # store is opened only after settle_files.
+    if settle_files(config) is Settle.STOP:
+        return
+    store = _store(config)
+    if settle_journal(config, store) is Settle.STOP and not (
+        # This installer just finished the return of an interrupted switch and recorded its
+        # outcome, so the operation is its own again and still before preparation. A cancel
+        # the operator sent is carried out; any other action waits for the next request.
+        action == "candidate-cancel-preparation"
+        and read_record(Path(config["data"])) is None
+    ):
+        return
+    if (
+        _execute_action(action, config, store, operation_id) is not Settle.STOP
+        # Performs a return decided during the action and the commit after success.
+        and settle_journal(config, store) is Settle.CONTINUE
+    ):
+        # No switch is open now; the committed installer takes over the host files.
+        after_executor(config, store)
+
+
+def _resume(config: dict) -> None:
+    """Start the executor that the host needs at boot; the executor settles any switch.
+
+    The same decision as the host launcher's ``resume``: the journal is read with plain SQL
+    only, because it may be another installer's.
+    """
+    if resume_host(config, contained=True):
+        raise SystemExit(1)
+
+
+def _force_return(config: dict) -> None:
+    try:
+        force_return(config)
+    except (InstallerSwitchError, UnreadableSwitchRecord, OwnershipConflict) as error:
+        message = " ".join(str(error).split()) or type(error).__name__
+        sys.stderr.write(f"The forced installer return was refused: {message}\n")
+        raise SystemExit(1) from None
+
+
 def run(action: str, data: Path, operation_id: str | None = None) -> None:
     os.umask(0o077)
     config = load_host(data)
+    if action == "installer-resume":
+        _resume(config)
+        return
+    if action == "installer-force-return":
+        _force_return(config)
+        return
     directory = data / CONTROL
     tls = {}
     if (
@@ -96,6 +207,9 @@ def run(action: str, data: Path, operation_id: str | None = None) -> None:
             if not (directory / name).exists():
                 atomic_write(directory / name, contents)
         return
+    if action in EXECUTOR_ACTIONS and operation_id is not None:
+        _run_executor(action, config, UUID(operation_id))
+        return
     store = _store(config)
     if action in {"candidate-inspect", "candidate-inspect-wizard"}:
         CandidateAuth(config)
@@ -103,27 +217,8 @@ def run(action: str, data: Path, operation_id: str | None = None) -> None:
         return
     if action == "candidate-pair":
         sys.stdout.write(CandidateAuth(config).issue_pairing() + "\n")
-    elif action == "candidate-executor" and operation_id is not None:
-        execute(config, store, UUID(operation_id))
-    elif action == "candidate-cancel-preparation" and operation_id is not None:
-        cancel_preparation(store, UUID(operation_id))
-    elif action == "candidate-recover-manager" and operation_id is not None:
-        ApplicationApply(store, config, _probe).recover_manager(UUID(operation_id))
-    elif action == "candidate-return-to-source" and operation_id is not None:
-        ApplicationApply(store, config, _probe).return_to_source(UUID(operation_id))
-    elif action == "candidate-restore-start" and operation_id is not None:
-        RestoreRuntime(store, config, _probe).execute(UUID(operation_id), authorize=True)
-    elif action in {"candidate-maintenance", "candidate-maintenance-extend",
-                    "candidate-maintenance-defer"} and operation_id is not None:
-        MaintenanceBackup(store, config).execute(
-            UUID(operation_id),
-            confirm=action == "candidate-maintenance",
-            extend=action == "candidate-maintenance-extend",
-            defer=action == "candidate-maintenance-defer",
-        )
-        operation = store.get(UUID(operation_id))
-        if operation is not None and operation.observation.backup_id == operation.id:
-            execute(config, store, operation.id)
+    elif action == "candidate-executor-handoff" and operation_id is not None:
+        launch_after_executor(config, str(UUID(operation_id)))
     elif action == "candidate-web":
         path = Path(os.environ.get("UPDATE_SERVICE_STATIC_DIR", "/static"))
         app = create_app(config, store, path)

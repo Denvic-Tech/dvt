@@ -169,9 +169,9 @@ def issue_receipt(
         for case_id, case in run["cases"].items():
             if case_id != "AT-01" and case == pending_case(case_id):
                 continue
-            if case_id in {"AT-06", "AT-10"} and (
-                "dvt-ai-mcp" not in images or run["images"] != images
-            ):
+            # A release whose Gateway serves MCP has no separate image; one with the MCP
+            # container needs it for the update and settings cases.
+            if case_id in {"AT-06", "AT-10"} and run["images"] != images:
                 raise ValueError(f"{case_id} requires the signed AI MCP profile")
             check_case(case_id, case, evidence_dir, run["vm"], release)
             covered_cases.add(case_id)

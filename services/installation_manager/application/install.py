@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -80,20 +81,10 @@ class InstallUseCase:
             or domain.generate_fernet_key()
         )
         domain.populate_install_auth_secrets(cfg, existing)
-        cfg.ai_mcp_internal_secret = (
-            cfg.ai_mcp_internal_secret.strip()
-            or existing.get("DVT_AI_MCP_INTERNAL_SECRET", "")
-        )
-        if cfg.ai_mcp_enabled and not cfg.ai_mcp_internal_secret:
-            cfg.ai_mcp_internal_secret = domain.generate_password()
         if not domain.is_valid_fernet_key(cfg.fernet_key):
             raise ValueError(
                 "Некорректный формат Fernet-ключа (ожидается 43 url-safe base64 символа и '=')"
             )
-        domain.validate_ai_mcp_secret(
-            cfg.ai_mcp_internal_secret,
-            enabled=cfg.ai_mcp_enabled,
-        )
 
     # ---------- Выполнение ----------
 
@@ -160,7 +151,14 @@ class InstallUseCase:
         return instance_id
 
     def _write_env(self, job: Job, cfg: InstallConfig) -> str:
-        self._lib.write_env_text(domain.render_env_file(cfg), backup=True)
+        # A saved MCP secret and profile stay for a rollback to a release that still uses them.
+        kept = {
+            key: value
+            for key, value in self._lib.read_env().items()
+            if key in ("DVT_AI_MCP_INTERNAL_SECRET", "COMPOSE_PROFILES")
+        }
+        content = domain.update_env_values(domain.render_env_file(cfg), kept)
+        self._lib.write_env_text(content, backup=True)
         job.log(f"✅ Конфигурация записана в {self._settings.lib_dir_host}/.env")
         return f"{self._settings.lib_dir_host}/.env"
 
@@ -172,6 +170,11 @@ class InstallUseCase:
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             raise StepError(f"Не удалось скачать docker-compose.yaml: {exc}") from exc
+        domain.check_ai_mcp_for_release(
+            domain.parse_compose_services(resp.text),
+            self._lib.read_env(),
+            enabled=cfg.ai_mcp_enabled,
+        )
         self._lib.write_compose(resp.text, backup=True)
         job.log("✅ docker-compose.yaml сохранён")
         return url
@@ -184,25 +187,8 @@ class InstallUseCase:
         return self._settings.network_name
 
     def _compose_up(self, job: Job, cfg: InstallConfig) -> str:
-        if not cfg.ai_mcp_enabled:
-            job.log("⚙️ AI MCP выключен: удаление ранее запущенного контейнера, если он существует")
-            for cleanup_command in (
-                ["stop", "dvt-ai-mcp"],
-                ["rm", "-f", "dvt-ai-mcp"],
-            ):
-                cleanup_result = self._docker.compose(
-                    project_name=cfg.project_name,
-                    compose_files=[self._lib.compose_path],
-                    command=cleanup_command,
-                    on_line=job.log,
-                    env_file=self._lib.env_path,
-                )
-                if not cleanup_result.ok:
-                    raise StepError(
-                        "Не удалось остановить выключенный сервис dvt-ai-mcp. "
-                        "Проверьте Docker и повторите установку."
-                    )
-
+        for key in domain.INSTALLER_ENV_COPIES:
+            os.environ.pop(key, None)  # the saved .env decides
         command = [
             "up",
             "-d",

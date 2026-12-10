@@ -47,6 +47,7 @@ from ..infrastructure.application_host import (
     ApplyError,
     ComposeApplicationHost,
 )
+from ..infrastructure.installer_snapshot import committed_images, switched_installer
 from ..infrastructure.maintenance_archive import verify_copy
 from ..infrastructure.maintenance_database import confirm_return_to_source_sql, frozen_sql
 from ..infrastructure.maintenance_host import PG_TARGET, ComposeMaintenanceHost
@@ -73,6 +74,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker, _compose_value
@@ -287,7 +289,10 @@ class ApplicationApply:
 
         values = load_config(self.store, operation.request.config_id)
         values.pop("DVT_ALLOW_PRERELEASE", None)
-        env, profiles = effective_config(values, identity, operation.request, release.version)
+        env, profiles = effective_config(
+            values, identity, operation.request, release.version,
+            container_mcp=mcp_container(distribution.images),
+        )
         if tuple(plan["profiles"]) != profiles or any(
             profile not in release.environment.profiles for profile in profiles
         ):
@@ -367,7 +372,13 @@ class ApplicationApply:
         host = ComposeMaintenanceHost(self.config, operation.id, saved["source_images"])
         verify_copy(
             safe_path(self.config["backup"]) / str(operation.id),
-            {"format_version": 1, **saved},
+            # The copy names the committed installer; see MaintenanceBackup.
+            {
+                "format_version": 1, **saved,
+                "source_images": committed_images(
+                    Path(self.config["data"]), saved["source_images"],
+                ),
+            },
             host,
             pg,
         )
@@ -531,6 +542,9 @@ class ApplicationApply:
         atomic_write(current, source.encode())
 
     def return_to_source(self, operation_id: UUID) -> None:
+        # The installer step imports the preparation modules, which import this one.
+        from .installer_step import end_before_migration
+
         with contextlib.suppress(OwnershipConflict), self.store.claim(operation_id) as owner:
             operation = self.store.get(operation_id)
             if (
@@ -548,7 +562,8 @@ class ApplicationApply:
                     Checkpoint(operation.stage, CheckpointOutcome.RETRYABLE_ERROR, reason)
                 )
             else:
-                owner.checkpoint(Checkpoint(OperationStage.CANCELLED, CheckpointOutcome.VERIFIED))
+                # After an installer switch the caller's settle performs the installer return.
+                end_before_migration(self.config, self.store, owner, operation)
 
     def _return_before_migration(self, operation: Operation) -> None:
         directory = artifact_directory(self.store, ArtifactKind.STAGING, operation.id)
@@ -571,20 +586,26 @@ class ApplicationApply:
         data = Path(self.config["data"])
         compose = _artifact(data / "docker-compose.yaml", 8 * COMPOSE_LIMIT)
         prior = strict_json(_artifact(data / CONTROL / "current-release.json"))
+        source = {name: image for name, image in prior["images"].items() if name != "migrate"}
+        # After a committed installer switch the target release's installer runs as the manager.
+        if (installer := switched_installer(data)) is not None:
+            source["installation_manager"] = installer
         if (
             prior["instance"] != str(operation.instance_id)
             or prior["manifest_digest"] != operation.observation.source_digest
             or prior["revision"] != operation.observation.source_revision
             or prior["compose_digest"] != digest_of(compose)
             or prior["config_digest"] != digest_of(_artifact(data / ".env"))
-            or {name: image for name, image in prior["images"].items() if name != "migrate"}
-            != saved["source_images"]
+            or source != saved["source_images"]
         ):
             raise ApplyError(FailureReason.INVALID_PACKAGE, "The working source changed")
         deadline = Deadline(RetryPolicy(), Path(self.config["temporary"]))
         model = _compose_value(strict_json(compose))
         host = ComposeApplicationHost(self.config, directory, model, {
-            "services": prior["images"], "profiles": prior["profiles"], "platform": plan["platform"],
+            # The readiness check below compares the running containers with these images, and
+            # the manager that runs until the installer return is the one named in ``source``.
+            "services": {**prior["images"], **source},
+            "profiles": prior["profiles"], "platform": plan["platform"],
             "observed_images": saved["source_images"],
         }, deadline)
         host.bind_images()
@@ -790,6 +811,10 @@ class ApplicationApply:
                                 logger.warning(
                                     "Compose did not confirm startup of the one-shot migrator"
                                 )
+                            # Compose recreates PostgreSQL together with the migrator when the
+                            # release changed its service definition, so the container confirmed
+                            # above may be gone. The receipt check compares the database identity.
+                            pg = host.wait_for_database()
                         host.wait_for_migration(pg, context_text)
                     self._support(host, directory, MigrationState.TARGET_CONFIRMED)
                     owner.checkpoint(

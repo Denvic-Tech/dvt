@@ -10,32 +10,29 @@ from typing import Annotated, Literal, Self
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from ..kernel import (
+    IMAGE_REFERENCE_MAX_LENGTH,
+    IMAGE_REFERENCE_PATTERN,
+    RELEASE_ID_PATTERN,
+    VERSION_PATTERN,
+)
 from .operation_state import FailureReason
 
 Digest = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
-ReleaseId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$")]
-VersionText = Annotated[
-    str, StringConstraints(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+(?:-?rc[1-9][0-9]*)?$")
-]
+ReleaseId = Annotated[str, StringConstraints(pattern=RELEASE_ID_PATTERN)]
+VersionText = Annotated[str, StringConstraints(pattern=VERSION_PATTERN)]
 Revision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{4,32}$")]
 Platform = Annotated[str, StringConstraints(pattern=r"^linux/(amd64|arm64)$")]
 ServiceName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
 ImageReference = Annotated[
     str,
-    StringConstraints(
-        max_length=320,
-        pattern=(
-            r"^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?"
-            r"(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)+@sha256:[0-9a-f]{64}$"
-        ),
-    ),
+    StringConstraints(max_length=IMAGE_REFERENCE_MAX_LENGTH, pattern=IMAGE_REFERENCE_PATTERN),
 ]
 GitSHA = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Signature = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{128}$")]
 PublicKey = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-UtcDate = Annotated[
-    str, StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-]
+UTC_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+UtcDate = Annotated[str, StringConstraints(pattern=UTC_DATE_PATTERN)]
 Positive = Annotated[int, Field(gt=0)]
 NonNegative = Annotated[int, Field(ge=0)]
 REQUIRED_SERVICES = frozenset(
@@ -63,17 +60,35 @@ class StagingError(RuntimeError):
         super().__init__(f"{problem}. {action}")
 
 
+class InstallerTooOld(StagingError):
+    """The release requires an installer newer than the one that would start it."""
+
+    def __init__(self, install_first: str) -> None:
+        self.install_first = install_first
+        super().__init__(
+            FailureReason.INCOMPATIBLE_RELEASE,
+            f"This release requires DVT installer {install_first} or newer",
+            f"Install DVT {install_first} first",
+        )
+
+
 class WireModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class FileDescriptor(WireModel):
+class TolerantWireModel(BaseModel):
+    """A signed or published document that a newer producer may extend with new fields."""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+
+class FileDescriptor(TolerantWireModel):
     url: Annotated[str, StringConstraints(min_length=1, max_length=2048)]
     digest: Digest
     size: Annotated[int, Field(gt=0, le=4 * 1024 * 1024)]
 
 
-class ImageDescriptor(WireModel):
+class ImageDescriptor(TolerantWireModel):
     reference: ImageReference
     compressed_bytes: Positive
     unpacked_bytes: Positive
@@ -87,7 +102,7 @@ class ImageDescriptor(WireModel):
         return self
 
 
-class ResourceProfile(WireModel):
+class ResourceProfile(TolerantWireModel):
     min_cpus: Positive
     min_ram_bytes: Positive
     docker_reserve_bytes: NonNegative
@@ -97,7 +112,7 @@ class ResourceProfile(WireModel):
     max_task_workers: Positive
 
 
-class Environment(WireModel):
+class Environment(TolerantWireModel):
     distributions: dict[str, Annotated[list[str], Field(min_length=1)]]
     min_docker: VersionText
     min_compose: VersionText
@@ -106,21 +121,21 @@ class Environment(WireModel):
     profiles: dict[Literal["ai-mcp"], ResourceProfile]
 
 
-class Compatibility(WireModel):
+class Compatibility(TolerantWireModel):
     manager_version: VersionText
     executor_version: VersionText
     minimum_preparer_version: VersionText
     journal_format: Literal[1]
 
 
-class IncomingTransition(WireModel):
+class IncomingTransition(TolerantWireModel):
     version: VersionText
     revision: Revision
     migration: Literal["from_revision", "none"]
     rollback: Literal["restore_backup", "compatible_apps"]
 
 
-class Schema(WireModel):
+class Schema(TolerantWireModel):
     target_revision: Revision
     initial_install: bool
     from_releases: list[IncomingTransition]
@@ -145,7 +160,7 @@ class Schema(WireModel):
         return self
 
 
-class PlatformRelease(WireModel):
+class PlatformRelease(TolerantWireModel):
     compose: FileDescriptor
     bootstrap: FileDescriptor
     images: Annotated[dict[ServiceName, ImageDescriptor], Field(min_length=1, max_length=128)]
@@ -163,7 +178,7 @@ class PlatformRelease(WireModel):
         return self
 
 
-class ReleaseManifest(WireModel):
+class ReleaseManifest(TolerantWireModel):
     format_version: Literal[1]
     release_id: ReleaseId
     version: VersionText
@@ -191,7 +206,7 @@ class ReleaseManifest(WireModel):
         return self
 
 
-class SigningKey(WireModel):
+class SigningKey(TolerantWireModel):
     root_id: ReleaseId
     key_id: ReleaseId
     public_key: PublicKey
@@ -199,7 +214,7 @@ class SigningKey(WireModel):
     valid_until: UtcDate
 
 
-class SignedRelease(WireModel):
+class SignedRelease(TolerantWireModel):
     payload: ReleaseManifest
     signing_key: SigningKey
     key_signature: Signature

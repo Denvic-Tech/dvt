@@ -5,15 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from subprocess import SubprocessError
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from core.operator_contract import (
     ActionConfirmation,
@@ -25,6 +26,7 @@ from core.operator_contract import (
     UpdateRequest,
 )
 
+from .application import host_takeover
 from .application.first_install import (
     INTENT,
     MAX_INTENT_BYTES,
@@ -46,7 +48,8 @@ from .domain.operation_state import (
     OwnershipConflict,
 )
 from .domain.release_manifest import StagingError, canonical_json, strict_json
-from .host_bootstrap import CONTROL, atomic_write
+from .host_bootstrap import CONTROL, atomic_write, launch, select_installer
+from .infrastructure.installer_snapshot import UnreadableSwitchRecord, read_record
 from .infrastructure.operation_files import executor_lock
 from .infrastructure.staging_artifacts import read_artifact, save_config, write_artifact
 from .infrastructure.staging_commands import Deadline, RetryPolicy
@@ -54,6 +57,22 @@ from .infrastructure.staging_docker import StagingDocker
 
 Admission = Annotated[InstallRequest | UpdateRequest, Field(discriminator="kind")]
 LIMIT = 256 * 1024
+
+
+class HostFilesStatus(BaseModel):
+    """Whether the host launcher files name the committed release's installer."""
+
+    state: Literal["current", "waiting", "failed", "not_applicable"]
+    reason: Literal[
+        "operation_active", "switch_open", "executor_running", "busy", "manager_mismatch",
+        "manifest_unavailable", "launcher_mismatch", "launch_config_invalid",
+        "switch_unreadable", "write_failed",
+    ] | None = None
+    checked_at: datetime
+
+    @classmethod
+    def of(cls, result: host_takeover.HostFiles) -> HostFilesStatus:
+        return cls(state=result.state.value, reason=result.reason, checked_at=result.checked_at)
 
 
 class InstallerStatus(BaseModel):
@@ -68,6 +87,7 @@ class InstallerStatus(BaseModel):
     initial_release_version: str | None = None
     setup_operation_id: UUID | None
     ui_version: str
+    host_files: HostFilesStatus | None = None
 
 
 def _conflict(operation_id: UUID) -> HTTPException:
@@ -79,9 +99,29 @@ def _conflict(operation_id: UUID) -> HTTPException:
 
 def _marker(store, operation):
     if not is_online(store, operation):
-        return None
+        path = store.artifact_path(ArtifactKind.STAGING, operation.id) / "legacy-import.json"
+        raw = read_artifact(path, LIMIT)
+        if raw is None:
+            return None
+        imported = strict_json(raw)
+        return {"kind": "update", "version": imported["target_version"],
+                "manifest_digest": imported["target_manifest_digest"]}
     path = store.artifact_path(ArtifactKind.CONFIG, operation.request.config_id)
     return strict_json(read_artifact(path / "operator.json", MAX_INTENT_BYTES))
+
+
+def _gateway_stages(value):
+    """Report the installer step as preparation: a Gateway's contract may predate the stage."""
+    if isinstance(value, dict):
+        return {
+            key: OperationStage.PREPARING.value
+            if key in {"stage", "previous_stage"} and item == OperationStage.INSTALLER.value
+            else _gateway_stages(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_gateway_stages(item) for item in value]
+    return value
 
 
 def _plan(store, operation) -> OperationPlan | None:
@@ -143,27 +183,68 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                 (control / INTENT).unlink(missing_ok=True)
                 return
 
+    async def keep_host_files():
+        delay = host_takeover.FIRST_PASS_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            previous = host_files["status"]
+            try:
+                result = await asyncio.to_thread(
+                    host_takeover.manager_pass, config, store, previous,
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("The host-file check failed")
+                result = None
+            else:
+                host_files["status"] = result
+                if result.state is host_takeover.HostFilesState.FAILED and (
+                    previous is None or (previous.state, previous.reason)
+                    != (result.state, result.reason)
+                ):
+                    logging.getLogger(__name__).warning(
+                        "The host files were not refreshed: %s", result.reason,
+                    )
+            delay = host_takeover.next_delay(result)
+
+    async def resume_at_start():
+        await asyncio.sleep(host_takeover.RESUME_SECONDS)
+        try:
+            await asyncio.to_thread(host_takeover.manager_start, config, store)
+        except Exception:
+            logging.getLogger(__name__).exception("The executor check at manager start failed")
+
     @asynccontextmanager
     async def lifespan(_app):
-        task = None
-        if not config.get("wizard_temporary") and (control / INTENT).is_file():
-            task = asyncio.create_task(finish_first_install())
+        tasks = []
+        if not config.get("wizard_temporary"):
+            if (control / INTENT).is_file():
+                tasks.append(asyncio.create_task(finish_first_install()))
+            tasks.append(asyncio.create_task(keep_host_files()))
+            tasks.append(asyncio.create_task(resume_at_start()))
         try:
             yield
         finally:
-            if task is not None:
+            for task in tasks:
                 task.cancel()
+            for task in tasks:
                 with suppress(asyncio.CancelledError):
                     await task
 
     router = APIRouter(prefix="/api/operator", lifespan=lifespan)
     directory = Path(config["data"])
     control = directory / CONTROL
+    # The last host-file take-over or check; computed only by its own callers.
+    host_files: dict[str, host_takeover.HostFiles | None] = {"status": None}
     operator = [Depends(auth.operator_or_gateway)]
     paired = [Depends(auth.require_operator)]
     gateway = [Depends(auth.require_gateway)]
     index = static_dir / "index.html" if static_dir else None
     version = sha256(index.read_bytes()).hexdigest() if index and index.is_file() else "bootstrap"
+
+    def reply(request: Request, value):
+        if not getattr(request.state, "gateway_operator", False):
+            return value
+        return _gateway_stages(TypeAdapter(Any).dump_python(value, mode="json"))
 
     def scoped(request: Request, operation):
         if getattr(request.state, "gateway_operator", False) and (
@@ -173,7 +254,7 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
         return operation
 
     def lookup(request: Request, operation_id: UUID):
-        operation = store.get(operation_id)
+        operation = store.current_step(operation_id)
         if operation is None:
             raise HTTPException(404, "Unknown operation")
         return scoped(request, operation)
@@ -192,21 +273,25 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                 actions = [Action.RESTORE_START]
         if (
             marker and Action.CANCEL_PREPARATION in actions
-            and operation.stage in {OperationStage.ADMITTED, OperationStage.PREPARING}
+            and operation.stage in {
+                OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+            }
         ):
             actions = [Action.RESUME, *actions]
         if actions and store.executor_busy():
             actions = []
         plan = _plan(store, operation)
+        root = store.get(store.route_root(operation.id))
         return OperationView(
-            id=operation.id, kind=operation.request.kind,
+            id=root.id, kind=operation.request.kind,
             version=(
                 marker["version"] if marker else
                 plan.target_version if plan else operation.request.release.release_id
             ),
-            manifest_digest=operation.request.release.manifest_digest, stage=operation.stage,
+            manifest_digest=marker["manifest_digest"] if marker else operation.request.release.manifest_digest,
+            stage=operation.stage,
             failure=failure, actions=actions, plan=plan,
-            created_at=operation.admitted_at, finished_at=operation.finished_at,
+            created_at=root.admitted_at, finished_at=operation.finished_at,
         )
 
     def install_operation(operation_id: UUID):
@@ -250,13 +335,46 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
             setup_required=requires_setup,
             setup_operation_id=operation.id if requires_setup else None,
             ui_version=version,
+            host_files=HostFilesStatus.of(host_files["status"]) if host_files["status"] else None,
         )
+
+    @router.post("/host-files/refresh", dependencies=paired)
+    def refresh_host_files() -> HostFilesStatus:
+        result = host_takeover.take_over(config, store, caller=host_takeover.Caller.MANAGER)
+        host_files["status"] = result
+        return HostFilesStatus.of(result)
 
     @router.post("/operations", status_code=202, dependencies=operator)
     def admit(
         request: Request, payload: Admission, key: Annotated[str, Header(alias="Idempotency-Key")],
     ) -> OperationView:
-        return admit_operation(payload, key, getattr(request.state, "gateway_operator", False))
+        gateway_request = getattr(request.state, "gateway_operator", False)
+        return reply(request, admit_operation(payload, key, gateway_request))
+
+    def _settle_previous_switch() -> None:
+        """Refuse a new update while a finished update's installer switch is not closed.
+
+        Starts the executor of that update, whose settle closes the switch, and answers
+        that the caller retries shortly.
+        """
+        try:
+            record = read_record(Path(config["data"]))
+        except UnreadableSwitchRecord:
+            raise HTTPException(
+                503, "The previous update's installer switch cannot be read",
+            ) from None
+        if record is None:
+            return
+        try:
+            launch(config, str(record.operation))
+        except (OSError, RuntimeError, ValueError, SubprocessError):
+            logging.getLogger(__name__).warning(
+                "The executor that closes the previous installer switch did not start",
+            )
+        raise HTTPException(
+            503,
+            "The previous update's installer switch is still being closed; retry shortly",
+        )
 
     def admit_operation(payload: InstallRequest | UpdateRequest, key: str, gateway_request: bool):
         if gateway_request and payload.kind != "update":
@@ -284,10 +402,12 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                         intent["task_workers_count"] = 1
                     if previous != intent:
                         raise _conflict(existing.id)
-                    operation = existing
+                    operation = store.current_step(existing.id) or existing
                 elif active := store.active():
-                    raise _conflict(active.id)
+                    raise _conflict(store.route_root(active.id))
                 else:
+                    if isinstance(payload, UpdateRequest):
+                        _settle_previous_switch()
                     selected, source = select_release(config, store, payload)
                     if (payload.kind == "install") != (source is None):
                         raise HTTPException(409, "The action does not match the observed installation")
@@ -315,6 +435,31 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                         )
                         if (observed.version, observed.revision) != (source.version, source.revision):
                             raise HTTPException(409, "The observed source changed")
+                        applied = read_artifact(control / "current-release.json", LIMIT)
+                        if applied is None:
+                            raise HTTPException(409, "No installed release is committed")
+                        # The host files follow the committed installer before the update
+                        # starts; a refusal never blocks the update.
+                        try:
+                            taken = host_takeover.take_over(
+                                config, store, caller=host_takeover.Caller.ADMISSION,
+                            )
+                        except Exception:
+                            logging.getLogger(__name__).exception(
+                                "The host files were not refreshed before the update",
+                            )
+                        else:
+                            host_files["status"] = taken
+                            if taken.state is host_takeover.HostFilesState.FAILED:
+                                logging.getLogger(__name__).warning(
+                                    "The host files were not refreshed before the update: %s",
+                                    taken.reason,
+                                )
+                        # The committed release's installer runs the update's executor; it
+                        # hands the update to the target release's installer.
+                        select_installer(
+                            config, strict_json(applied)["images"]["installation_manager"],
+                        )
                         operation_settings = {}
                     values["DVT_ALLOW_PRERELEASE"] = "true" if payload.confirm_rc else "false"
                     config_id = save_config(store, values)
@@ -326,6 +471,7 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                             **operation_settings,
                         ),
                         idempotency_key=key,
+                        following=selected.following if isinstance(payload, UpdateRequest) else (),
                     )
         except OperationConflict as error:
             raise _conflict(error.operation_id) from None
@@ -341,7 +487,9 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
             raise HTTPException(503, "Unable to validate the saved instance configuration") from None
         except ValueError:
             raise HTTPException(422, "Invalid operation fields or idempotency key") from None
-        if operation.stage in {OperationStage.ADMITTED, OperationStage.PREPARING}:
+        if operation.stage in {
+            OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+        }:
             operation = start(operation).operation
         return view(operation)
 
@@ -349,9 +497,12 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
     def update_summary():
         active = store.active()
         if active is not None:
-            if active.request.kind is not OperationKind.UPDATE or active.stage in {
-                OperationStage.ADMITTED, OperationStage.PREPARING, OperationStage.PREPARED,
-            }:
+            if active.request.kind is not OperationKind.UPDATE:
+                return None
+            if store.route_root(active.id) == active.id and active.stage in {
+                OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+                OperationStage.PREPARED,
+            } and not (store.artifact_path(ArtifactKind.STAGING, active.id) / "legacy-import.json").is_file():
                 return None
             operation = active
             state = "running"
@@ -366,9 +517,12 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                 return None
             # Both successful application and a verified cancellation restore service readiness.
             state = "succeeded"
+        root = store.get(store.route_root(operation.id))
+        marker = _marker(store, operation)
         return {
-            "id": operation.id, "kind": operation.request.kind, "state": state,
-            "version": operation.request.release.release_id, "started_at": operation.admitted_at,
+            "id": root.id, "kind": operation.request.kind, "state": state,
+            "version": marker["version"] if marker else operation.request.release.release_id,
+            "started_at": root.admitted_at,
             "finished_at": operation.finished_at,
         }
 
@@ -379,28 +533,34 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
             not getattr(request.state, "gateway_operator", False)
             or operation.request.kind is OperationKind.UPDATE
         ):
-            return view(operation)
+            return reply(request, view(operation))
         return None
 
     @router.get("/operations", dependencies=operator)
     def history(
         request: Request, limit: int = Query(default=20, ge=1, le=20),
     ) -> list[OperationView]:
-        if not getattr(request.state, "gateway_operator", False):
-            return [view(row) for row in store.history(limit=limit)]
+        gateway_request = getattr(request.state, "gateway_operator", False)
         records = []
+        seen = set()
         before = None
         for _ in range(5):
             page = store.history(before=before, limit=20)
-            records.extend(row for row in page if row.request.kind is OperationKind.UPDATE)
+            for row in page:
+                if gateway_request and row.request.kind is not OperationKind.UPDATE:
+                    continue
+                root_id = store.route_root(row.id)
+                if root_id not in seen:
+                    records.append(row)
+                    seen.add(root_id)
             if len(records) >= limit or len(page) < 20:
                 break
             before = page[-1].id
-        return [view(row) for row in records[:limit]]
+        return reply(request, [view(row) for row in records[:limit]])
 
     @router.get("/operations/{operation_id}", dependencies=operator)
     def get(request: Request, operation_id: UUID) -> OperationView:
-        return view(lookup(request, operation_id))
+        return reply(request, view(lookup(request, operation_id)))
 
     @router.post("/operations/{operation_id}/actions/{action}", status_code=202, dependencies=operator)
     def act(
@@ -414,7 +574,7 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
         if action in {Action.APPLY, Action.RETURN_TO_SOURCE, Action.RESTORE_START} and not confirmation.confirm:
             raise HTTPException(422, "This action requires explicit confirmation")
         operation = start(operation, action).operation
-        return view(operation)
+        return reply(request, view(operation))
 
     @router.get("/operations/{operation_id}/log", dependencies=operator)
     def operation_log(
@@ -427,10 +587,10 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
 
     @router.get("/operations/{operation_id}/diagnostics", dependencies=operator)
     def support(request: Request, operation_id: UUID, after: int = 0) -> dict:
-        lookup(request, operation_id)
+        operation = lookup(request, operation_id)
         if not 0 <= after < 2**63:
             raise HTTPException(422, "Invalid diagnostic cursor")
-        return diagnostics(operation_id, after=after, limit=100)
+        return reply(request, diagnostics(operation.id, after=after, limit=100))
 
     @router.post("/setup/{operation_id}/pairing", dependencies=paired)
     def setup_link(operation_id: UUID) -> PairingCode:

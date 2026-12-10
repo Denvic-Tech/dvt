@@ -137,6 +137,12 @@ def run_outer(args) -> None:
             host_docker(
                 "build", "--platform", "linux/amd64", "--tag", image, str(context), timeout=900
             )
+            # Imported here: the controller copy of this file runs without the scripts package.
+            from scripts.release.launcher_gate import IMAGE_LAUNCHER, check_launcher, image_file
+
+            check_launcher(
+                files["bootstrap.py"], image_file(host_docker, manager, IMAGE_LAUNCHER)
+            )
             host_docker("volume", "create", "--label", f"dvt.install-e2e={name}", volume)
             volume_created = True
             host_docker(

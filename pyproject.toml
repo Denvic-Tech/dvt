@@ -1,6 +1,6 @@
 [project]
 name = "DVT"
-version = "1.24.0"
+version = "1.24.1"
 authors = [
     { name = "preposition17" },
     { name = "frankmurrey" },
@@ -11,11 +11,11 @@ readme = "README.md"
 requires-python = "==3.13"
 
 [tool.dvt.release]
-manifest_ttl_days = 180
-minimum_preparer_version = "1.24.0-rc8"
+manifest_ttl_days = 400
+minimum_preparer_version = "1.24.0"
 journal_format = 1
 initial_install = true
-from_releases = []
+from_releases = [{ version = "1.24.0", revision = "0070", migration = "none", rollback = "compatible_apps" }]
 required_extensions = []
 
 [tool.dvt.release.environment]
@@ -41,6 +41,9 @@ data_reserve_bytes = 536870912
 temporary_bytes = 2147483648
 reserve_inodes = 100000
 max_task_workers = 1
+
+[tool.dvt.release_build]
+reuse_images = { version = "1.24.0", manifest_digest = "sha256:7488fcdc6af891960bd27e9b47844d6242558e642c8c5ba82e56814635f3aadc" }
 
 [tool.pytest]
 strict_markers = true

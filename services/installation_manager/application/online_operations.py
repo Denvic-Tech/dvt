@@ -72,7 +72,7 @@ def prepare_online(config, store, operation):
         reason = error.reason if isinstance(error, StagingError) else FailureReason.INVALID_PACKAGE
         with store.claim(operation.id) as owner:
             current = store.get(operation.id)
-            if current.stage is OperationStage.ADMITTED:
+            if current.stage in {OperationStage.ADMITTED, OperationStage.INSTALLER}:
                 current = owner.checkpoint(Checkpoint(OperationStage.PREPARING))
             if current.stage is OperationStage.PREPARING:
                 owner.checkpoint(Checkpoint(current.stage, CheckpointOutcome.BLOCKED, reason))

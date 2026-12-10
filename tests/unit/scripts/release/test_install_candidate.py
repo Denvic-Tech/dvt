@@ -1,6 +1,8 @@
 """Regression checks for the exact-candidate install gate and receipt publication."""
 
+import io
 import json
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,7 +74,19 @@ def test_receipt_binds_exact_envelope_and_distributor_pipeline_contract():
     }
 
 
-@pytest.mark.parametrize("stage", ["controller", "result", "cleanup"])
+LAUNCHER = b"signed launcher"
+
+
+def single_file_tar(content: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        member = tarfile.TarInfo("host_bootstrap.py")
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("stage", ["controller", "result", "cleanup", "launcher"])
 def test_failure_never_creates_receipt_and_removes_only_current_test_resources(
     tmp_path, monkeypatch, stage
 ):
@@ -88,7 +102,10 @@ def test_failure_never_creates_receipt_and_removes_only_current_test_resources(
             )
         },
     )
-    monkeypatch.setattr(candidate, "verified_inputs", lambda *_: (b"exact", release, None, {}))
+    monkeypatch.setattr(
+        candidate, "verified_inputs",
+        lambda *_: (b"exact", release, None, {"bootstrap.py": LAUNCHER}),
+    )
     monkeypatch.setattr(
         candidate.subprocess, "run", lambda *_args, **_kw: SimpleNamespace(returncode=0)
     )
@@ -96,6 +113,10 @@ def test_failure_never_creates_receipt_and_removes_only_current_test_resources(
 
     def docker(*args, **_kwargs):
         calls.append(args)
+        if args[0] == "create":
+            return b"c" * 64 + b"\n"
+        if args[0] == "cp" and args[-1] == "-":
+            return single_file_tar(LAUNCHER + (b"#" if stage == "launcher" else b""))
         if args[0] == "exec" and stage == "controller":
             raise RuntimeError("failed install")
         if args[0] == "cp" and args[1].endswith(":/case/result.json"):
@@ -107,7 +128,7 @@ def test_failure_never_creates_receipt_and_removes_only_current_test_resources(
                     }
                 )
             )
-        if stage == "cleanup" and args[0] == "rm":
+        if stage == "cleanup" and args[:2] == ("rm", "--force"):
             raise RuntimeError("cleanup failed")
         return b""
 
@@ -128,6 +149,12 @@ def test_failure_never_creates_receipt_and_removes_only_current_test_resources(
     assert not args.output.exists()
     assert any(call[0] == "rm" for call in calls)
     assert all("prune" not in call for call in calls)
+    manager = release.platforms["linux/amd64"].images["installation_manager"].reference
+    assert ("create", "--platform", "linux/amd64", manager) in calls
+    if stage == "launcher":
+        # A launcher that differs from the installer image stops before the daemon starts.
+        assert not any(call[0] in {"run", "volume"} for call in calls)
+        return
     run = next(call for call in calls if call[0] == "run")
     mounts = [run[index + 1] for index, value in enumerate(run) if value == "--mount"]
     assert all("docker.sock" not in mount and "type=bind" not in mount for mount in mounts)

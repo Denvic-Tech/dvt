@@ -10,7 +10,6 @@ import platform
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -39,6 +38,7 @@ from ..host_bootstrap import (
     safe_path,
 )
 from ..infrastructure.application_host import DATABASE_ID
+from ..infrastructure.installer_snapshot import UnreadableSwitchRecord, switched_installer
 from ..infrastructure.maintenance_host import ComposeMaintenanceHost
 from ..infrastructure.offline_bundle import MAX_INDEX, OfflineBundle, extract_bundle
 from ..infrastructure.offline_host import (
@@ -71,6 +71,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker, image_references
@@ -83,14 +84,14 @@ from ..infrastructure.staging_host import (
     selected_profile,
     storage_budgets,
 )
+from ..kernel import installer_version
 from .application_apply import _validate_runtime
 from .legacy_adopt import _containers
 from .verified_staging import VerifiedStaging
 
 
 def _preparer_version() -> str:
-    project = Path(__file__).parents[3] / "pyproject.toml"
-    return tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    return installer_version()
 
 
 class OfflinePreparationError(RuntimeError):
@@ -135,9 +136,16 @@ def _configuration(config: dict, store: OperationStore, deadline: Deadline, loca
     ):
         raise incompatible("The source Gateway or database differs from the committed release")
     pin = ReleasePin(current["release_id"], current["manifest_digest"])
+    images = {name: ref for name, ref in current["images"].items() if name != "migrate"}
+    try:
+        installer = switched_installer(data)
+    except UnreadableSwitchRecord:
+        raise incompatible("The installer switch record cannot be read") from None
+    if installer is not None:
+        # After a committed installer switch the target release's installer runs as the manager.
+        images["installation_manager"] = installer
     observed = ObservedRelease(
-        version=current["version"], revision=revision, pin=pin,
-        images={name: ref for name, ref in current["images"].items() if name != "migrate"},
+        version=current["version"], revision=revision, pin=pin, images=images,
     )
     # Compose reads canonical and adopted legacy dotenv syntax without shell evaluation.
     result = local._checked(
@@ -194,7 +202,10 @@ def _preflight_fresh(args, data: Path, bundle: OfflineBundle, values: dict[str, 
     if Version(_preparer_version()) < Version(release.compatibility.minimum_preparer_version):
         raise incompatible("The current preparer is too old for this offline release")
     request = OperationRequest(OperationKind.INSTALL, bundle.pin, bundle_id=bundle.id)
-    prepared, profiles = effective_config(values, identity, request, release.version)
+    prepared, profiles = effective_config(
+        values, identity, request, release.version,
+        container_mcp=mcp_container(release.platforms["linux/amd64"].images),
+    )
     resources = selected_profile(release.environment, profiles)
     check_bundle_host(bundle, Path("/etc/os-release"), profiles, "linux/amd64")
     if (

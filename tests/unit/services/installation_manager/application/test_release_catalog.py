@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from tests.data.installation_manager.verified_staging.fixtures import (
     ORIGIN,
     ROOT,
@@ -24,11 +25,13 @@ from services.installation_manager.application.release_catalog import (
 )
 from services.installation_manager.domain.operation_state import FailureReason
 from services.installation_manager.domain.release_manifest import (
+    InstallerTooOld,
     StagingError,
     canonical_json,
     digest_of,
 )
 from services.installation_manager.host_bootstrap import CONTROL, atomic_write
+from services.installation_manager.infrastructure.catalog_files import read_selected_manifest
 from services.installation_manager.infrastructure.release_verification import TrustPolicy
 
 HOST = CatalogHost("linux/amd64", "debian", "13")
@@ -88,11 +91,11 @@ def release(tmp_path):
     return manifest
 
 
-def client(path, network, *, trust=True, host=HOST):
+def client(path, network, *, trust=True, host=HOST, installer=None):
     verifier = TrustPolicy({"beta-root": ROOT.public_key().public_bytes_raw()})
     return ReleaseCatalog(
         data=path, origin=ORIGIN, host=host, download=network.get,
-        verify=verifier.verify if trust else None,
+        verify=verifier.verify_signed if trust else None, installer=installer,
     )
 
 
@@ -141,6 +144,8 @@ def test_recommend_intermediate_stable_from_actual_revision_and_keep_rc_opt_in(t
     source = SourceFacts("1.23.0", "0068")
     stable = catalog.paths(snapshot, source)
     assert [row.version for row in stable["1.25.0"]] == ["1.24.0", "1.25.0"]
+    selection = catalog.select_route(snapshot, stable["1.25.0"][-1], source)
+    assert (selection.pin, *selection.following) == tuple(row.pin for row in stable["1.25.0"])
     assert "1.25.0-rc2" not in stable
     assert "1.25.0-rc2" in catalog.paths(snapshot, source, allow_rc=True)
     with pytest.raises(StagingError, match="different compatible release"):
@@ -177,10 +182,14 @@ def test_catalog_cannot_authorize_a_transition_or_substitute_untrusted_content(t
     with pytest.raises(StagingError, match="different compatible release"):
         catalog.select(snapshot.releases[0], source)
 
-    network.publish(dict(row, manifest_url=row["manifest_url"].rsplit("/", 1)[0]))
+    network.files[LIST] = canonical_json({"format_version": 1, "releases": {}})
     cached = catalog.refresh()
     assert cached.error == FailureReason.INVALID_PACKAGE.value
     assert cached.releases == snapshot.releases
+    # A row without its immutable manifest URL is skipped on its own.
+    network.publish(dict(row, manifest_url=row["manifest_url"].rsplit("/", 1)[0]))
+    skipped = catalog.refresh()
+    assert (skipped.error, skipped.releases) == (None, ())
     assert all(not url.endswith("/manifest") for url in network.requests)
 
     invalid, invalid_raw = offer(release, corrupt=True)
@@ -276,3 +285,171 @@ def test_current_trust_override_revokes_cached_pin_and_explicit_ca_is_used(
     atomic_write(target, b"null")
     with pytest.raises(ValueError, match="trust policy"):
         catalog_api.configured_catalog(config)
+
+
+def release_offer(release, version, *, minimum="1.23.0", source=("1.23.0", "0068"), **changes):
+    release = json.loads(json.dumps(release))
+    revision = {"1.24.0": "0069", "1.25.0": "0070"}.get(version, "0071")
+    release.update(version=version, release_id=f"dvt-{version}", **changes)
+    release["compatibility"]["minimum_preparer_version"] = minimum
+    release["schema"].update(target_revision=revision, from_releases=[{
+        "version": source[0], "revision": source[1],
+        "migration": "from_revision", "rollback": "restore_backup",
+    }])
+    return offer(release)
+
+
+def test_catalog_rows_are_read_one_by_one(tmp_path, release):
+    good, raw = release_offer(release, "1.24.0")
+    future, future_raw = release_offer(release, "1.24.1")
+    future = dict(future, future_key={"added": True}, platforms=["linux/riscv64", "linux/amd64"])
+    future["from_releases"] = [dict(future["from_releases"][0], migration="from_revision")]
+    broken, broken_raw = release_offer(release, "1.24.2")
+    unreadable_source, unreadable_raw = release_offer(release, "1.24.3")
+    unreadable_source["from_releases"] = [{"version": "1.23.0"}]
+    first, first_raw = release_offer(release, "1.24.4")
+    second, second_raw = release_offer(release, "1.24.4", backend_sha="c" * 40)
+    network = Network(
+        (good, raw), (future, future_raw), (dict(broken, channel=7), broken_raw),
+        (unreadable_source, unreadable_raw), (first, first_raw), (second, second_raw),
+    )
+    network.files[LIST] = canonical_json({
+        "format_version": 2, "future": [], "releases": [
+            good, future, dict(broken, channel=7), "not a row", unreadable_source, first, second,
+        ],
+    })
+    catalog = client(tmp_path, network)
+
+    snapshot = catalog.refresh()
+
+    assert snapshot.error is None
+    assert [row.version for row in snapshot.releases] == ["1.24.0", "1.24.1"]
+    entry = snapshot.releases[1]
+    assert entry.model_dump(mode="json") == {
+        key: value for key, value in future.items() if key != "future_key"
+    } | {"from_releases": [{"version": "1.23.0", "revision": "0068"}]}
+    assert catalog.supports_host(entry)
+    assert catalog.select(entry, SourceFacts("1.23.0", "0068")).pin == entry.pin
+
+
+def unreadable(release):
+    """A release whose header this installer reads but whose body its typed model rejects."""
+    release = json.loads(json.dumps(release))
+    images = release["platforms"][HOST.platform]["images"]
+    images["web"] = images.pop("gateway")
+    release.update(format_version=2, backend_sha="a layout this installer cannot read")
+    return release
+
+
+def test_too_old_installer_is_told_what_to_install_first_even_for_an_unreadable_release(
+    tmp_path, release,
+):
+    row, raw = release_offer(unreadable(release), "1.24.0", minimum="1.24.0-rc8")
+    source = SourceFacts("1.23.0", "0068")
+    (entry,) = client(tmp_path, Network((row, raw))).refresh().releases
+
+    with pytest.raises(InstallerTooOld) as error:
+        client(tmp_path, Network((row, raw)), installer="1.23.9").select(entry, source)
+    assert error.value.install_first == "1.24.0-rc8"
+    assert error.value.reason is FailureReason.INCOMPATIBLE_RELEASE
+
+
+def test_update_to_an_unreadable_body_is_selected_from_the_header_and_the_catalog_entry(
+    tmp_path, release,
+):
+    row, raw = release_offer(unreadable(release), "1.24.0", minimum="1.24.0")
+    source = SourceFacts("1.23.0", "0068")
+    catalog = client(tmp_path, Network((row, raw)), installer="1.24.0")
+    (entry,) = catalog.refresh().releases
+
+    selected = catalog.select(entry, source)
+
+    assert (selected.pin, selected.manifest_url) == (entry.pin, row["manifest_url"])
+    # The target release's installer reads the same signed manifest after the switch.
+    assert read_selected_manifest(tmp_path, entry.pin) == raw
+    # A first installation is prepared by this installer, which must read the body.
+    with pytest.raises(StagingError, match="trust chain"):
+        catalog.select(entry, None)
+
+
+@pytest.mark.parametrize("change,problem", [
+    ({"from_releases": [{"version": "1.23.0", "revision": "0067"}]}, "different compatible"),
+    ({"platforms": ["linux/arm64"]}, "does not provide images"),
+])
+def test_update_to_an_unreadable_body_still_needs_the_source_and_platform_in_the_entry(
+    tmp_path, release, change, problem,
+):
+    row, raw = release_offer(unreadable(release), "1.24.0")
+    catalog = client(tmp_path, Network((dict(row, **change), raw)))
+    (entry,) = catalog.refresh().releases
+
+    with pytest.raises(StagingError, match=problem):
+        catalog.select(entry, SourceFacts("1.23.0", "0068"))
+    assert read_selected_manifest(tmp_path, entry.pin) is None
+
+
+@pytest.mark.parametrize("bad_header", [False, True])
+def test_update_to_an_unreadable_body_still_needs_a_good_signature_and_header(
+    tmp_path, release, bad_header,
+):
+    body = unreadable(release)
+    if bad_header:
+        del body["platforms"][HOST.platform]["images"]["installation_manager"]
+    catalog = client(tmp_path, Network(offer(body, corrupt=not bad_header)))
+    (entry,) = catalog.refresh().releases
+
+    with pytest.raises(StagingError, match="trust chain"):
+        catalog.select(entry, SourceFacts("1.23.0", "0068"))
+
+
+def test_route_reaches_an_unreadable_last_step_from_the_previous_step(tmp_path, release):
+    intermediate = release_offer(release, "1.24.0")
+    final = release_offer(unreadable(release), "1.25.0", source=("1.24.0", "0069"))
+    catalog = client(tmp_path, Network(intermediate, final), installer="1.23.0")
+    snapshot = catalog.refresh()
+
+    selected = catalog.select_route(snapshot, snapshot.releases[-1], SourceFacts("1.23.0", "0068"))
+
+    assert (selected.pin, *selected.following) == tuple(row.pin for row in snapshot.releases)
+
+
+@pytest.mark.parametrize("installer,minimum,install_first", [
+    ("1.23.5", "1.24.0", None),
+    ("1.23.5", "1.24.1", "1.24.1"),
+    ("9.0.0", "1.24.1", "1.24.1"),
+    ("1.22.0", "1.24.0", "1.23.0"),
+])
+def test_each_route_step_is_checked_against_the_installer_that_starts_it(
+    tmp_path, release, installer, minimum, install_first,
+):
+    intermediate = release_offer(release, "1.24.0")
+    final = release_offer(
+        release, "1.25.0", minimum=minimum, source=("1.24.0", "0069"),
+    )
+    catalog = client(tmp_path, Network(intermediate, final), installer=installer)
+    snapshot = catalog.refresh()
+    source = SourceFacts("1.23.0", "0068")
+    target = snapshot.releases[-1]
+
+    if install_first is None:
+        selected = catalog.select_route(snapshot, target, source)
+        assert (selected.pin, *selected.following) == tuple(row.pin for row in snapshot.releases)
+    else:
+        with pytest.raises(InstallerTooOld) as error:
+            catalog.select_route(snapshot, target, source)
+        assert error.value.install_first == install_first
+
+
+def test_selection_endpoint_reports_the_installer_to_install_first(tmp_path, release, monkeypatch):
+    row, raw = release_offer(release, "1.24.0", minimum="1.24.0")
+    catalog = client(tmp_path, Network((row, raw)), installer="1.23.0")
+    monkeypatch.setattr(catalog_api, "catalog_client", lambda _: catalog)
+    monkeypatch.setattr(catalog_api, "observe_source", lambda *_: None)
+    selection = catalog_api.Selection(version="1.24.0", manifest_digest=row["manifest_digest"])
+
+    with pytest.raises(HTTPException) as error:
+        catalog_api.select_release({"data": str(tmp_path)}, None, selection)
+
+    assert (error.value.status_code, error.value.detail) == (
+        422, {"reason": "incompatible_release", "install_first": "1.24.0"},
+    )
