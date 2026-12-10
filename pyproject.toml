@@ -12,10 +12,10 @@ requires-python = "==3.13"
 
 [tool.dvt.release]
 manifest_ttl_days = 180
-minimum_preparer_version = "1.25.0-rc1"
+minimum_preparer_version = "1.24.1"
 journal_format = 1
 initial_install = true
-from_releases = []
+from_releases = [{ version = "1.24.1", revision = "0070", migration = "from_revision", rollback = "restore_backup" }]
 required_extensions = []
 
 [tool.dvt.release.environment]
