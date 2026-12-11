@@ -74,6 +74,31 @@ def test_receipt_binds_exact_envelope_and_distributor_pipeline_contract():
     }
 
 
+def test_application_version_is_the_release_own_without_image_reuse(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nversion = "1.25.0rc1"\n')
+    assert candidate.application_version("1.25.0-rc1", pyproject) == "1.25.0-rc1"
+
+
+def test_application_version_is_the_reused_release_version(tmp_path):
+    # A maintenance release ships a new installer with the applications of a published release.
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nversion = "1.24.1rc3"\n'
+        "[tool.dvt.release_build]\n"
+        'reuse_images = { version = "1.24.0", manifest_digest = "sha256:' + "a" * 64 + '" }\n'
+    )
+    assert candidate.application_version("1.24.1-rc3", pyproject) == "1.24.0"
+
+
+@pytest.mark.parametrize("table", ["", "reuse_images = {}", 'reuse_images = { version = "x" }'])
+def test_application_version_refuses_an_unreadable_reuse_declaration(tmp_path, table):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(f"[tool.dvt.release_build]\n{table}\n")
+    with pytest.raises(ValueError):
+        candidate.application_version("1.24.1", pyproject)
+
+
 LAUNCHER = b"signed launcher"
 
 

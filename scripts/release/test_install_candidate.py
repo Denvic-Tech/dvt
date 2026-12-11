@@ -24,6 +24,7 @@ DEFAULT_DIND = (
     "4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c"
 )
 DIGEST_IMAGE = re.compile(r"[a-z0-9][a-z0-9.:/_-]+@sha256:[a-f0-9]{64}")
+PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 TIMEOUT = 2400
 
 
@@ -110,9 +111,31 @@ def receipt(content: bytes, version: str, pipeline_id: str) -> dict:
     }
 
 
+def application_version(release_version: str, pyproject: Path) -> str:
+    """The version the installed application reports.
+
+    A release that reuses the images of a published release ([tool.dvt.release_build] in the
+    tagged pyproject.toml) runs that release's application; any other runs its own.
+    """
+    import tomllib
+
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    table = project.get("tool", {}).get("dvt", {}).get("release_build")
+    if table is None:
+        return release_version
+    reuse = table.get("reuse_images") if isinstance(table, dict) else None
+    version = reuse.get("version") if isinstance(reuse, dict) else None
+    require(
+        isinstance(version, str) and bool(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)),
+        "Invalid [tool.dvt.release_build] reuse_images version",
+    )
+    return version
+
+
 def run_outer(args) -> None:
     content, release, _pin, files = verified_inputs(args.manifest, args.assets_dir, args.trust)
     expected = receipt(content, release.version, args.pipeline_id)
+    application = application_version(release.version, PYPROJECT)
     require(not args.output.exists(), "Receipt output already exists")
     require(bool(DIGEST_IMAGE.fullmatch(args.dind_image)), "Pin the DinD infrastructure image")
     manager = release.platforms["linux/amd64"].images["installation_manager"].reference
@@ -180,6 +203,7 @@ def run_outer(args) -> None:
                 "host-launch.sh": shim.encode("utf-8"),
                 "manifest.json": content,
                 "trust.json": args.trust.read_bytes(),
+                "application-version": application.encode("ascii"),
                 "test_install_candidate.py": Path(__file__).read_bytes(),
             }.items():
                 (inputs / filename).write_bytes(data)
@@ -534,9 +558,10 @@ def controller(pipeline_id: str, progress: dict[str, str]) -> None:
         progress["phase"] = "public_version"
         version = product.get("/api/system/version")
         version.raise_for_status()
+        application = (inputs / "application-version").read_text("ascii")
         require(
-            Version(version.json()["version"]) == Version(release.version),
-            "Public product version disagrees with manifest",
+            Version(version.json()["version"]) == Version(application),
+            "Public product version disagrees with the release",
         )
     Path("/case/result.json").write_text(
         json.dumps(receipt(content, release.version, pipeline_id)),
