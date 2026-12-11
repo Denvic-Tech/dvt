@@ -8,8 +8,10 @@ from ...domain.entities import (
     BundleConnection,
     BundleFolder,
     BundleManifest,
+    BundleMasterForm,
     BundleProject,
     ExportResult,
+    GraphSnapshot,
     ProjectBundle,
     RequiredNodeType,
     SourceProject,
@@ -18,17 +20,23 @@ from ...domain.exceptions import EmptyExportSelectionError
 from ...domain.gateways import (
     ConnectionCatalogGateway,
     InstanceInfoProvider,
+    MasterFormsTransferGateway,
     NodeTypeCatalog,
     ScheduleGateway,
     SecretsCipher,
 )
-from ...domain.policies import collect_connection_inputs, validate_passphrase
+from ...domain.policies import (
+    collect_connection_inputs,
+    collect_master_form_inputs,
+    validate_passphrase,
+)
 from ...domain.repositories import ProjectTransferReadRepository
 from ...domain.types import BUNDLE_FILE_EXTENSION, BUNDLE_FORMAT_VERSION, TransferWarningCode
 from ...domain.value_objects import (
     ConnectionBinding,
     ExportOptions,
     ExportSelection,
+    MasterFormBinding,
     TransferActor,
     TransferWarning,
 )
@@ -52,6 +60,7 @@ class ExportBundleUseCase:
         schedules: ScheduleGateway,
         cipher: SecretsCipher,
         instance_info: InstanceInfoProvider,
+        master_forms: MasterFormsTransferGateway | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     ) -> None:
         self._repository = repository
@@ -60,6 +69,7 @@ class ExportBundleUseCase:
         self._schedules = schedules
         self._cipher = cipher
         self._instance_info = instance_info
+        self._master_forms = master_forms
         self._clock = clock
 
     async def execute(
@@ -95,6 +105,7 @@ class ExportBundleUseCase:
         required_nodes: dict[str, RequiredNodeType] = {}
         connection_refs: dict[str, str] = {}
         bundle_connections: list[BundleConnection] = []
+        bundle_forms: dict[tuple[str, str, int | None], BundleMasterForm] = {}
         secrets: dict[str, dict] = {}
         bundle_projects: list[BundleProject] = []
         ordered_projects = sorted(projects.values(), key=lambda item: (item.meta.name or "", item.id))
@@ -187,6 +198,9 @@ class ExportBundleUseCase:
                     ),
                     schedule=await self._schedules.read(source.id) if options.include_schedule else None,
                     connection_bindings=bindings,
+                    master_form_bindings=await self._collect_master_form_bindings(
+                        graph, bundle_forms, warnings, source.organization_id, project_ref
+                    ),
                 )
             )
 
@@ -204,6 +218,7 @@ class ExportBundleUseCase:
             folders=bundle_folders,
             projects=bundle_projects,
             connections=bundle_connections,
+            master_forms=list(bundle_forms.values()),
             secrets=secrets or None,
             encrypted_secrets=self._cipher.encrypt(secrets, passphrase=passphrase) if secrets and passphrase else None,
         )
@@ -226,3 +241,45 @@ class ExportBundleUseCase:
                 if project.schedule is not None and not project.schedule.disabled
             ],
         )
+
+    async def _collect_master_form_bindings(
+        self,
+        graph: GraphSnapshot,
+        bundle_forms: dict[tuple[str, str, int | None], BundleMasterForm],
+        warnings: list[TransferWarning],
+        organization_id: str,
+        project_ref: str,
+    ) -> list[MasterFormBinding]:
+        bindings = []
+        for node_ui_id, form_id, pin in collect_master_form_inputs(graph):
+            key = (organization_id, form_id, pin)
+            entry = bundle_forms.get(key)
+            if entry is None:
+                ref = f"master-form-{len(bundle_forms) + 1}"
+                form = (
+                    await self._master_forms.get(form_id, organization_id=organization_id)
+                    if self._master_forms is not None
+                    else None
+                )
+                version = form.version(pin) if form is not None else None
+                entry = BundleMasterForm(
+                    ref=ref,
+                    name=form.name if form is not None else "",
+                    pinned_version_number=pin,
+                    pinned_version_tag=version.tag if version is not None and pin is not None else None,
+                    expected_columns=version.columns if version is not None else [],
+                    inaccessible=version is None,
+                )
+                if entry.inaccessible:
+                    label = form.name if form is not None else form_id
+                    warnings.append(
+                        TransferWarning(
+                            code=TransferWarningCode.MASTER_FORM_INACCESSIBLE,
+                            message=f"Master Form '{label}' or its requested published version is unavailable",
+                            project_ref=project_ref,
+                            details={"form_ref": ref},
+                        )
+                    )
+                bundle_forms[key] = entry
+            bindings.append(MasterFormBinding(node_ui_id=node_ui_id, input_name="form_id", form_ref=entry.ref))
+        return bindings

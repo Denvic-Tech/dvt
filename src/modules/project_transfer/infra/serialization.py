@@ -4,6 +4,7 @@ Layout::
 
     manifest.json
     connections.json
+    master_forms.json            (optional)
     secrets.enc                  (optional)
     projects/<project_ref>.json
     files/<project_ref>/<storage_path>
@@ -28,10 +29,11 @@ from src.modules.project_transfer.domain.exceptions import (
 from src.modules.project_transfer.domain.types import BUNDLE_FORMAT_VERSION
 
 from . import mappers
-from .schemas import BundleManifestDoc, BundleProjectDoc, ConnectionsDoc
+from .schemas import BundleManifestDoc, BundleProjectDoc, ConnectionsDoc, MasterFormsDoc
 
 MANIFEST_PATH = "manifest.json"
 CONNECTIONS_PATH = "connections.json"
+MASTER_FORMS_PATH = "master_forms.json"
 SECRETS_PATH = "secrets.enc"
 PROJECTS_DIR = "projects"
 FILES_DIR = "files"
@@ -59,6 +61,11 @@ def write_bundle(bundle: ProjectBundle) -> BinaryIO:
             CONNECTIONS_PATH,
             _dump(ConnectionsDoc(connections=[mappers.connection_to_doc(c) for c in bundle.connections])),
         )
+        if bundle.master_forms:
+            archive.writestr(
+                MASTER_FORMS_PATH,
+                _dump(MasterFormsDoc(master_forms=[mappers.master_form_to_doc(form) for form in bundle.master_forms])),
+            )
         if bundle.encrypted_secrets:
             archive.writestr(SECRETS_PATH, bundle.encrypted_secrets)
         for project in bundle.projects:
@@ -123,6 +130,11 @@ def read_bundle(
             if CONNECTIONS_PATH in archive.namelist()
             else ConnectionsDoc()
         )
+        forms_doc = (
+            _load_json(archive, MASTER_FORMS_PATH, MasterFormsDoc)
+            if MASTER_FORMS_PATH in archive.namelist()
+            else MasterFormsDoc()
+        )
         encrypted_secrets = archive.read(SECRETS_PATH) if SECRETS_PATH in archive.namelist() else None
 
         projects = []
@@ -147,4 +159,5 @@ def read_bundle(
         projects=projects,
         connections=[mappers.connection_from_doc(c) for c in connections_doc.connections],
         encrypted_secrets=encrypted_secrets,
+        master_forms=[mappers.master_form_from_doc(form) for form in forms_doc.master_forms],
     )

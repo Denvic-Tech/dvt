@@ -81,3 +81,9 @@ class InvalidConnectionDecisionError(ProjectTransferDomainError):
     name = "PROJECT_TRANSFER_INVALID_CONNECTION_DECISION"
     code = "PROJECT_TRANSFER_011"
     description = "Connection decision is incomplete or refers to an unknown connection"
+
+
+class InvalidMasterFormDecisionError(ProjectTransferDomainError):
+    name = "PROJECT_TRANSFER_INVALID_MASTER_FORM_DECISION"
+    code = "PROJECT_TRANSFER_012"
+    description = "Master Form decision is incomplete or refers to an inaccessible form or version"

@@ -11,6 +11,7 @@ Use one specialized node per step and confirm each type with `search_nodes`. Cod
 | Connection | the `GetExist*Connection` node for the connection's type (DB, S3, FTP, SMB) | |
 | Read a table | `ReadTableFromDBV3` plus transform nodes | `ReadQueryFromDBV3` only when (a) a source-side `WHERE` keeps a small share of a large table, for example under a tenth (the table reader has no row filter), or (b) the logic needs SQL that nodes cannot express, such as window functions or a join of tables that should not both be read whole. Aggregation alone is no reason: use `DataFrameGroupByAgg`. |
 | Read a few values from a database | `ReadVariablesFromDB` | |
+| Read an organization reference table | `ReadMasterForm` | |
 | Read a file | `LoadCSV`, `LoadExcel`, `LoadParquet`, `LoadJSON` | |
 | Call an API | `HTTPRequest`, then `JsonToDataFrame` | a code node when the API pages its results |
 | Keep, drop, rename, cast columns | `DataFrameSelectColumns`, `DataFrameDropColumns`, `DataFrameRenameColumns`, `DataFrameCastColumnType` | |
@@ -23,6 +24,14 @@ Use one specialized node per step and confirm each type with `search_nodes`. Cod
 | Computed column | a specialized node if `search_nodes` finds one | otherwise `DataFrameExecCode`, or the SQL of a `ReadQueryFromDBV3` the read row already justifies |
 
 Measure (a) with `COUNT(*)` through `query_database_readonly`, filtered on an indexed column for a very large table, or compare `relation.total_rows` from `suggest_read_partitioning` for the table and the filtered `sql_code` (`total_rows_estimated` marks an estimate); failing both, ask the user for the approximate size. `ReadQueryFromDBV3` is not a generic code node, but its comment must explain the SQL and which of (a) or (b) applies.
+
+## Organization reference tables
+
+Use `list_master_forms` to find the reference table or dictionary for the project's organization.
+Call `get_master_form` with its ID to check the exact column names, key fields and sample values.
+Set `ReadMasterForm.form_id` to that ID. Leave `version_number` empty to follow the latest active
+version, or pin the number of a published `ACTIVE` or `LOCKED` version. Use the selected version's
+column names in downstream nodes.
 
 ## Order of steps
 

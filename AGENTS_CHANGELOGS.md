@@ -3950,3 +3950,9 @@
 
 ### 2026-12-11 08:28:03
 - Локальное Python-окружение, dev-образы и Dockerfile менеджера установки переведены на управление зависимостями через `uv` (`pyproject.toml`, `uv.lock`, `.python-version`) при сохранении prod-сборок и офлайн-поставки с проверкой согласованности версий зависимостей. Удалён отдельный сервис `services/dvt_ai_mcp`, его профиль `ai-mcp` убран из Compose, релизного Bake и скриптов запуска/установки, а хуки pre-commit/Codex, документация и инструкции разработчика обновлены под `uv` и перенесённое описание `docs/AI_MCP.md`.
+
+### 2026-12-11 11:13:34
+- Added the master_forms module (organization-scoped versioned reference tables, zero-duplication interval row revisions, per-row optimistic concurrency, and openpyxl Excel import/export), Alembic migration 0074 (ALEMBIC_REVISION=0074), MasterFormsSettings runtime limits, Gateway /master-forms REST endpoints, ReadMasterForm extraction node, project_transfer Master Form bindings, and in-process Gateway /mcp tools (list_master_forms, get_master_form, graph validation, and dvt-mcp-projects skill v1.1.0).
+
+### 2026-12-14 03:53:04
+- Rebased dev-master-forms onto origin/dev, preserving the previous uv and Gateway MCP merge resolutions and aligning uv.lock with DVT 1.25.0rc1.

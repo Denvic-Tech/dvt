@@ -142,6 +142,7 @@ SCOPE_FAILURE_CODES = frozenset(
         "CONNECTION_NOT_FOUND_OR_DENIED",
         "TASK_NOT_FOUND_OR_DENIED",
         "DATASET_NOT_FOUND_OR_DENIED",
+        "MASTER_FORM_NOT_FOUND_OR_DENIED",
     }
 )
 # Codes for which the transport answers 503 instead of 401 during bearer verification.
@@ -697,6 +698,35 @@ async def list_connections(
 async def get_connection(connection_id: ConnectionId) -> CallToolResult:
     """Get masked metadata and capabilities for an accessible connection."""
     return await _call("get_connection", locals())
+
+
+@mcp.tool(annotations=READ_CLOSED)
+async def list_master_forms(
+    search: Annotated[
+        str | None, Field(description="Case-insensitive substring of the name or description.")
+    ] = None,
+    cursor: Cursor = None,
+    limit: Annotated[int, _page_size(50, 200)] = 50,
+) -> CallToolResult:
+    """Find accessible organization reference tables for ReadMasterForm.
+
+    Returns form IDs, current version information and active row counts.
+    """
+    return await _call("list_master_forms", locals())
+
+
+@mcp.tool(annotations=READ_CLOSED)
+async def get_master_form(
+    form_id: Annotated[str, Field(description="Master Form ID from list_master_forms.")],
+    version_number: Annotated[
+        int | None, Field(description="Version number. Omit to inspect the active version.")
+    ] = None,
+    sample_rows: Annotated[
+        int, Field(description="Number of sample rows, clamped to 0–50. Use 0 for schema only.")
+    ] = 5,
+) -> CallToolResult:
+    """Inspect a Master Form's versions, exact column names, key fields and sample values."""
+    return await _call("get_master_form", locals())
 
 
 @mcp.tool(annotations=READ_OPEN)

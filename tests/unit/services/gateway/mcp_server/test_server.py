@@ -48,6 +48,8 @@ EXPECTED_TOOLS = {
     "auto_layout_project",
     "list_connections",
     "get_connection",
+    "list_master_forms",
+    "get_master_form",
     "browse_database",
     "get_database_table",
     "query_database_readonly",

@@ -2,7 +2,7 @@
 name: dvt-mcp-projects
 description: "Guides building, changing, running and verifying DVT visual ETL projects through the DVT MCP server: graph patches, node choice, reader partitioning, database write targets, run diagnosis, multi-project orchestration and schedules, Data Catalog lineage and descriptions, code nodes and variables, and incremental loads. Use it before the first graph, schedule or DDL change or project run in a session, and when a run fails or hangs or a question asks who reads or writes a table. Not for single read-only lookups that one tool answers, DVT backend development, or setting up the MCP connection."
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # DVT projects through MCP
@@ -14,6 +14,9 @@ Terms: an **edge** links two nodes (`add_connections`, `delete_connection_ids`);
 ## What MCP cannot do
 
 The user must do these in the DVT UI: rename, update or delete a project; list, create or move folders (`create_project` takes an existing `folder_id`); create or change project variables; create, delete or edit subgraphs; delete a schedule (disabling works); create or edit connections; write SQL beyond the DDL tools; write or upload files. MCP also cannot hard-stop a run (`cancel_task` is cooperative), run in metadata-only mode, list a project's tasks, or report how many workers are alive.
+
+Create or edit Master Forms and their rows in the DVT UI. Use `list_master_forms` and
+`get_master_form` to discover and inspect forms, then `ReadMasterForm` to read them in a graph.
 
 ## Routing
 

@@ -4,7 +4,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .value_objects import ConnectionBinding, TransferWarning
+from .value_objects import (
+    ConnectionBinding,
+    ExpectedMasterFormColumn,
+    MasterFormBinding,
+    TransferWarning,
+)
 
 
 @dataclass
@@ -167,6 +172,18 @@ class BundleConnection:
 
 
 @dataclass
+class BundleMasterForm:
+    """Published schema metadata for a form dependency in an exported graph."""
+
+    ref: str
+    name: str
+    pinned_version_number: int | None = None
+    pinned_version_tag: str | None = None
+    expected_columns: list[ExpectedMasterFormColumn] = field(default_factory=list)
+    inaccessible: bool = False
+
+
+@dataclass
 class BundleProject:
     ref: str
     meta: ProjectMeta
@@ -176,10 +193,15 @@ class BundleProject:
     files: list[ProjectFile] = field(default_factory=list)
     schedule: ScheduleSnapshot | None = None
     connection_bindings: list[ConnectionBinding] = field(default_factory=list)
+    master_form_bindings: list[MasterFormBinding] = field(default_factory=list)
 
     @property
     def connection_refs(self) -> set[str]:
         return {binding.connection_ref for binding in self.connection_bindings}
+
+    @property
+    def master_form_refs(self) -> set[str]:
+        return {binding.form_ref for binding in self.master_form_bindings}
 
 
 @dataclass
@@ -212,6 +234,7 @@ class ProjectBundle:
     """Connection secrets by connection ref; only present in memory, never serialized as-is."""
     encrypted_secrets: bytes | None = None
     """Passphrase-protected serialized form of ``secrets``."""
+    master_forms: list[BundleMasterForm] = field(default_factory=list)
 
     def connection_by_ref(self, ref: str) -> BundleConnection | None:
         return next((connection for connection in self.connections if connection.ref == ref), None)
@@ -238,6 +261,25 @@ class SourceProject:
     organization_id: str
     meta: ProjectMeta
     variables: dict[str, dict[str, Any]] | None = None
+
+
+@dataclass(frozen=True)
+class TransferMasterFormVersion:
+    number: int
+    tag: str | None
+    columns: list[ExpectedMasterFormColumn]
+
+
+@dataclass
+class TransferMasterForm:
+    id: str
+    name: str
+    active_version_number: int | None
+    versions: dict[int, TransferMasterFormVersion] = field(default_factory=dict)
+
+    def version(self, number: int | None) -> TransferMasterFormVersion | None:
+        selected = self.active_version_number if number is None else number
+        return self.versions.get(selected) if selected is not None else None
 
 
 @dataclass
@@ -283,6 +325,21 @@ class ConnectionPreview:
 
 
 @dataclass
+class MasterFormCandidate:
+    id: str
+    name: str
+    active_version_number: int | None
+    available_versions: list[int] = field(default_factory=list)
+    schema_compatible: bool = False
+    compatibility_issues: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MasterFormPreview(BundleMasterForm):
+    candidates: list[MasterFormCandidate] = field(default_factory=list)
+
+
+@dataclass
 class VariablePreview:
     key: str
     value: dict[str, Any] | None
@@ -314,6 +371,7 @@ class ImportPreview:
     target_has_graph: bool = False
     can_manage_schedules: bool = False
     warnings: list[TransferWarning] = field(default_factory=list)
+    master_forms: list[MasterFormPreview] = field(default_factory=list)
 
 
 @dataclass
@@ -326,3 +384,5 @@ class ImportResult:
     """Bundle connection ref -> resolved connection id (existing or created)."""
     skipped_connection_refs: list[str] = field(default_factory=list)
     warnings: list[TransferWarning] = field(default_factory=list)
+    master_form_ids: dict[str, str] = field(default_factory=dict)
+    skipped_master_form_refs: list[str] = field(default_factory=list)
