@@ -3,6 +3,7 @@ from .dvt_app_settings import (
     DccSettings,
     DVTApplicationSettings,
     DVTAppSettings,
+    MasterFormsSettings,
     RuntimeSettings,
 )
 from .helpers import (
@@ -27,6 +28,7 @@ __all__ = [
     "DVTAppSettings",
     "DVTApplicationSettings",
     "DccSettings",
+    "MasterFormsSettings",
     "RuntimeSettings",
     "delete_setting_value",
     "ensure_setting_value",

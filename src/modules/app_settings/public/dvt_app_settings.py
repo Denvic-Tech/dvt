@@ -124,10 +124,30 @@ class AIMCPSettings(SettingsModel):
     )
 
 
+class MasterFormsSettings(SettingsModel):
+    max_rows_per_form: int = setting(
+        default=50_000,
+        ge=100,
+        le=1_000_000,
+        description="Maximum number of active rows allowed in a single Master Form",
+        setup_label="Max rows per Master Form",
+        superadmin_only=True,
+    )
+    max_excel_upload_mb: int = setting(
+        default=10,
+        ge=1,
+        le=100,
+        description="Maximum .xlsx file size in MiB accepted for Master Form Excel import",
+        setup_label="Max Master Form Excel upload size, MiB",
+        superadmin_only=True,
+    )
+
+
 class DVTAppSettings(TypedAppSettings):
     dcc: DccSettings
     runtime: RuntimeSettings
     ai_mcp: AIMCPSettings
+    master_forms: MasterFormsSettings
 
 
 class DVTApplicationSettings(SettingsRegistry[DVTAppSettings]):

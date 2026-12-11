@@ -41,6 +41,11 @@ from src.modules.project.infra.db_models import (
 )
 from src.modules.extension_management.infra.db_models import ExtensionRecord  # noqa: F403
 from src.modules.agent_skills.infra.db_models import AgentSkillBundleRecord  # noqa: F403
+from src.modules.master_forms.infra.db_models import (  # noqa: F401
+    MasterFormRecord,
+    MasterFormRowRevisionRecord,
+    MasterFormVersionRecord,
+)
 from src.modules.data_catalog.infra.db_models import (  # noqa: F403
     DatasetConnectionRecord,
     DatasetFieldRecord,
