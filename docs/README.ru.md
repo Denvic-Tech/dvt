@@ -146,7 +146,19 @@ docker compose --project-directory . \
 | Документация Project Scheduler API | `http://localhost:8002/docs` |
 | Reverse proxy | `http://localhost:80` |
 
-Настройка Python-окружения, запуск отдельных сервисов, миграции, тестирование, Docker-workflow, работа с UI-сабмодулем и troubleshooting описаны в **[руководстве разработчика](DEVELOPMENT.ru.md)**.
+### Запуск Python на хосте
+
+Установите [uv](https://docs.astral.sh/uv/getting-started/installation/) и
+[системные зависимости для Linux](DEVELOPMENT.ru.md#требования), если используете Linux.
+Выполните эти команды из корня репозитория.
+
+```shell
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
+```
+
+Запуск отдельных сервисов, миграции, тестирование, работа с Docker и UI-сабмодулем, а также
+разбор проблем описаны в [руководстве разработчика](DEVELOPMENT.ru.md).
 
 ## Архитектура
 

@@ -165,7 +165,7 @@ def _iter_python_files(args: list[str]) -> Iterable[Path]:
         return
 
     # Fallback: scan repo (avoid heavy dirs).
-    skip_dirs = {".git", ".venv3.13", "venv", "node_modules", "tmp", "trash"}
+    skip_dirs = {".git", ".venv", ".venv3.13", "venv", "node_modules", "tmp", "trash"}
     for path in REPO_ROOT.rglob("*.py"):
         if any(part in skip_dirs for part in path.parts):
             continue

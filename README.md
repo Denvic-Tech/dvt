@@ -147,7 +147,19 @@ Default development endpoints include:
 | Project Scheduler API docs | `http://localhost:8002/docs` |
 | Reverse proxy | `http://localhost:80` |
 
-For Python environment setup, individual service startup, migrations, testing, Docker workflows, UI submodule handling, and troubleshooting, see the **[Development Guide](docs/DEVELOPMENT.ru.md)**.
+### Run Python on the host
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and the
+[Linux system dependencies](docs/DEVELOPMENT.ru.md#требования) if applicable. Run these commands
+from the repository root on Linux or Windows.
+
+```shell
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
+```
+
+The [Development Guide](docs/DEVELOPMENT.ru.md) covers individual service startup, migrations,
+testing, Docker workflows, UI submodule handling, and troubleshooting.
 
 ## Architecture
 

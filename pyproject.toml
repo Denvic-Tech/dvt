@@ -8,7 +8,147 @@ authors = [
 ]
 description = "DVT."
 readme = "README.md"
-requires-python = "==3.13"
+requires-python = ">=3.13,<3.14"
+
+[dependency-groups]
+# Web and configuration dependencies shared with the installation manager.
+application = [
+    "cryptography==50.0.1",
+    "fastapi==0.129.2",
+    "httpx==0.28.1",
+    "packaging==25.0",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.3",
+    "starlette==0.52.1",
+]
+asgi = [
+    { include-group = "application" },
+    "uvicorn==0.34.3",
+]
+backend = [
+    { include-group = "application" },
+    "aiokafka==0.12.0",
+    "aiohttp==3.12.11",
+    "aiosqlite==0.20.0",
+    "alembic==1.16.1",
+    "billiard==4.3.2",
+    "blake3==1.0.5",
+    "cachetools==6.1.0",
+    "celery[redis]==5.6.2",
+    "clickhouse-connect==0.10.0",
+    "clickhouse-sqlalchemy==0.3.2",
+    "dask[dataframe]==2026.8.0",
+    "denvic-db-connection==1.3.1",
+    "fsspec==2025.9.0",
+    "grpcio==1.71.2",
+    "grpcio-health-checking==1.71.2",
+    "grpcio-reflection==1.71.2",
+    "jinja2==3.1.6",
+    "kafka-python==2.2.15",
+    "kombu==5.6.2",
+    "loguru==0.7.3",
+    "msgpack==1.1.2",
+    "mysql-connector-python==9.3.0",
+    "orjson==3.11.3",
+    "pandas==3.0.0",
+    "protobuf>=5.26.1,<6",
+    "psutil==7.0.0",
+    "psycopg[binary]==3.2.3",
+    "pyarrow==25.0.1",
+    "pymysql==1.1.1",
+    "redis==6.4.0",
+    "sqlalchemy==2.0.42",
+    "sqlglot==28.10.0",
+    "sqlmodel==0.0.24",
+    "tomli==2.3.0",
+    "unidecode==1.4.0",
+    "usrak==0.5.0",
+]
+storage = [
+    "aiobotocore==2.24.2",
+    "aioitertools==0.12.0",
+    "boto3==1.40.18",
+    "botocore==1.40.18",
+    "openpyxl==3.1.5",
+    "oracledb==3.4.1",
+    "pyodbc==5.3.0",
+    "s3fs==2025.9.0",
+]
+nodes = [
+    { include-group = "backend" },
+    { include-group = "storage" },
+    "adbc-driver-manager==1.13.0",
+    "adbc-driver-postgresql==1.13.0",
+    "dvt-extension-api",
+    "pyiceberg==0.12.0",
+    "pymongo==4.16.0",
+    "smbprotocol==1.16.1",
+]
+gateway = [
+    { include-group = "asgi" },
+    { include-group = "nodes" },
+    "apscheduler==3.11.0",
+    "mcp==2.0.0",
+    # Gateway migrations install extension dependencies with python -m pip.
+    "pip",
+    "prometheus-fastapi-instrumentator==7.1.0",
+    "python-multipart==0.0.20",
+    "websockets==15.0.1",
+]
+orchestrator = [
+    { include-group = "backend" },
+    { include-group = "storage" },
+]
+task-worker = [
+    { include-group = "nodes" },
+    # The extension loader runs python -m pip in this environment.
+    "pip",
+]
+project-scheduler = [
+    { include-group = "asgi" },
+    { include-group = "backend" },
+    "apscheduler==3.11.0",
+]
+task-benchmarking = [
+    { include-group = "nodes" },
+]
+installation-manager = [
+    { include-group = "asgi" },
+]
+tester = [
+    { include-group = "gateway" },
+    { include-group = "installation-manager" },
+    { include-group = "orchestrator" },
+    { include-group = "project-scheduler" },
+    { include-group = "task-benchmarking" },
+    { include-group = "task-worker" },
+    "docker==7.1.0",
+    "freezegun==1.5.2",
+    "minio==7.2.20",
+    "pytest==8.4.0",
+    "pytest-asyncio==1.4.0",
+    "testcontainers==4.14.0",
+]
+proto = [
+    "grpcio-tools==1.71.2",
+    "mypy-protobuf==3.6.0",
+]
+dev = [
+    { include-group = "proto" },
+    { include-group = "tester" },
+    "contracts",
+    "grpcio-status==1.71.2",
+    "pre-commit==4.4.0",
+    "python-dotenv==1.2.3",
+    "ruff==0.15.13",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+contracts = { path = "contracts", editable = true }
+dvt-extension-api = { path = "dvt_extension_api", editable = true }
 
 [tool.dvt.release]
 manifest_ttl_days = 180

@@ -19,8 +19,11 @@
 
 ## Запуск
 
-```bash
-{venv_dir_path}/Scripts/python.exe -m pytest tests/unit
+Выполните [настройку Python-окружения](../docs/DEVELOPMENT.ru.md#2-зависимости-python-и-grpc-контракты)
+и запустите тесты из корня репозитория.
+
+```shell
+uv run --no-sync python -m pytest tests/unit
 ```
 
 Интеграционные тесты будут запускаться отдельно, по мере готовности набора.

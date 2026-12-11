@@ -225,14 +225,17 @@ consumer and is indicative only. Judge throughput by the sink node (`write`, `ma
 
 ## Local run
 
+Complete the [Python environment setup](../../docs/DEVELOPMENT.ru.md#2-зависимости-python-и-grpc-контракты)
+and run the benchmark from the repository root.
+
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json
+uv run --no-sync python -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json
 ```
 
 Use a specific user ID when the pipeline depends on user-scoped connections:
 
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json --user-id <user-id>
+uv run --no-sync python -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json --user-id <user-id>
 ```
 
 ## Compose run (dev + tests override)
@@ -282,14 +285,14 @@ for each database.
 | `clickhouse` | clickhouse-connect `insert_arrow` (`--ch-insert df` uses `insert_df`); partitions are grouped into blocks | at least 500000 rows per insert |
 | `mssql` | pyodbc `fast_executemany` (ODBC Driver 18), one commit per partition | 50000 rows per `executemany` |
 
-Seed from the host venv. Defaults are `localhost`, the published test ports `54321` / `8124` / `11433`,
+Seed from the host project environment. Defaults are `localhost`, the published test ports `54321` / `8124` / `11433`,
 the compose test credentials, database `testdb` for PostgreSQL/ClickHouse and `benchdb` for MSSQL
 (`mssql_test_db` has only `SA`; `--create-database` creates `benchdb`):
 
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.seed --db postgres --rows 1000000 --table bench_wide_1m
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.seed --db clickhouse --rows 5000000 --table bench_wide_5m
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.seed --db mssql --rows 5000000 --table bench_wide_5m --create-database
+uv run --no-sync python -m services.task_benchmarking.seed --db postgres --rows 1000000 --table bench_wide_1m
+uv run --no-sync python -m services.task_benchmarking.seed --db clickhouse --rows 5000000 --table bench_wide_5m
+uv run --no-sync python -m services.task_benchmarking.seed --db mssql --rows 5000000 --table bench_wide_5m --create-database
 ```
 
 - Seeding is idempotent: when the table already holds `--rows` rows the command prints `already seeded`
@@ -379,7 +382,7 @@ database, schema, table, and column objects. Use `--exec-mode metadata_only --re
 metadata latency comparisons without executing the data path.
 - `--user-id <user-id>`: override `task.user_id` (or set `TASK_BENCHMARKING_USER_ID`).
 - `--matrix <file.json|file.yaml>`: run matrix of scenarios.
-- `--compare-candidate-python <python.exe>` (+ optional `--compare-candidate-workdir`, `--compare-candidate-pipeline`): safe compare baseline vs candidate without mutating git state.
+- `--compare-candidate-python <python-executable>` (+ optional `--compare-candidate-workdir`, `--compare-candidate-pipeline`): safe compare baseline vs candidate without mutating git state.
 - `--patch <file.patch>`: legacy unsafe compare via `git apply` (mutates git state).
 
 JSON report schema files:
@@ -391,13 +394,15 @@ JSON report schema files:
 
 Safe compare runs baseline and candidate as separate subprocesses and does not call `git apply`.
 
-Example:
+Set up Python dependencies and generate the contracts in the candidate checkout before comparing
+it. Pass the absolute path to the candidate's interpreter. For a uv environment, its path ends
+in `.venv/bin/python` on Linux or `.venv\Scripts\python.exe` on Windows.
 
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.main \
+uv run --no-sync python -m services.task_benchmarking.main \
   --pipeline services/task_benchmarking/pipelines/benchmarks/read/postgres/full_5m.json \
-  --compare-candidate-python C:\work\projects\Visual_transformer_candidate\{venv_dir_path}\Scripts\python.exe \
-  --compare-candidate-workdir C:\work\projects\Visual_transformer_candidate \
+  --compare-candidate-python /path/to/dvt-candidate/.venv/bin/python \
+  --compare-candidate-workdir /path/to/dvt-candidate \
   --preset ram_8g
 ```
 
@@ -413,7 +418,7 @@ Patch mode mutates git state and is unsafe in a dirty repository. Prefer safe co
 Example:
 
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json --patch C:\tmp\optimizations.patch
+uv run --no-sync python -m services.task_benchmarking.main --pipeline services/task_benchmarking/pipelines/examples/sample_pipeline.json --patch /tmp/optimizations.patch
 ```
 
 ## Matrix workflow
@@ -433,7 +438,7 @@ parameters:
 Run:
 
 ```bash
-{venv_dir_path}\Scripts\python.exe -m services.task_benchmarking.main \
+uv run --no-sync python -m services.task_benchmarking.main \
   --pipeline services/task_benchmarking/pipelines/benchmarks/read/postgres/full_5m.json \
   --matrix services/task_benchmarking/pipelines/benchmarks/matrix/read_npartitions.yaml \
   --preset ram_8g

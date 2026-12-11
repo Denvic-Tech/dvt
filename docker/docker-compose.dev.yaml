@@ -77,10 +77,8 @@ services:
       context: .
       dockerfile: services/orchestrator/docker/dev.Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-orchestrator
     env_file:
       - .env
@@ -123,9 +121,7 @@ services:
       context: .
       dockerfile: services/task_worker/docker/dev.Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
-        dvt_base_image: "service:base"
         dvt_base_odbc_image: "service:base-odbc"
     env_file:
       - .env
@@ -180,10 +176,8 @@ services:
       context: .
       dockerfile: services/project_scheduler/docker/dev.Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-project-scheduler
     ports:
       - "8002:8000"
@@ -279,9 +273,7 @@ services:
       context: .
       dockerfile: services/gateway/docker/dev.Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
-        dvt_base_image: "service:base"
         dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-gateway
     ports:
