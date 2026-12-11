@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -12,20 +13,22 @@ from services.installation_manager import (
     host_bootstrap,
     operator_api,
 )
-from services.installation_manager.application import host_takeover
+from services.installation_manager.application import host_takeover, online_operations
 from services.installation_manager.application.installer_step import Settle
+from services.installation_manager.application.offline_bundles import LocalOnly
 from services.installation_manager.candidate_api import create_app
 from services.installation_manager.domain.operation_state import (
     ArtifactKind,
     Checkpoint,
     CheckpointOutcome,
+    FailureReason,
     InstanceIdentity,
     OperationKind,
     OperationRequest,
     OperationStage,
     ReleasePin,
 )
-from services.installation_manager.domain.release_manifest import canonical_json
+from services.installation_manager.domain.release_manifest import StagingError, canonical_json
 from services.installation_manager.infrastructure.installer_snapshot import (
     SwitchInstaller,
     SwitchRecord,
@@ -34,6 +37,7 @@ from services.installation_manager.infrastructure.installer_snapshot import (
 )
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.staging_artifacts import artifact_directory
+from services.installation_manager.kernel import installer_version
 
 FIRST_INSTALLER = "registry.example.com/dvt/installation-manager@sha256:" + "1" * 64
 COMMITTED = "registry.example.com/dvt/installation-manager@sha256:" + "2" * 64
@@ -281,6 +285,68 @@ def test_online_update_before_preparation_goes_to_online_preparation(monkeypatch
     )
     candidate_executor._execute_application({}, SimpleNamespace(), operation)
     assert prepared == [operation]
+
+
+def _offline_preparation(tmp_path, monkeypatch, kind, stage):
+    """Run the executor on an offline operation; return what VerifiedStaging was given."""
+    control = tmp_path / host_bootstrap.CONTROL
+    control.mkdir(mode=0o700)
+    host_bootstrap.atomic_write(control / "current-manager", COMMITTED.encode())
+    # A purely offline host: no catalog settings.
+    config = {
+        "data": str(tmp_path), "temporary": str(tmp_path), "backup": str(tmp_path),
+        "containerd_root": "/var/lib/containerd",
+    }
+    operation = SimpleNamespace(
+        id=uuid4(), stage=stage,
+        request=OperationRequest(kind, PIN, bundle_id=uuid4(), config_id=uuid4()),
+    )
+    source = SimpleNamespace(pin=ReleasePin("dvt-1.25.0", "sha256:" + "c" * 64))
+    calls = []
+
+    class Staging:
+        def __init__(self, _store, trust, downloader, docker, paths, version, **settings):
+            calls.append((trust, downloader, docker, paths, version, settings))
+
+        def prepare(self, operation_id, url, **arguments):
+            calls.append((operation_id, url, arguments))
+            raise StagingError(FailureReason.INVALID_PACKAGE, "Stop", "Here")
+
+    monkeypatch.setattr(online_operations, "VerifiedStaging", Staging)
+    monkeypatch.setattr(online_operations, "local_trust", lambda _data, default: ("trust", default))
+    monkeypatch.setattr(online_operations, "_configuration", lambda *_: (source, {}))
+    candidate_executor._execute_application(config, SimpleNamespace(), operation)
+    return operation, source, calls
+
+
+@pytest.mark.parametrize("stage", [OperationStage.INSTALLER, OperationStage.PREPARING])
+def test_offline_update_before_preparation_is_prepared_from_local_images(
+    tmp_path, monkeypatch, stage,
+):
+    operation, source, calls = _offline_preparation(
+        tmp_path, monkeypatch, OperationKind.UPDATE, stage,
+    )
+    (trust, downloader, docker, paths, version, settings), prepared = calls
+    assert trust == ("trust", None)
+    assert isinstance(downloader, LocalOnly)
+    assert (docker.config_dir, docker.registry_hosts) == (
+        tmp_path / host_bootstrap.CONTROL / "docker", frozenset(),
+    )
+    host_os = Path("/run/dvt-host-os")
+    assert paths.os_release == (host_os if host_os.is_file() else Path("/etc/os-release"))
+    assert version == installer_version()
+    assert settings["http_manager"] is False
+    assert prepared == (
+        operation.id, "",
+        {"observed": source, "applied": source.pin, "bootstrap_image": COMMITTED},
+    )
+
+
+def test_offline_installation_is_left_to_the_command_line_tool(tmp_path, monkeypatch):
+    _, _, calls = _offline_preparation(
+        tmp_path, monkeypatch, OperationKind.INSTALL, OperationStage.PREPARING,
+    )
+    assert calls == []
 
 
 def test_update_admission_takes_over_the_host_files_before_naming_the_executor(

@@ -265,7 +265,14 @@ def _execute_application(config: dict, store: OperationStore, operation) -> None
     if operation.stage in {
         OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
     }:
-        if not is_online(store, operation) or not prepare_online(config, store, operation):
+        # The command-line tool prepares an offline installation itself.
+        offline_update = (
+            operation.request.kind is OperationKind.UPDATE
+            and operation.request.bundle_id is not None
+        )
+        if not (offline_update or is_online(store, operation)):
+            return
+        if not prepare_online(config, store, operation):
             return
         operation = store.get(operation.id)
     directory = store.artifact_path(ArtifactKind.STAGING, operation_id)

@@ -1,10 +1,18 @@
-"""Hand an online update to the target release's installer, and return from it.
+"""Hand an update to the target release's installer, and return from it.
 
-The installer that is installed ("O") hands every online update to the installer of the
-target release ("N") before anything is prepared: it pulls N, asks it who it is, saves a
-snapshot of the installer state, replaces the manager with N, waits for N to answer, records
-the switch and starts N's executor, which continues the same operation from the journal. If
-the update ends before migration, N puts O back from the snapshot and O records the outcome.
+The installer that is installed ("O") hands every update to the installer of the target
+release ("N") before anything is prepared: it pulls N (an offline update finds N already
+loaded from its archive), asks it who it is, saves a snapshot of the installer state, replaces
+the manager with N, waits for N to answer, records the switch and starts N's executor, which
+continues the same operation from the journal. If the update ends before migration, N puts O
+back from the snapshot and O records the outcome.
+
+An offline update reaches N only when N advertises offline step 1 in ``installer-info``. What
+N then inherits is a contract with every later installer: the ``operations`` row (kind
+``update``, the release pin, ``bundle_id`` and ``config_id`` set, no ``operator.json`` in the
+config artifact) with the saved settings in that artifact, the published bundle under
+``artifacts/bundle/<bundle_id>/`` (index format 1), the signed manifest under the selected
+manifest path and N's image local under its signed reference.
 
 The switch record says at every moment which direction is in progress, so that any executor
 start can finish an interrupted switch or return (``settle_files`` and ``settle_journal``).
@@ -78,6 +86,7 @@ from ..infrastructure.staging_compose import COMPOSE_LIMIT
 from ..infrastructure.staging_docker import StagingDocker
 from ..kernel import (
     KERNEL,
+    OFFLINE_STEP,
     InstallerInfoError,
     MissingPlatform,
     installer_version,
@@ -571,9 +580,9 @@ def force_return(config: dict) -> None:
 def _applies(store: OperationStore, operation: Operation) -> bool:
     return (
         operation.request.kind is OperationKind.UPDATE
-        and operation.request.bundle_id is None
         and operation.stage in (OperationStage.ADMITTED, OperationStage.INSTALLER)
-        and is_online(store, operation)
+        # An offline update is one with a published bundle; see the module docstring.
+        and (operation.request.bundle_id is not None or is_online(store, operation))
     )
 
 
@@ -591,6 +600,16 @@ def _pull(config: dict, image: str, platform: str) -> None:
     docker.check_registries({image}, docker.info(deadline))
     if not docker.local_image(image, platform, deadline):
         docker.pull(image, platform, deadline)
+
+
+def _require_local(config: dict, image: str, platform: str) -> None:
+    # The command-line tool loads the target installer from the archive before admission.
+    data = _data(config)
+    docker = StagingDocker(data, data / CONTROL / "docker", registry_hosts=frozenset())
+    if not docker.local_image(image, platform, Deadline(RetryPolicy(), Path(config["temporary"]))):
+        raise invalid_package(
+            "The target installer image is not loaded; run the offline update command again"
+        )
 
 
 def _installer_info(image: str) -> str:
@@ -629,13 +648,15 @@ def _forward(  # noqa: PLR0911 - one return per step outcome, in protocol order
 
     data = _data(config)
     pin = operation.request.release
+    offline = operation.request.bundle_id is not None
     settings = config.get("release_catalog") or {}
-    try:  # Step 2
+    try:  # Step 2; the command-line tool saves the manifest of an offline update.
         content = read_selected_manifest(data, pin)
         if content is None:
             raise invalid_package("The selected release manifest is not saved")
         trust = local_trust(data, settings.get("trust"))
-        platform = settings["platform"]
+        # An offline host may have no catalog settings; offline archives are amd64 only.
+        platform = (settings.get("platform") or "linux/amd64") if offline else settings["platform"]
         header = read_header(trust.verify_signed(content, pin), platform)
     except StagingError as error:
         return staging_failure(error)
@@ -663,8 +684,11 @@ def _forward(  # noqa: PLR0911 - one return per step outcome, in protocol order
     if to.image == from_.image:  # Step 4: the caller prepares in this process.
         return _Step.CONTINUE, None
 
-    try:  # Step 5
-        _pull(config, to.image, platform)
+    try:  # Step 5; an offline update never pulls.
+        if offline:
+            _require_local(config, to.image, platform)
+        else:
+            _pull(config, to.image, platform)
         host_bootstrap.check_image(to.image)
     except StagingError as error:
         return staging_failure(error)
@@ -683,6 +707,8 @@ def _forward(  # noqa: PLR0911 - one return per step outcome, in protocol order
         or same_version(info.version, from_.version)
         or KERNEL not in info.kernels
         or FORMAT_VERSION not in info.journal_formats
+        # Only an installer with the offline step prepares from the published bundle.
+        or (offline and OFFLINE_STEP not in info.offline_steps)
     ):
         return stop(FailureReason.INCOMPATIBLE_RELEASE)
     # The record keeps each installer's version as that installer reports it.
@@ -723,14 +749,16 @@ def _forward(  # noqa: PLR0911 - one return per step outcome, in protocol order
 
 
 def forward(config: dict, store: OperationStore, operation: Operation) -> bool:
-    """Hand an online update at ``admitted`` or ``installer`` to its target's installer.
+    """Hand an update at ``admitted`` or ``installer`` to its target's installer.
 
     Must be called after ``settle_files`` and ``settle_journal`` and with no claim held.
+    An offline update (with a bundle) takes the target installer image that the command-line
+    tool loaded from its archive and requires the target to advertise the offline step.
 
     Returns False when the caller continues with preparation in this process: the
-    operation is not an online update at those stages (nothing is touched), the target
-    release uses the installed installer image, or this process is the target installer
-    that the operation was handed to. Returns True when the caller must stop
+    operation is not an update at those stages (nothing is touched), the target release
+    uses the installed installer image, or this process is the target installer that the
+    operation was handed to. Returns True when the caller must stop
     executing this operation: it was handed to the target installer, the switch failed and
     returned (the operation is BLOCKED at ``installer``), a check left it RETRYABLE or
     BLOCKED at ``installer``, the executor lock is busy, or another switch record exists

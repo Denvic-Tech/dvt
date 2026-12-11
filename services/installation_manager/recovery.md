@@ -195,13 +195,15 @@ UUID проекта можно опустить только для экземп
 
 ## Installer switch and return
 
-An online update first switches to the installer of the target release (stage `installer`;
-see [the installer step](bootstrap_candidate.md)). The Gateway reports this stage as
-`preparing`.
+An update first switches to the installer of the target release (stage `installer`;
+see [the installer step](bootstrap_candidate.md)); an offline update does so when the
+installed installer has the offline step. The Gateway reports this stage as `preparing`.
 
 - **Error at `installer`.** A retryable error (registry, Docker) or a blocked one
   (incompatible release, manager unavailable) leaves the installed installer in place.
-  Resume repeats the step from its start.
+  Resume repeats the step from its start. For an offline update whose target installer image
+  is not loaded (`invalid_package`), run `offline_bundles update --operation-id <ID>` again:
+  it loads the image from the published bundle and starts the step.
 - **Interrupted switch or return.** The next executor start finishes it: Resume, any other
   action on the operation, or the host unit after a reboot. Nothing has to be repaired by
   hand. An interrupted switch ends with a retryable `manager_unavailable` at `installer`;

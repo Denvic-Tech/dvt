@@ -17,6 +17,7 @@ from services.installation_manager.infrastructure.operation_store import FORMAT_
 from services.installation_manager.kernel import (
     JOURNAL_FORMATS,
     KERNEL,
+    OFFLINE_STEP,
     Header,
     HeaderError,
     InstallerInfo,
@@ -116,7 +117,7 @@ def test_installer_info_prints_one_json_line_without_settings():
     result = run_python("-m", "services.installation_manager", "installer-info", "ignored")
     assert result.stdout == (
         f'{{"format":1,"version":"{installer_version()}","kernels":[{KERNEL}],'
-        '"journal_formats":[1]}\n'
+        '"journal_formats":[1],"offline_steps":[1]}\n'
     )
     assert json.loads(result.stdout)["journal_formats"] == list(JOURNAL_FORMATS)
 
@@ -138,8 +139,14 @@ def test_kernel_and_installer_info_import_no_installer_dependencies():
 def test_installer_info_output_is_read_by_the_kernel_parser():
     result = run_python("-m", "services.installation_manager", "installer-info")
     assert parse_installer_info(result.stdout) == InstallerInfo(
-        installer_version(), (KERNEL,), JOURNAL_FORMATS,
+        installer_version(), (KERNEL,), JOURNAL_FORMATS, (OFFLINE_STEP,),
     )
+
+
+def test_installer_info_of_an_installer_before_the_offline_step_has_no_offline_steps():
+    # The 1.24.1 installer prints exactly this shape.
+    text = json.dumps({"format": 1, "version": "1.24.1", "kernels": [1], "journal_formats": [1]})
+    assert parse_installer_info(text + "\n").offline_steps == ()
 
 
 def test_installer_info_parser_ignores_unknown_keys():
@@ -163,6 +170,9 @@ _INFO = {"format": 1, "version": "1.26.0", "kernels": [1], "journal_formats": [1
     json.dumps({**_INFO, "kernels": [True]}),
     json.dumps({**_INFO, "journal_formats": [1.0]}),
     json.dumps({**_INFO, "journal_formats": None}),
+    json.dumps({**_INFO, "offline_steps": None}),
+    json.dumps({**_INFO, "offline_steps": 1}),
+    json.dumps({**_INFO, "offline_steps": [True]}),
     json.dumps([_INFO]),
     json.dumps(_INFO) + "\n" + json.dumps(_INFO) + "\n",
     json.dumps(_INFO) + "\n\n",

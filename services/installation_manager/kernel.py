@@ -17,6 +17,9 @@ from packaging.version import Version
 
 KERNEL = 1
 JOURNAL_FORMATS = (1,)
+# Version 1 of the offline installer step: the target installer prepares an offline update
+# from the bundle that the command-line tool published (application/installer_step.py).
+OFFLINE_STEP = 1
 INSTALLER_INFO_FORMAT = 1
 INSTALLER_INFO_MAX_BYTES = 4096
 
@@ -55,6 +58,7 @@ class InstallerInfo:
     version: str
     kernels: tuple[int, ...]
     journal_formats: tuple[int, ...]
+    offline_steps: tuple[int, ...] = ()
 
 
 def installer_version() -> str:
@@ -136,4 +140,6 @@ def parse_installer_info(text: str) -> InstallerInfo:
         version,
         _numbers(value.get("kernels"), "kernels"),
         _numbers(value.get("journal_formats"), "journal formats"),
+        # Installers before the offline step print no such key.
+        _numbers(value["offline_steps"], "offline steps") if "offline_steps" in value else (),
     )

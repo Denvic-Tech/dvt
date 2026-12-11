@@ -64,6 +64,7 @@ GATEWAY = "registry.example.com/dvt/gateway@sha256:" + "c" * 64
 OLD, NEW = "1.25.0", "1.26.0"
 VERSIONS = {SOURCE: OLD, TARGET: NEW}
 INFO = '{"format":1,"version":"1.26.0","kernels":[1],"journal_formats":[1]}\n'
+OFFLINE_INFO = INFO.replace("}\n", ',"offline_steps":[1]}\n')
 CONTROL = host_bootstrap.CONTROL
 
 
@@ -170,7 +171,11 @@ def _stage_in_journal(data: Path, operation_id) -> str:
         ).fetchone()[0]
 
 
-def _build(tmp_path: Path, monkeypatch, reference: str, version: str = NEW) -> SimpleNamespace:
+def _build(
+    tmp_path: Path, monkeypatch, reference: str, version: str = NEW, *,
+    offline: bool = False, kind: OperationKind = OperationKind.UPDATE,
+) -> SimpleNamespace:
+    """A host with one admitted operation; ``offline`` admits it as the offline tool does."""
     data = tmp_path / "dvt"
     data.mkdir(mode=0o700)
     instance = uuid4()
@@ -211,14 +216,24 @@ def _build(tmp_path: Path, monkeypatch, reference: str, version: str = NEW) -> S
     pin, signed = sign_manifest(manifest)
     write_selected_manifest(data, pin, signed)
     config_id = uuid4()
-    write_artifact(artifact_directory(store, ArtifactKind.CONFIG, config_id) / "operator.json", b"{}")
-    operation = store.admit(
-        OperationRequest(OperationKind.UPDATE, pin, config_id=config_id), idempotency_key="update",
-    )
+    if offline:
+        # The command-line tool saves no operator intent and names the published bundle.
+        artifact_directory(store, ArtifactKind.CONFIG, config_id)
+        request = OperationRequest(kind, pin, bundle_id=uuid4(), config_id=config_id)
+    else:
+        write_artifact(
+            artifact_directory(store, ArtifactKind.CONFIG, config_id) / "operator.json", b"{}",
+        )
+        request = OperationRequest(kind, pin, config_id=config_id)
+    operation = store.admit(request, idempotency_key="update")
 
     events: list = []
     docker = Docker(data, events)
     docker.executor_name = host_bootstrap.container_name({"instance": str(instance)})
+    if offline:
+        # The tool loaded the target installer from the archive; there is no registry.
+        docker.local[TARGET] = docker.registry.pop(TARGET)
+        docker.info[TARGET] = OFFLINE_INFO
     me = {"version": OLD}
 
     class Staging:
@@ -503,10 +518,83 @@ def test_release_candidate_written_in_either_form_is_one_installer(tmp_path, mon
     assert forward(host.config, host.store, _current(host)) is False
 
 
-def test_offline_or_later_stage_is_not_touched(host):
+def test_later_stage_is_not_touched(host):
     with host.store.claim(host.operation.id) as owner:
         owner.checkpoint(Checkpoint(OperationStage.PREPARING))
     assert forward(host.config, host.store, _current(host)) is False
+    assert host.events == []
+
+
+def _offline_host(tmp_path, monkeypatch, reference=TARGET, **settings):
+    return _build(tmp_path, monkeypatch, reference, offline=True, **settings)
+
+
+def test_offline_update_switches_with_the_loaded_installer_and_never_pulls(tmp_path, monkeypatch):
+    host = _offline_host(tmp_path, monkeypatch)
+    assert forward(host.config, host.store, host.operation) is True
+    assert host.events == [
+        ("info", TARGET),
+        ("record", "switching"),
+        ("up", TARGET, ("ai-mcp",)),
+        ("wait", NEW),
+        ("record", "switched"),
+        ("pointers", TARGET),
+        ("exec", TARGET, _handoff(host)),
+    ]
+    assert read_record(host.data).state is SwitchState.SWITCHED
+    assert _pointers(host) == (TARGET, TARGET)
+
+
+def test_offline_host_without_catalog_settings_still_switches(tmp_path, monkeypatch):
+    host = _offline_host(tmp_path, monkeypatch)
+    trust = host.config.pop("release_catalog")["trust"]
+    _write(host.control / "release-trust.json", canonical_json(trust))
+    _write(host.control / "host.json", json.dumps(host.config).encode())
+    assert forward(host.config, host.store, host.operation) is True
+    assert read_record(host.data).state is SwitchState.SWITCHED
+    assert ("pull", TARGET) not in host.events
+
+
+def test_offline_update_without_the_loaded_installer_blocks_before_a_snapshot(
+    tmp_path, monkeypatch,
+):
+    host = _offline_host(tmp_path, monkeypatch)
+    del host.docker.local[TARGET]
+    before = _tree(host.control)
+    assert forward(host.config, host.store, host.operation) is True
+    assert _current(host).stage is OperationStage.INSTALLER
+    assert _last_checkpoint(host) == Checkpoint(
+        OperationStage.INSTALLER, CheckpointOutcome.BLOCKED, FailureReason.INVALID_PACKAGE,
+    )
+    assert host.events == []
+    _unchanged(host, before)
+
+
+def test_offline_update_to_an_installer_without_the_offline_step_blocks_before_a_snapshot(
+    tmp_path, monkeypatch,
+):
+    host = _offline_host(tmp_path, monkeypatch)
+    host.docker.info[TARGET] = INFO
+    before = _tree(host.control)
+    assert forward(host.config, host.store, host.operation) is True
+    assert _last_checkpoint(host) == Checkpoint(
+        OperationStage.INSTALLER, CheckpointOutcome.BLOCKED, FailureReason.INCOMPATIBLE_RELEASE,
+    )
+    assert host.events == [("info", TARGET)]
+    _unchanged(host, before)
+
+
+def test_offline_update_with_the_same_installer_continues_in_process(tmp_path, monkeypatch):
+    host = _offline_host(tmp_path, monkeypatch, SOURCE)
+    assert forward(host.config, host.store, host.operation) is False
+    assert _current(host).stage is OperationStage.INSTALLER
+    assert host.events == []
+
+
+def test_offline_installation_is_not_touched(tmp_path, monkeypatch):
+    host = _offline_host(tmp_path, monkeypatch, kind=OperationKind.INSTALL)
+    assert forward(host.config, host.store, host.operation) is False
+    assert _current(host).stage is OperationStage.ADMITTED
     assert host.events == []
 
 

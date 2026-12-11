@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
 import platform
+import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -25,20 +29,39 @@ from ..domain.operation_state import (
     OwnershipConflict,
     ReleasePin,
 )
-from ..domain.release_manifest import StagingError, canonical_json, digest_of, strict_json
+from ..domain.release_manifest import (
+    InstallerTooOld,
+    StagingError,
+    canonical_json,
+    digest_of,
+    strict_json,
+)
 from ..host_bootstrap import (
     CONTROL,
+    STATE,
     UNIT_DIR,
     atomic_write,
     bootstrap_with_lock,
+    check_image,
     check_port,
     check_project,
+    container_name,
+    docker,
     docker_ready,
+    launch,
     load_host,
     safe_path,
+    select_installer,
 )
 from ..infrastructure.application_host import DATABASE_ID
-from ..infrastructure.installer_snapshot import UnreadableSwitchRecord, switched_installer
+from ..infrastructure.catalog_files import write_selected_manifest
+from ..infrastructure.installer_snapshot import (
+    JOURNAL_NAME,
+    SwitchState,
+    UnreadableSwitchRecord,
+    read_record,
+    switched_installer,
+)
 from ..infrastructure.maintenance_host import ComposeMaintenanceHost
 from ..infrastructure.offline_bundle import MAX_INDEX, OfflineBundle, extract_bundle
 from ..infrastructure.offline_host import (
@@ -84,7 +107,14 @@ from ..infrastructure.staging_host import (
     selected_profile,
     storage_budgets,
 )
-from ..kernel import installer_version
+from ..kernel import (
+    OFFLINE_STEP,
+    InstallerInfo,
+    InstallerInfoError,
+    installer_version,
+    kernel_allows,
+    parse_installer_info,
+)
 from .application_apply import _validate_runtime
 from .legacy_adopt import _containers
 from .verified_staging import VerifiedStaging
@@ -94,8 +124,24 @@ def _preparer_version() -> str:
     return installer_version()
 
 
+# Earlier installers have no installer-info: given that action they start their web manager.
+FIRST_INSTALLER_INFO = "1.24.1rc1"
+# The wait for the installer step of an offline update (see _wait).
+REST_SECONDS = 120
+POLL_SECONDS = 2
+_WAITING = frozenset({
+    OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+})
+_STAGES = {stage.value: stage for stage in OperationStage}
+_BUSY_SWITCH = frozenset({SwitchState.SWITCHING, SwitchState.RETURNING, SwitchState.RETURNED})
+
+
 class OfflinePreparationError(RuntimeError):
     """An admitted operation failed to reach verified staging."""
+
+
+class OfflineUpdateError(RuntimeError):
+    """The installer step of an offline update refused or did not reach ``prepared``."""
 
 
 class LocalOnly:
@@ -315,6 +361,11 @@ def _prepare(
     if operation is not None:
         if operation.request.kind.value != args.action:
             raise OperationConflict(operation.id)
+        if operation.stage is OperationStage.INSTALLER:
+            # Only an installed installer with the offline step puts an operation here.
+            raise OfflineUpdateError(
+                f"The installed installer did not answer; retry. Operation ID {operation.id}"
+            )
         if operation.stage not in {
             OperationStage.ADMITTED, OperationStage.PREPARING, OperationStage.PREPARED,
         }:
@@ -352,6 +403,183 @@ def _prepare(
     return staged.operation_id
 
 
+def _installer_step():
+    # installer_step imports online_operations, which imports this module.
+    from . import installer_step
+
+    return installer_step
+
+
+def _offline_step(config: dict) -> InstallerInfo | None:
+    """Return ``installer-info`` of the committed installer when it has the offline step.
+
+    None means that this host keeps the in-process preparation: no committed release can be
+    read (that path reports it), the committed release predates ``installer-info``, or its
+    installer answers without the offline step. Raises OfflineUpdateError when an installer
+    that has ``installer-info`` cannot be asked, so that the step is never skipped unnoticed.
+    """
+    step = _installer_step()
+    try:
+        committed = step._committed(config)
+        if Version(committed["version"]) < Version(FIRST_INSTALLER_INFO):
+            return None
+        image = committed["images"][step.MANAGER_SERVICE]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
+    try:
+        info = parse_installer_info(step._installer_info(image))
+    except (OSError, subprocess.SubprocessError, InstallerInfoError):
+        raise OfflineUpdateError(
+            "The installed installer could not be asked whether it runs offline updates; "
+            "run the command again"
+        ) from None
+    return info if OFFLINE_STEP in info.offline_steps else None
+
+
+def _load_installer(bundle: OfflineBundle, local: StagingDocker, deadline: Deadline) -> None:
+    """Load only the target installer image from the archive; it must be local afterwards."""
+    image = bundle.release.platforms[bundle.index["platform"]].images["installation_manager"]
+    verified = verify_oci_payloads(bundle, references=frozenset({image.reference}))
+    import_offline_images(bundle, local, deadline, verified=verified)
+    check_image(image.reference)
+
+
+def _reason(config: dict, operation_id: UUID) -> str | None:
+    """Best effort: the reason of the last checkpoint. The events table is not frozen."""
+    journal = Path(config["data"]) / STATE / JOURNAL_NAME
+    try:
+        with contextlib.closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT json_extract(checkpoint, '$.reason') FROM events "
+                "WHERE operation_id = ? ORDER BY cursor DESC LIMIT 1",
+                (str(operation_id),),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    reason = row[0] if row else None
+    return reason if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,64}", reason) else None
+
+
+def _busy(config: dict) -> bool:
+    """Whether the executor of this instance runs or an installer switch or return is open."""
+    try:
+        executor = docker(
+            "container", "inspect", "--format", "{{.State.Running}}", container_name(config),
+            check=False,
+        )
+        if executor.returncode == 0 and executor.stdout.strip() == "true":
+            return True
+        record = read_record(Path(config["data"]))
+    except (OSError, ValueError, subprocess.SubprocessError, UnreadableSwitchRecord):
+        return False
+    return record is not None and record.state in _BUSY_SWITCH
+
+
+def _wait(config: dict, operation_id: UUID) -> None:
+    """Wait until the installer step and the target's preparation reach ``prepared``.
+
+    The journal may be rewritten by a newer installer and is replaced on a return, so each
+    poll opens it afresh and reads only the frozen ``stage`` column. Raises
+    OfflineUpdateError when the operation ends, or stays at rest (no executor runs and no
+    switch or return is open) for REST_SECONDS, before ``prepared``.
+    """
+    step = _installer_step()
+    stage, rest = None, None
+    while True:
+        try:
+            current = step._journal_stage(config, operation_id)
+        except step.InstallerSwitchError:
+            current = None  # Being replaced; read it again.
+        if current is not None and current != stage:
+            stage = current
+            sys.stderr.write(f"Stage: {stage}\n")
+        known = _STAGES.get(stage)  # A later installer may know more stages.
+        if known is not None and known.terminal:
+            break
+        if known is not None and known not in _WAITING:
+            return
+        if _busy(config):
+            rest = None
+        elif rest is None:
+            rest = time.monotonic()
+        elif time.monotonic() - rest >= REST_SECONDS:
+            break
+        time.sleep(POLL_SECONDS)
+    reason = _reason(config, operation_id)
+    raise OfflineUpdateError(
+        f"{stage or 'unknown'}{f': {reason}' if reason else ''}. Operation ID {operation_id}"
+    )
+
+
+def _update_through_installer(
+    args, config: dict, trust: TrustPolicy, bundle: OfflineBundle | None, info: InstallerInfo,
+) -> UUID:
+    """Hand an offline update to the installed installer, which runs the installer step.
+
+    The target release's installer then prepares the update from the published bundle;
+    this process holds no claim and only waits for ``prepared``.
+    """
+    data = Path(config["data"])
+    store = OperationStore.for_host(data)
+    local = StagingDocker(data, Path("/root/.docker"))
+    deadline = Deadline(RetryPolicy(), Path(config["temporary"]))
+    operation = store.get(args.operation_id) if args.operation_id is not None else store.active()
+    if args.operation_id is not None and operation is None:
+        raise ValueError("Unknown offline operation")
+    if operation is not None and (
+        operation.request.bundle_id is None
+        or (bundle is not None and bundle.id != operation.request.bundle_id)
+        or operation.request.kind.value != args.action
+    ):
+        raise OperationConflict(operation.id)
+
+    if operation is None:
+        assert bundle is not None
+        try:
+            record = read_record(data)
+        except UnreadableSwitchRecord:
+            raise OfflineUpdateError(
+                "The previous update's installer switch cannot be read"
+            ) from None
+        if record is not None:
+            # As at the operator's admission: that update's executor closes the switch.
+            with contextlib.suppress(OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                launch(config, str(record.operation))
+            raise OfflineUpdateError(
+                "The previous update's installer switch is still being closed; retry shortly"
+            )
+        minimum = bundle.release.compatibility.minimum_preparer_version
+        if not kernel_allows(info.version, minimum):
+            raise InstallerTooOld(minimum)
+        _, values = _configuration(config, store, deadline, local)
+        if args.confirm_rc:
+            values["DVT_ALLOW_PRERELEASE"] = "true"
+        if bundle.release.channel == "rc" and values.get("DVT_ALLOW_PRERELEASE") != "true":
+            raise incompatible("Use --confirm-rc to prepare the selected release candidate")
+        _load_installer(bundle, local, deadline)
+        write_selected_manifest(data, bundle.pin, bundle.signed)
+        step = _installer_step()
+        # The committed release's installer runs the executor, as at the operator's admission.
+        select_installer(config, step._committed(config)["images"][step.MANAGER_SERVICE])
+        request = OperationRequest(
+            OperationKind.UPDATE, bundle.pin,
+            bundle_id=bundle.id, config_id=save_config(store, values),
+        )
+        _publish(bundle, store, trust)
+        operation = store.admit(request, idempotency_key=f"offline-{uuid4()}")
+    elif operation.stage not in _WAITING:
+        return operation.id
+    elif args.config is not None:
+        raise ValueError("Continue the same operation with its saved configuration and ID")
+    else:
+        published = read_bundle(store, operation.request.bundle_id, trust)
+        _load_installer(published, local, deadline)
+        write_selected_manifest(data, published.pin, published.signed)
+    launch(config, str(operation.id))
+    _wait(config, operation.id)
+    return operation.id
+
+
 def run(args) -> dict:
     data = safe_path(args.dir)
     if args.operation_id is not None and args.bundle is not None:
@@ -367,6 +595,8 @@ def run(args) -> dict:
     if args.operation_id is not None:
         if config is None or args.action not in {"install", "update"}:
             raise ValueError("An installation or update operation requires an existing instance")
+        if args.action == "update" and (info := _offline_step(config)) is not None:
+            return {"operation_id": str(_update_through_installer(args, config, trust, None, info))}
         return {"operation_id": str(_prepare(args, config, trust, None, {}))}
 
     parent = data if existing or data.is_dir() else data.parent
@@ -426,6 +656,9 @@ def run(args) -> dict:
             raise ValueError("Supply the protected initial installation configuration or operation ID")
         elif args.action == "update" and args.config is not None:
             raise ValueError("Offline update uses the committed source settings")
+        if args.action == "update" and (info := _offline_step(config)) is not None:
+            operation_id = _update_through_installer(args, config, trust, bundle, info)
+            return {"operation_id": str(operation_id)}
         return {"operation_id": str(_prepare(args, config, trust, bundle, values))}
 
 
@@ -453,6 +686,10 @@ def main() -> int:
         sys.stdout.write(json.dumps(run(args), sort_keys=True) + "\n")
     except OperationConflict as error:
         sys.stderr.write(f"{error}. Operation ID {error.operation_id}\n")
+        return 1
+    except OfflineUpdateError as error:
+        # Run with -m this module is __main__, so the module check below would hide the text.
+        sys.stderr.write(f"{error}\n")
         return 1
     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Tool stderr and raw input can contain credentials or operator settings.
