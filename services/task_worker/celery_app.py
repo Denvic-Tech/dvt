@@ -492,6 +492,11 @@ async def _initialize_extension_runtime_before_pool() -> None:
     try:
         logger.debug("Task worker startup: preparing extensions before pool init")
         await _ensure_extension_runtime_for_task_process_async()
+        if await _read_extension_runtime_generation() != _extension_runtime_generation:
+            # The synchronization above changed the stored rows itself (a manifest read for
+            # the first time) or an installation arrived meanwhile. Prepare that state too,
+            # or the first task would take it for a new generation and ask for a refresh.
+            await _ensure_extension_runtime_for_task_process_async()
         logger.debug("Task worker startup: extension runtime initialized before pool init")
     finally:
         # asyncio.run() closes its loop after this coroutine. Do not leave pooled

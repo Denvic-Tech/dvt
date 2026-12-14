@@ -916,7 +916,8 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
 
         # Unexpected execution-child death is reported by Celery's MainProcess as
         # WorkerLostError. PostgreSQL must become ERROR/WORKER_LOST without any
-        # implicit pipeline retry, while Celery replaces only the child process.
+        # implicit pipeline retry. The worker then takes no task again and exits with
+        # code 70, so that the container restart policy starts a clean worker.
         killed_id = f"unexpected-child-loss-{uuid4().hex[:6]}"
         _dispatch_sleep(killed_id, seconds=20, send_ws_messages=True)
         _wait_task_in_status(engine=test_engine, task_id=killed_id, expected=TaskExecutionStatus.RUNNING)
@@ -924,20 +925,13 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         os.kill(killed_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
         assert _wait_task_status(engine=test_engine, task_id=killed_id, timeout_sec=30.0) == TaskExecutionStatus.ERROR
-        assert worker_proc.poll() is None, _read_worker_logs(worker_log_path)
         with Session(test_engine) as session:
             killed_row = session.exec(
                 select(TaskRecord).where(TaskRecord.task_id == killed_id)
             ).one()
         assert killed_row.termination_reason == "WORKER_LOST"
         assert set(_read_task_telemetry_pids(redis_client, killed_id)) == {killed_pid}
-
-        after_kill = f"after-kill-{uuid4().hex[:6]}"
-        _dispatch_sleep(after_kill, seconds=1)
-        assert _wait_task_status(engine=test_engine, task_id=after_kill) == TaskExecutionStatus.SUCCESS
-        replacement_pid = _wait_pid(after_kill)
-        assert replacement_pid != killed_pid
-        assert worker_proc.poll() is None
+        assert worker_proc.wait(timeout=30) == 70, _read_worker_logs(worker_log_path)
         assert not list(Path(worker_tmp).rglob("*.partd"))
     finally:
         if async_engine is not None:
