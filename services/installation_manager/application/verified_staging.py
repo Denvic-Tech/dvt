@@ -33,6 +33,7 @@ from ..domain.release_manifest import (
     digest_of,
 )
 from ..infrastructure.catalog_files import read_selected_manifest
+from ..infrastructure.deployment_release import committed_settings, project_settings
 from ..infrastructure.offline_host import (
     check_bundle_host,
     check_engine,
@@ -257,6 +258,8 @@ class VerifiedStaging:
             compose_path, identity.compose_project, profiles, env, deadline
         )
         check_model(current, identity, release, env, active=True)
+        saved = committed_settings(identity) if operation.request.kind is OperationKind.UPDATE else None
+        project_settings(saved, env, current, full)
         local_ui = (
             self.local_ui_image
             if operation.request.kind is OperationKind.INSTALL and bundle is None else None
@@ -384,6 +387,7 @@ class VerifiedStaging:
                     "profiles": profiles,
                     "services": plan.image_references,
                     "model_digest": digest_of(canonical_json(current)),
+                    **({"deployment_settings": saved} if saved is not None else {}),
                     "trust": self.trust.as_document(),
                     "add": plan.additions,
                     "recreate": plan.recreate,

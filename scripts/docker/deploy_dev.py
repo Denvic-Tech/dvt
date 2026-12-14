@@ -63,7 +63,6 @@ if __name__ == "__main__":
     ]
     if args.remove_orphans:
         command.append("--remove-orphans")
-    command.extend(["--scale", f"task-worker={os.getenv('DVT_TASK_WORKERS_COUNT', '1')}"])
 
     result = subprocess.run(command, env=env, check=False)
     sys.exit(result.returncode)

@@ -44,6 +44,7 @@ from ..infrastructure.application_host import (
     ComposeApplicationHost,
     _literal,
 )
+from ..infrastructure.deployment_release import verify_settings
 from ..infrastructure.maintenance_archive import verify_copy_files
 from ..infrastructure.maintenance_database import frozen_sql
 from ..infrastructure.operation_files import _require_regular_file
@@ -55,12 +56,18 @@ from ..infrastructure.staging_compose import COMPOSE_LIMIT
 from ..infrastructure.staging_docker import _compose_value
 from .application_apply import LIMIT, _artifact, _compose_literal, _validate_runtime
 from .portable_restore import inspect_copy
+from .restore_network import (
+    AUTHORIZED as AUTHORIZATION,
+    REMAP,
+    commit_network,
+    prepare_network,
+    restore_intent,
+)
 
 STAGES = {
     OperationStage.BACKUP, OperationStage.RECOVERY_REQUIRED, OperationStage.RECOVERING,
     OperationStage.VERIFYING, OperationStage.RESUMING,
 }
-AUTHORIZATION = "restore-authorization.json"
 FINAL_PROOF = "restore-proof.json"
 ACCESS_COOKIE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 AUTH_PROBE = """
@@ -188,15 +195,17 @@ class RestoreRuntime:
             try:
                 directory = artifact_directory(self.store, ArtifactKind.STAGING, operation_id)
                 marker, prior, model = self._prepare(operation, directory)
+                remapped = prepare_network(
+                    self.config, directory, marker, prior, model,
+                    starting=stage is OperationStage.BACKUP and authorize,
+                )
+                expected_intent = restore_intent(marker, remapped)
                 if authorize:
-                    write_artifact(
-                        directory / AUTHORIZATION,
-                        canonical_json({"backup_digest": marker["manifest_digest"]}),
-                    )
+                    write_artifact(directory / AUTHORIZATION, canonical_json(expected_intent))
                 intent = read_artifact(directory / AUTHORIZATION, LIMIT)
                 if intent is None:
                     return False
-                if strict_json(intent) != {"backup_digest": marker["manifest_digest"]}:
+                if strict_json(intent) != expected_intent:
                     raise ValueError("The restore authorization refers to a different copy")
 
                 if stage is OperationStage.BACKUP:
@@ -218,7 +227,9 @@ class RestoreRuntime:
                 }, deadline)
                 host.bind_images()
                 _validate_restored_runtime(host.services, model.get("networks", {}), self.config)
-                origin = self.store.identity().public_url
+                origin = (
+                    remapped.network.public_urls[0] if remapped else self.store.identity().public_url
+                )
                 worker = host.services["task-worker"]
                 count = (worker.get("deploy") or {}).get("replicas", worker.get("scale", 1))
 
@@ -282,6 +293,11 @@ class RestoreRuntime:
 
                 reason = FailureReason.COMPOSE
                 data = Path(self.config["data"])
+                verify_settings(prior.get("deployment_settings"), host)
+                if remapped:
+                    commit_network(
+                        self.config, self.store, operation_id, directory, prior, model, remapped,
+                    )
                 atomic_write(data / "docker-compose.yaml", compose)
                 atomic_write(data / CONTROL / "current-manager", manager_image.encode())
                 atomic_write(data / CONTROL / "current-release.json", canonical_json({
@@ -333,12 +349,16 @@ class RestoreRuntime:
         if read_artifact(pointer, LIMIT) is None:
             current = _artifact(data / CONTROL / "current-release.json")
             compose = _artifact(data / "docker-compose.yaml", 8 * COMPOSE_LIMIT)
+            write_artifact(directory / "restore-source.env", _artifact(data / ".env"))
             write_artifact(source_compose, compose)
             write_artifact(pointer, current)
         else:
             current = _artifact(pointer)
             compose = _artifact(source_compose, 8 * COMPOSE_LIMIT)
         prior = strict_json(current)
+        original_env = directory / "restore-source.env"
+        if not original_env.exists() or not (directory / REMAP).exists():
+            original_env = data / ".env"
         model = _compose_value(strict_json(compose))
         old_op = self.store.get(UUID(prior.get("authorized_operation", prior["operation"])))
         if (
@@ -350,7 +370,7 @@ class RestoreRuntime:
             or prior["manifest_digest"] != metadata["source_digest"]
             or prior["revision"] != metadata["source_revision"]
             or prior["compose_digest"] != digest_of(compose)
-            or prior["config_digest"] != digest_of(_artifact(data / ".env"))
+            or prior["config_digest"] != digest_of(_artifact(original_env))
             or {role: image for role, image in prior["images"].items() if role != "migrate"}
             != metadata["source_images"]
             or any(model["services"][role]["image"] != image for role, image in prior["images"].items())

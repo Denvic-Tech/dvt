@@ -45,10 +45,11 @@ class StatusService:
         installed = self._lib.installed()
 
         public_urls = [u for u in env.get("DVT_PUBLIC_URL", "").split(";") if u]
+        default_workers = 1 if installed else 4
         try:
-            workers = int(env.get("DVT_TASK_WORKERS_COUNT", "1"))
+            workers = int(env.get("DVT_TASK_WORKERS_COUNT", default_workers))
         except ValueError:
-            workers = 1
+            workers = default_workers
 
         return {
             "is_update": installed,

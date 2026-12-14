@@ -109,9 +109,21 @@ Use `--channel rc` to start from the latest ready release candidate, or
 and installer options are described in the
 [installation and upgrade guide](services/installation_manager/customer_installation.md).
 
+### Configure a running installation
+
+Open **Настройки** as a superadministrator. On manager-controlled installations,
+**Сеть** publishes one or more host IP and port pairs to the proxy's HTTP port.
+Keep the independent manager link available. Sign in through the primary URL and
+confirm within 120 seconds of readiness, or the manager restores the previous route.
+
+**Выполнение и ресурсы** controls worker count, CPU and memory per worker, memory
+protection and task duration. New installations default to four single-slot workers.
+Reducing capacity or replacing workers waits for accepted work to finish.
+See the [configuration and recovery guide](services/installation_manager/customer_installation.md#настройки-экземпляра).
+
 ### Update an existing installation
 
-A superadministrator opens **Профиль → Обновление DVT**, selects a reachable release,
+A superadministrator opens **Настройки → Обслуживание**, selects a reachable release,
 and prepares the update while DVT remains available. Save the operation ID and
 open the independent manager before applying the update. Confirm the maintenance
 window, then follow the operation log while the main UI may be temporarily unavailable.

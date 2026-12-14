@@ -47,6 +47,7 @@ from ..infrastructure.application_host import (
     ApplyError,
     ComposeApplicationHost,
 )
+from ..infrastructure.deployment_release import project_settings, verify_settings
 from ..infrastructure.installer_snapshot import committed_images, switched_installer
 from ..infrastructure.maintenance_archive import verify_copy
 from ..infrastructure.maintenance_database import confirm_return_to_source_sql, frozen_sql
@@ -309,6 +310,10 @@ class ApplicationApply:
         full = docker.config(compose, identity.compose_project, ("*",), env, deadline)
         check_model(model, identity, distribution, env, active=True)
         check_model(full, identity, distribution, env, active=False)
+        if operation.request.kind is OperationKind.UPDATE:
+            project_settings(plan.get("deployment_settings"), env, model, full)
+        elif "deployment_settings" in plan:
+            raise ApplyError(FailureReason.COMPOSE, "Unexpected settings for a fresh install")
         if (
             operation.request.kind is OperationKind.INSTALL
             and operation.request.bundle_id is None
@@ -389,6 +394,7 @@ class ApplicationApply:
         if (
             applied["manifest_digest"] != plan["applied_manifest_digest"]
             or applied["release_id"] != plan["applied_release_id"]
+            or applied.get("deployment_settings") != plan.get("deployment_settings")
             or applied["instance"] != str(operation.instance_id)
             or applied["compose_digest"]
             != digest_of(_artifact(data / "docker-compose.yaml", 8 * COMPOSE_LIMIT))
@@ -858,6 +864,7 @@ class ApplicationApply:
                         raise ApplyError(reason, "The enabled application did not pass readiness")
 
                 reason = FailureReason.COMPOSE
+                verify_settings(plan.get("deployment_settings"), host)
                 host.restore_restart_policy()
                 data = Path(self.config["data"])
                 # Compose runs from the private staging copy until readiness. The previous
@@ -880,6 +887,8 @@ class ApplicationApply:
                             "config_digest": digest_of(env_bytes),
                             "profiles": plan["profiles"],
                             "images": plan["services"],
+                            **({"deployment_settings": plan["deployment_settings"]}
+                               if "deployment_settings" in plan else {}),
                         }
                     ),
                 )

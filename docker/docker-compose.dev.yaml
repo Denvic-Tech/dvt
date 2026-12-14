@@ -115,6 +115,8 @@ services:
   task-worker:
     <<: *default-logging
     image: dvt/task-worker-dev:latest
+    deploy:
+      replicas: ${DVT_TASK_WORKERS_COUNT:-4}
     init: true
     stop_grace_period: 90s
     build:
@@ -154,6 +156,7 @@ services:
       VALKEY_PASSWORD: ${DVT_VALKEY_PASSWORD:-valkeypass}
       VALKEY_DB: ${DVT_VALKEY_DB:-0}
       CELERY_VISIBILITY_TIMEOUT_SEC: ${DVT_CELERY_VISIBILITY_TIMEOUT_SEC:-28800}
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD:-1}
 
     depends_on:
       migrate:

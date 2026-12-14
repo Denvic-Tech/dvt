@@ -128,6 +128,7 @@ services:
       GATEWAY_HOST: ${DVT_GATEWAY_HOST:-gateway}
       GATEWAY_PORT: ${DVT_GATEWAY_PORT:-8000}
 
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD:-1}
       TASK_WORKER_HOST: ${DVT_TASK_WORKER_INTERNAL_HOST:-0.0.0.0}
       TASK_WORKER_PORT: ${DVT_TASK_WORKER_INTERNAL_PORT:-8000}
 
@@ -152,7 +153,7 @@ services:
       - ${DVT_LIB_DIR:-/var/lib/dvt}/installation:/app/installation
       - ${DVT_LIB_DIR:-/var/lib/dvt}/extensions:/app/extensions
     deploy:
-      replicas: ${DVT_TASK_WORKERS_COUNT:-1}
+      replicas: ${DVT_TASK_WORKERS_COUNT:-4}
     depends_on:
       migrate:
         condition: service_completed_successfully

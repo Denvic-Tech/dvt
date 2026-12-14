@@ -254,6 +254,9 @@ def create_app(config: dict, store: OperationStore, static_dir: Path | None) -> 
         }
 
     from .operator_api import operator_router
+    from .restore_network_api import restore_network_router
+
+    app.include_router(restore_network_router(config, store, auth))
 
     app.include_router(catalog_router(config, store, auth))
     app.include_router(operator_router(config, store, auth, snapshot, start, diagnostics, static_dir))

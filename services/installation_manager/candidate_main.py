@@ -6,6 +6,7 @@ import os
 import secrets
 import ssl
 import sys
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
@@ -57,7 +58,23 @@ def _store(config: dict) -> OperationStore:
     store = OperationStore.for_host(Path(config["data"]))
     expected = _identity(config)
     if store.identity() != expected:
-        raise ValueError("The journal does not belong to the configured instance")
+        # A confirmed URL is written to host.json before the final journal transaction.
+        # Only resume that precise interrupted commit, never another host or project.
+        from .application.deployment_settings import DeploymentSettings
+        from .application.restore_network import interrupted_remap
+
+        if interrupted_remap(store, expected):
+            return store
+        active = DeploymentSettings(config, store).pending()
+        if (
+            not active or active.phase not in {"commit", "reopen"}
+            or active.operation.group != "network"
+            or active.operation.after.network.public_urls[0] != expected.public_url
+            or store.identity() != replace(
+                expected, public_url=active.operation.before.network.public_urls[0]
+            )
+        ):
+            raise ValueError("The journal does not belong to the configured instance")
     return store
 
 

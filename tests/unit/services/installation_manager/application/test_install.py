@@ -120,7 +120,7 @@ def test_compose_up_removes_orphans_and_lets_saved_env_decide(
 
     commands = [call.kwargs["command"] for call in docker.compose.call_args_list]
     assert commands == [
-        ["up", "-d", "--remove-orphans", "--pull", "always", "--scale", "task-worker=1"]
+        ["up", "-d", "--remove-orphans", "--pull", "always", "--scale", "task-worker=4"]
     ]
     assert not {"COMPOSE_PROFILES", "DVT_AI_MCP_ENABLED", "DVT_AI_MCP_INTERNAL_SECRET"} & set(
         os.environ
