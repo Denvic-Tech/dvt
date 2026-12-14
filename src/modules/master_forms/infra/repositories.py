@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -16,7 +17,12 @@ from ..domain.exceptions import (
 from ..domain.gateways import FormRowStorageGateway
 from ..domain.repositories import MasterFormRepository, MasterFormVersionRepository
 from ..domain.types import FormVersionStatus
-from .db_models import MasterFormRecord, MasterFormRowRevisionRecord, MasterFormVersionRecord
+from .db_models import (
+    MasterFormRecord,
+    MasterFormRowRevisionRecord,
+    MasterFormVersionRecord,
+    MasterFormWorkspaceRecord,
+)
 from .mappers import (
     as_utc,
     form_domain_to_record,
@@ -39,6 +45,43 @@ class SQLMasterFormRepository(MasterFormRepository):
             statement = statement.with_for_update().execution_options(populate_existing=True)
         record = (await self._session.execute(statement)).scalar_one_or_none()
         return form_record_to_domain(record) if record is not None else None
+
+    async def active_editor(self, form_id: str, now: datetime) -> tuple[str, str] | None:
+        workspace = MasterFormWorkspaceRecord
+        # Do not fetch potentially large drafts on every heartbeat.
+        query = sa.select(col(workspace.user_id), col(workspace.session_id)).where(
+            col(workspace.form_id) == form_id, col(workspace.expires_at) > now
+        )
+        row = (await self._session.execute(query)).one_or_none()
+        return (row[0], row[1]) if row else None
+
+    async def _write_workspace(self, form_id: str, user_id: str, **changes: Any) -> None:
+        # The caller already holds the parent form lock, including on the first insert.
+        model = MasterFormWorkspaceRecord
+        result = await self._session.execute(
+            sa.update(model)
+            .where(col(model.form_id) == form_id, col(model.user_id) == user_id)
+            .values(**changes)
+        )
+        if not result.rowcount:
+            self._session.add(model(form_id=form_id, user_id=user_id, **changes))
+            await self._session.flush()
+
+    async def set_editor(
+        self, form_id: str, user_id: str, session_id: str | None, expires_at: datetime | None
+    ) -> None:
+        await self._write_workspace(form_id, user_id, session_id=session_id, expires_at=expires_at)
+
+    async def read_scratch(self, form_id: str, user_id: str) -> dict[str, Any] | None:
+        model = MasterFormWorkspaceRecord
+        return await self._session.scalar(
+            sa.select(col(model.scratch)).where(
+                col(model.form_id) == form_id, col(model.user_id) == user_id
+            )
+        )
+
+    async def write_scratch(self, form_id: str, user_id: str, data: dict[str, Any] | None) -> None:
+        await self._write_workspace(form_id, user_id, scratch=data)
 
     async def get_by_name(self, organization_id: str, name: str) -> MasterForm | None:
         statement = sa.select(MasterFormRecord).where(

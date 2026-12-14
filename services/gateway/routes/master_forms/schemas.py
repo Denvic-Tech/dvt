@@ -213,6 +213,16 @@ class StagedImportRowSchema(_FromDomain):
     canonical_values_by_field_id: dict[str, Any]
 
 
+class ExcelInferenceResponse(_FromDomain):
+    sheet_names: list[str]
+    selected_sheet: str
+    header_row: int
+    headers: list[str]
+    schema_snapshot: MasterFormSchemaSnapshotSchema
+    row_count: int
+    sample_rows: list[dict[str, Any]]
+
+
 class ExcelPreviewResponse(_FromDomain):
     sheet_names: list[str]
     selected_sheet: str
@@ -231,3 +241,23 @@ class ExcelCommitRequest(BaseModel):
     rows: list[dict[str, Any]]
     expected_data_rev: int | None = None
     target_version_number: int | None = None
+
+
+class MasterFormEditorRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    release: bool = False
+
+
+class ScratchRow(BaseModel):
+    row_id: str
+    sort_key: float = Field(allow_inf_nan=False)
+    row_rev: int
+    values_by_field_id: dict[str, str | int | float | bool | None]
+
+
+class MasterFormScratch(BaseModel):
+    version_id: str
+    version_number: int
+    schema_rev: int
+    data_rev: int
+    rows: list[ScratchRow]

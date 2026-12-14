@@ -90,3 +90,13 @@ class MasterFormRowRevisionRecord(SQLModel, table=True):
         ),
         sa.Index("ix_master_form_row_rev_lookup", "form_id", "valid_to_ver", "valid_from_ver"),
     )
+
+
+class MasterFormWorkspaceRecord(SQLModel, table=True):
+    __tablename__ = "master_form_workspaces"
+
+    form_id: str = Field(foreign_key="master_forms.id", ondelete="CASCADE", primary_key=True)
+    user_id: str = Field(foreign_key="users.id", ondelete="CASCADE", primary_key=True)
+    session_id: str | None = Field(default=None, max_length=64)
+    expires_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
+    scratch: dict[str, Any] | None = Field(default=None, sa_column=sa.Column(JSONBCompat))

@@ -41,6 +41,7 @@ from .types import (
 )
 from .value_objects import (
     DependentProjectUsage,
+    ExcelInferenceResult,
     ExcelParsedSheet,
     ExcelPreviewResult,
     FieldSpec,
@@ -59,6 +60,7 @@ __all__ = [
     "V1_ACTIVE_FIELD_KINDS",
     "DependentProjectUsage",
     "ExcelImportMode",
+    "ExcelInferenceResult",
     "ExcelParsedSheet",
     "ExcelPreviewResult",
     "FieldKind",

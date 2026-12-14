@@ -539,11 +539,17 @@ def test_gateway_openapi_exposes_master_form_operations_and_excel_binary():
     assert set(operations) == {
         ("", "get"),
         ("", "post"),
+        ("/excel/infer", "post"),
+        ("/excel/create", "post"),
         ("/{form_id}", "get"),
         ("/{form_id}", "patch"),
         ("/{form_id}", "delete"),
         ("/{form_id}/versions", "get"),
         ("/{form_id}/schema", "post"),
+        ("/{form_id}/editor", "post"),
+        ("/{form_id}/scratch", "get"),
+        ("/{form_id}/scratch", "put"),
+        ("/{form_id}/scratch", "delete"),
         ("/{form_id}/versions/{version_number}/tag", "patch"),
         ("/{form_id}/versions/{version_number}/restore", "post"),
         ("/{form_id}/draft/publish", "post"),
@@ -565,3 +571,24 @@ def test_gateway_openapi_exposes_master_form_operations_and_excel_binary():
     assert body["properties"]["import_mode"]["default"] == "replace"
     responses = operations["/{form_id}/excel/export", "get"]["responses"]
     assert responses["200"]["content"][XLSX]["schema"]["format"] == "binary"
+
+
+def test_private_scratch_and_editor_routes(harness):
+    harness.use_cases.edit.execute.return_value = True
+    assert harness.client.post(f"{FORM}/editor", json={"session_id": "a"}).json() is True
+    harness.use_cases.edit.execute.assert_awaited_once_with(ACTOR, "form-1", "a", release=False)
+    scratch = {
+        "version_number": 1,
+        "version_id": "v1",
+        "schema_rev": 1,
+        "data_rev": 1,
+        "rows": [
+            {"row_id": "abc", "sort_key": 1, "row_rev": 1, "values_by_field_id": {"qty": "bad"}}
+        ],
+    }
+    assert harness.client.put(f"{FORM}/scratch", json=scratch).status_code == 204
+    harness.use_cases.save_scratch.execute.assert_awaited_once_with(ACTOR, "form-1", scratch)
+    harness.use_cases.get_scratch.execute.return_value = scratch
+    assert harness.client.get(f"{FORM}/scratch").json() == scratch
+    assert harness.client.delete(f"{FORM}/scratch").status_code == 204
+    harness.use_cases.save_scratch.execute.assert_awaited_with(ACTOR, "form-1", None)

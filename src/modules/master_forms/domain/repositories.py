@@ -1,13 +1,26 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from datetime import datetime
+from typing import Any, Protocol
 
 from .entities import MasterForm, MasterFormVersion
 
 
 class MasterFormRepository(Protocol):
     async def get(self, form_id: str, *, for_update: bool = False) -> MasterForm | None: ...
+
+    async def active_editor(self, form_id: str, now: datetime) -> tuple[str, str] | None: ...
+
+    async def set_editor(
+        self, form_id: str, user_id: str, session_id: str | None, expires_at: datetime | None
+    ) -> None: ...
+
+    async def read_scratch(self, form_id: str, user_id: str) -> dict[str, Any] | None: ...
+
+    async def write_scratch(
+        self, form_id: str, user_id: str, data: dict[str, Any] | None
+    ) -> None: ...
 
     async def get_by_name(self, organization_id: str, name: str) -> MasterForm | None: ...
 

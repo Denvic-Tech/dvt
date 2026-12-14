@@ -148,6 +148,19 @@ class ExcelParsedSheet:
     selected_sheet: str
     headers: tuple[str, ...]
     raw_rows: tuple[dict[str, Any], ...]
+    header_row: int = 0
+    source_row_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ExcelInferenceResult:
+    sheet_names: tuple[str, ...]
+    selected_sheet: str
+    header_row: int
+    headers: tuple[str, ...]
+    schema_snapshot: FormSchemaSnapshot
+    row_count: int
+    sample_rows: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True, slots=True)

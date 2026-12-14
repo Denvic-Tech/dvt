@@ -11,6 +11,7 @@ from src.modules.master_forms.domain import (
     FormSchemaSnapshot,
     FormVersionStatus,
     MasterFormExcelInvalidError,
+    MasterFormLimitExceededError,
     MasterFormRow,
     MasterFormVersion,
 )
@@ -85,6 +86,41 @@ def test_invalid_workbook_sheet_and_header_raise_domain_error():
     ):
         with pytest.raises(MasterFormExcelInvalidError):
             gateway.parse_workbook(content, **options)
+
+
+def test_inspection_skips_unusable_cover_sheet_and_ignores_styled_empty_cells():
+    book = Workbook()
+    book.active.title = "Cover"
+    book.active["A1"] = "=SUM(A2:A3)"
+    sheet = book.create_sheet("Table")
+    sheet.append(("Code",))
+    sheet.append((42, None, 123))
+    sheet["XFD100000"].font = Font(bold=True)
+    content = _bytes(book)
+    gateway = OpenpyxlFormExcelGateway()
+    table = gateway.inspect_workbook(content, sheet_name=None, header_row=None, max_rows=1)
+    assert table.selected_sheet == "Table"
+    assert table.raw_rows == ({"Code": 42, "Column C": 123},)
+    with pytest.raises(MasterFormExcelInvalidError, match="A1"):
+        gateway.inspect_workbook(content, sheet_name="Cover", header_row=0, max_rows=1)
+
+
+def test_inspection_enforces_row_limit_and_rejects_unreadable_sheets():
+    book = Workbook()
+    book.active.append(["A"])
+    book.active.append([1])
+    book.active.append([2])
+    content = _bytes(book)
+    gateway = OpenpyxlFormExcelGateway()
+    with pytest.raises(MasterFormLimitExceededError):
+        gateway.inspect_workbook(content, sheet_name=None, header_row=None, max_rows=1)
+    for data, name, header in (
+        (b"invalid", None, 0),
+        (content, "unknown", None),
+        (content, None, 5),
+    ):
+        with pytest.raises(MasterFormExcelInvalidError):
+            gateway.inspect_workbook(data, sheet_name=name, header_row=header, max_rows=5)
 
 
 def _version(fields):

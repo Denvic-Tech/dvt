@@ -12,11 +12,13 @@ from .flow import (
     CommitExcelImport,
     CommitRowBatch,
     CreateMasterForm,
+    CreateMasterFormFromExcel,
     DeleteMasterForm,
     DiscardFormDraft,
     ExportFormExcel,
     GetFormRows,
     GetMasterForm,
+    InferMasterFormExcel,
     ListFormVersions,
     ListMasterForms,
     PreviewExcelImport,
@@ -26,6 +28,7 @@ from .flow import (
     UpdateMasterFormMeta,
     UpdateVersionTag,
 )
+from .flow.use_cases.workspace import EditMasterForm, GetMasterFormScratch, SaveMasterFormScratch
 from .infra import (
     AppSettingsFormLimitsGateway,
     OpenpyxlFormExcelGateway,
@@ -38,9 +41,14 @@ from .infra import (
 
 @dataclass(frozen=True, slots=True)
 class MasterFormsUseCases:
+    edit: EditMasterForm
+    get_scratch: GetMasterFormScratch
+    save_scratch: SaveMasterFormScratch
     list_forms: ListMasterForms
     get_form: GetMasterForm
     create_form: CreateMasterForm
+    infer_excel: InferMasterFormExcel
+    create_from_excel: CreateMasterFormFromExcel
     update_form_meta: UpdateMasterFormMeta
     delete_form: DeleteMasterForm
     list_versions: ListFormVersions
@@ -73,11 +81,17 @@ def build_master_forms_use_cases(session: AsyncSession) -> MasterFormsUseCases:
     usage = SQLFormUsageGateway(session)
     limits = AppSettingsFormLimitsGateway(session)
     excel = OpenpyxlFormExcelGateway()
+    create_form = CreateMasterForm(forms, versions)
 
     return MasterFormsUseCases(
+        edit=EditMasterForm(forms),
+        get_scratch=GetMasterFormScratch(forms),
+        save_scratch=SaveMasterFormScratch(forms, versions, limits),
         list_forms=ListMasterForms(forms, versions, rows, usage),
         get_form=GetMasterForm(forms, versions, rows, usage),
-        create_form=CreateMasterForm(forms, versions),
+        create_form=create_form,
+        infer_excel=InferMasterFormExcel(excel, limits),
+        create_from_excel=CreateMasterFormFromExcel(excel, limits, create_form, rows),
         update_form_meta=UpdateMasterFormMeta(forms),
         delete_form=DeleteMasterForm(forms, usage),
         list_versions=ListFormVersions(forms, versions),

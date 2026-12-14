@@ -1,6 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -24,6 +24,7 @@ from ...domain import (
 )
 from ...domain.policies import validate_and_canonicalize_cell, validate_rows
 from ..access import assert_can_access_form
+from ..exceptions import MasterFormBusyError
 
 
 async def get_form(
@@ -37,6 +38,10 @@ async def get_form(
     if form is None or form.deleted_at is not None:
         raise MasterFormNotFoundError(form_id)
     assert_can_access_form(actor, form)
+    if for_update:
+        editor = await form_repo.active_editor(form.id, datetime.now(UTC))
+        if editor and editor[0] != actor.user_id:
+            raise MasterFormBusyError()
     return form
 
 

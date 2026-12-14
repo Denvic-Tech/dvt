@@ -1,4 +1,5 @@
 from .excel import CommitExcelImport, ExportFormExcel, PreviewExcelImport
+from .excel_creation import CreateMasterFormFromExcel, InferMasterFormExcel
 from .forms import (
     CreateMasterForm,
     DeleteMasterForm,
@@ -20,11 +21,13 @@ __all__ = [
     "CommitExcelImport",
     "CommitRowBatch",
     "CreateMasterForm",
+    "CreateMasterFormFromExcel",
     "DeleteMasterForm",
     "DiscardFormDraft",
     "ExportFormExcel",
     "GetFormRows",
     "GetMasterForm",
+    "InferMasterFormExcel",
     "ListFormVersions",
     "ListMasterForms",
     "PreviewExcelImport",

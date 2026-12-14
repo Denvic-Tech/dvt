@@ -68,6 +68,15 @@ class FormUsageGateway(Protocol):
 
 
 class FormExcelGateway(Protocol):
+    def inspect_workbook(
+        self,
+        content: bytes,
+        *,
+        sheet_name: str | None,
+        header_row: int | None,
+        max_rows: int,
+    ) -> ExcelParsedSheet: ...
+
     def parse_workbook(
         self,
         content: bytes,

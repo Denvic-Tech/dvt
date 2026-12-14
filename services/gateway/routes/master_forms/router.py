@@ -3,10 +3,12 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
+from pydantic import ValidationError
 
 from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.modules.master_forms.domain import (
     ExcelImportMode,
+    ExcelInferenceResult,
     ExcelPreviewResult,
     FormRowsSnapshot,
     MasterFormDetails,
@@ -21,10 +23,13 @@ from src.modules.user.infra.fastapi.dependencies import UserAccessOnly
 from .errors import MasterFormErrorSchema, MasterFormRequestValidationErrorSchema, MasterFormsRoute
 from .schemas import (
     ExcelCommitRequest,
+    ExcelInferenceResponse,
     ExcelPreviewResponse,
     FormRowsSnapshotResponse,
     MasterFormCreateRequest,
     MasterFormDetailsSchema,
+    MasterFormEditorRequest,
+    MasterFormScratch,
     MasterFormSummarySchema,
     MasterFormUpdateMetaRequest,
     MasterFormVersionReadSchema,
@@ -79,6 +84,65 @@ async def create_master_form(
         version_tag=payload.version_tag,
         clone_from_form_id=payload.clone_from_form_id,
         clone_from_version_number=payload.clone_from_version_number,
+        organization_id=payload.organization_id,
+    )
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/excel/infer",
+    response_model=ExcelInferenceResponse,
+    responses={413: {"model": MasterFormErrorSchema}},
+)
+async def infer_master_form_excel(
+    user: UserAccessOnly,
+    session: AsyncSessionDepends,
+    file: Annotated[UploadFile, File()],
+    sheet_name: Annotated[str | None, Form()] = None,
+    header_row: Annotated[int | None, Form(ge=0)] = None,
+    organization_id: Annotated[str | None, Form()] = None,
+) -> ExcelInferenceResult:
+    """Suggest a schema and sample rows. Omit the zero-based header row to detect it."""
+    return await build_master_forms_use_cases(session).infer_excel.execute(
+        actor_from_user(user),
+        file.file,
+        sheet_name=sheet_name,
+        header_row=header_row,
+        organization_id=organization_id,
+    )
+
+
+@router.post(
+    "/excel/create",
+    response_model=MasterFormDetailsSchema,
+    status_code=status.HTTP_201_CREATED,
+    responses={409: {"model": MasterFormErrorSchema}, 413: {"model": MasterFormErrorSchema}},
+)
+async def create_master_form_from_excel(
+    user: UserAccessOnly,
+    session: AsyncSessionDepends,
+    file: Annotated[UploadFile, File()],
+    sheet_name: Annotated[str, Form()],
+    header_row: Annotated[int, Form(ge=0)],
+    payload_json: Annotated[str, Form()],
+) -> MasterFormDetails:
+    """Create a populated form using MasterFormCreateRequest JSON with reviewed field IDs."""
+    try:
+        payload = MasterFormCreateRequest.model_validate_json(payload_json)
+    except ValidationError as exc:
+        raise MasterFormExcelInvalidError("Invalid master form creation payload") from exc
+    if payload.schema_snapshot is None or payload.clone_from_form_id is not None:
+        raise MasterFormExcelInvalidError("A reviewed Excel schema is required")
+    result = await build_master_forms_use_cases(session).create_from_excel.execute(
+        actor_from_user(user),
+        file.file,
+        sheet_name=sheet_name,
+        header_row=header_row,
+        name=payload.name,
+        schema=payload.schema_snapshot.to_domain(),
+        description=payload.description,
+        version_tag=payload.version_tag,
         organization_id=payload.organization_id,
     )
     await session.commit()
@@ -375,3 +439,46 @@ async def export_master_form_excel(
         media_type=_XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
     )
+
+
+@router.post("/{form_id}/editor", responses={404: {"model": MasterFormErrorSchema}})
+async def edit_master_form(
+    form_id: str,
+    payload: MasterFormEditorRequest,
+    user: UserAccessOnly,
+    session: AsyncSessionDepends,
+) -> bool:
+    acquired = await build_master_forms_use_cases(session).edit.execute(
+        actor_from_user(user), form_id, payload.session_id, release=payload.release
+    )
+    await session.commit()
+    return acquired
+
+
+@router.get("/{form_id}/scratch", response_model=MasterFormScratch | None)
+async def get_master_form_scratch(form_id: str, user: UserAccessOnly, session: AsyncSessionDepends):
+    return await build_master_forms_use_cases(session).get_scratch.execute(
+        actor_from_user(user), form_id
+    )
+
+
+@router.put(
+    "/{form_id}/scratch", status_code=204, responses={409: {"model": MasterFormErrorSchema}}
+)
+async def save_master_form_scratch(
+    form_id: str, payload: MasterFormScratch, user: UserAccessOnly, session: AsyncSessionDepends
+) -> None:
+    await build_master_forms_use_cases(session).save_scratch.execute(
+        actor_from_user(user), form_id, payload.model_dump()
+    )
+    await session.commit()
+
+
+@router.delete("/{form_id}/scratch", status_code=204)
+async def discard_master_form_scratch(
+    form_id: str, user: UserAccessOnly, session: AsyncSessionDepends
+) -> None:
+    await build_master_forms_use_cases(session).save_scratch.execute(
+        actor_from_user(user), form_id, None
+    )
+    await session.commit()

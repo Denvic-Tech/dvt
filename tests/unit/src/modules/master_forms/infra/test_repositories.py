@@ -402,3 +402,56 @@ async def test_limits_use_defaults_when_sqlite_fixture_omits_settings_table(sess
     await invalidate_settings_cache()
     assert await AppSettingsFormLimitsGateway(session).get_limits() == MasterFormsLimits()
     assert await session.scalar(sa.select(sa.func.count()).select_from(OrganizationRecord)) == 2
+
+
+async def test_exclusive_editor_and_private_invalid_data_never_change_live_rows(session):
+    from src.modules.master_forms.domain import MasterFormActor
+    from src.modules.master_forms.facade import build_master_forms_use_cases
+    from src.modules.master_forms.flow.exceptions import MasterFormBusyError
+
+    session.add(
+        UserRecord(
+            id="other",
+            email="editor@example.com",
+            auth_provider="email",
+            hashed_password="unused",
+            organization_id="org-1",
+        )
+    )
+    await session.flush()
+    first, second = MasterFormActor(USER, "org-1"), MasterFormActor("other", "org-1")
+    app = build_master_forms_use_cases(session)
+    schema = FormSchemaSnapshot((FieldSpec("qty", "Qty", FieldKind.INT),))
+    result = await app.create_form.execute(first, "Test", schema=schema)
+    form_id = result.form.id
+    version = result.active_version
+    assert await app.edit.execute(first, form_id, "a")
+    assert await app.edit.execute(first, form_id, "a")
+    assert not await app.edit.execute(second, form_id, "b")
+    assert not await app.edit.execute(first, form_id, "wrong", release=True)
+    with pytest.raises(MasterFormBusyError):
+        await app.update_form_meta.execute(second, form_id, "Blocked")
+
+    data = {
+        "version_number": 1,
+        "version_id": version.id,
+        "schema_rev": version.schema_rev,
+        "data_rev": version.data_rev,
+        "rows": [
+            {"row_id": "draft:1", "sort_key": 1, "row_rev": 0, "values_by_field_id": {"qty": "bad"}}
+        ],
+    }
+    await app.save_scratch.execute(first, form_id, data)
+    assert await app.get_scratch.execute(first, form_id) == data
+    assert await app.get_scratch.execute(second, form_id) is None
+    assert not (await app.get_rows.execute(second, form_id)).rows
+    with pytest.raises(MasterFormConcurrencyConflictError):
+        await app.save_scratch.execute(first, form_id, {**data, "data_rev": 999})
+    await app.edit.execute(first, form_id, "a", release=True)
+    assert await app.edit.execute(second, form_id, "b")
+    await SQLMasterFormRepository(session).set_editor(
+        form_id, "other", "b", datetime.now(UTC) - timedelta(seconds=1)
+    )
+    assert await app.edit.execute(first, form_id, "c")
+    await app.save_scratch.execute(first, form_id, None)
+    assert await app.get_scratch.execute(first, form_id) is None

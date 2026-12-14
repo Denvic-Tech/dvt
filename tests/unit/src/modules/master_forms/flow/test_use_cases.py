@@ -67,6 +67,7 @@ SCHEMA = FormSchemaSnapshot((ID_FIELD, VALUE_FIELD), ("key",))
 @pytest.fixture
 def app():
     forms = create_autospec(MasterFormRepository, instance=True)
+    forms.active_editor.return_value = None
     versions = create_autospec(MasterFormVersionRepository, instance=True)
     rows = create_autospec(FormRowStorageGateway, instance=True)
     usage = create_autospec(FormUsageGateway, instance=True)

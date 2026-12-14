@@ -1,17 +1,21 @@
 import re
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from io import BytesIO
+from math import isfinite
 from typing import Any
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import Cell
+from openpyxl.cell.read_only import ReadOnlyCell
 from openpyxl.comments import Comment
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
+from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -21,6 +25,7 @@ from ..domain import (
     FieldSpec,
     FormExcelGateway,
     MasterFormExcelInvalidError,
+    MasterFormLimitExceededError,
     MasterFormRow,
     MasterFormVersion,
 )
@@ -45,22 +50,28 @@ def _select_sheet(workbook: Workbook, sheet_name: str | None) -> Worksheet:
     return sheet
 
 
-def _header_names(values: Sequence[Any]) -> tuple[str, ...]:
+def _header_names(
+    values: Sequence[Any], *, positions: Sequence[int] | None = None, folded: bool = False
+) -> tuple[str, ...]:
     names = [str(value) if value is not None and str(value).strip() else None for value in values]
-    reserved = set(names)
+    key = str.casefold if folded else str
+    reserved = {key(name) for name in names if name is not None}
     used: set[str] = set()
+    next_suffix: dict[str, int] = {}
     headers = []
-    for index, name in enumerate(names, start=1):
-        if name is not None and name not in used:
+    for index, name in enumerate(names):
+        if name is not None and key(name) not in used:
             header = name
         else:
-            base = f"Column {get_column_letter(index)}" if name is None else name
+            column = index if positions is None else positions[index]
+            base = f"Column {get_column_letter(column + 1)}" if name is None else name
             header = base
-            suffix = 2
-            while header in used or header in reserved:
+            suffix = next_suffix.get(key(base), 2)
+            while key(header) in used or key(header) in reserved:
                 header = f"{base} ({suffix})"
                 suffix += 1
-        used.add(header)
+            next_suffix[key(base)] = suffix
+        used.add(key(header))
         headers.append(header)
     return tuple(headers)
 
@@ -104,7 +115,142 @@ def _excel_value(field: FieldSpec, raw: Any) -> Any:
             return value
 
 
+# XLSX compression and sparse dimensions can hide a very large in-memory table.
+_MAX_EXPANDED_BYTES = 256 * 1024 * 1024
+_MAX_TABLE_CELLS = 2_000_000
+
+
+def _inspect_value(cell: ReadOnlyCell) -> Any:
+    value = cell.value
+    if cell.data_type == "f":
+        raise MasterFormExcelInvalidError(
+            f"Paste formulas as values before uploading Excel (cell {cell.coordinate})"
+        )
+    if cell.data_type == "e" or (isinstance(value, float) and not isfinite(value)):
+        raise MasterFormExcelInvalidError(f"Excel contains an error in cell {cell.coordinate}")
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        # A zero mask commonly represents a code, e.g. the numeric value 42 as 00042.
+        mask = cell.number_format.split(";", 1)[0]
+        if re.fullmatch(r"0{2,}", mask) and int(value) == value:
+            return str(int(value)).zfill(len(mask))
+    if isinstance(value, time | timedelta):
+        return str(value)
+    return value
+
+
+def _inspect_sheet(
+    sheet: ReadOnlyWorksheet, names: tuple[str, ...], header_row: int | None, max_rows: int
+) -> ExcelParsedSheet | None:
+    # Ignore possibly stale dimensions and keep only populated cells. Formatting at
+    # XFD1048576 must not allocate a full Excel grid or count as imported data.
+    sheet.reset_dimensions()
+    source_rows = []
+    columns: set[int] = set()
+    first = header_row or 0
+    for index, cells in enumerate(sheet.iter_rows(min_row=first + 1), start=first):
+        row = {i: _inspect_value(c) for i, c in enumerate(cells) if c.value is not None}
+        if not row:
+            if index == header_row:
+                raise MasterFormExcelInvalidError("Excel header row is empty")
+            continue
+        if (
+            header_row is None
+            and len(source_rows) == 1
+            and len(source_rows[0][1]) == 1
+            and len(row) > 1
+            and all(isinstance(value, str) for value in row.values())
+        ):
+            # A single title cell followed by a line of column labels.
+            source_rows.clear()
+            columns.clear()
+        columns.update(row)
+        source_rows.append((index, row))
+        if len(source_rows) - 1 > max_rows:
+            raise MasterFormLimitExceededError(
+                f"Master form cannot contain more than {max_rows} rows"
+            )
+        if len(columns) * len(source_rows) > _MAX_TABLE_CELLS:
+            raise MasterFormLimitExceededError("Selected Excel table is too large")
+
+    if not source_rows:
+        return None
+    first, labels = source_rows.pop(0)
+    positions = sorted(columns)
+    headers = _header_names(
+        [str(labels[i]).strip() if i in labels else None for i in positions],
+        positions=positions,
+        folded=True,
+    )
+    return ExcelParsedSheet(
+        sheet_names=names,
+        selected_sheet=sheet.title,
+        header_row=first,
+        headers=headers,
+        raw_rows=tuple(
+            {name: row.get(i) for name, i in zip(headers, positions, strict=True)}
+            for _, row in source_rows
+        ),
+        source_row_indices=tuple(index - first - 1 for index, _ in source_rows),
+    )
+
+
 class OpenpyxlFormExcelGateway(FormExcelGateway):
+    def inspect_workbook(
+        self,
+        content: bytes,
+        *,
+        sheet_name: str | None,
+        header_row: int | None,
+        max_rows: int,
+    ) -> ExcelParsedSheet:
+        if header_row is not None and not 0 <= header_row < _EXCEL_MAX_ROWS:
+            raise MasterFormExcelInvalidError("Excel header row is out of range")
+        try:
+            with ZipFile(BytesIO(content)) as archive:
+                if sum(item.file_size for item in archive.infolist()) > _MAX_EXPANDED_BYTES:
+                    raise MasterFormLimitExceededError("Expanded Excel workbook is too large")
+            workbook = load_workbook(BytesIO(content), read_only=True, keep_links=False)
+            try:
+                names = tuple(sheet.title for sheet in workbook.worksheets)
+                if sheet_name is not None and sheet_name not in names:
+                    raise MasterFormExcelInvalidError("Excel sheet was not found")
+                first_error = None
+                for sheet in workbook.worksheets:
+                    if sheet_name is not None and sheet_name != sheet.title:
+                        continue
+                    if sheet_name is None and sheet.sheet_state != "visible":
+                        continue
+                    try:
+                        parsed = _inspect_sheet(sheet, names, header_row, max_rows)
+                    except (MasterFormExcelInvalidError, MasterFormLimitExceededError) as error:
+                        if sheet_name is not None:
+                            raise
+                        # An unsuitable cover sheet must not prevent choosing another worksheet.
+                        first_error = first_error or error
+                        continue
+                    if parsed is not None:
+                        return parsed
+                if first_error is not None:
+                    raise first_error
+                raise MasterFormExcelInvalidError("No Excel header row was found")
+            finally:
+                workbook.close()
+        except (
+            BadZipFile,
+            InvalidFileException,
+            ZlibError,
+            EOFError,
+            OSError,
+            ValueError,
+            LookupError,
+            SyntaxError,
+            TypeError,
+            AttributeError,
+            RuntimeError,
+            OverflowError,
+        ) as exc:
+            raise MasterFormExcelInvalidError() from exc
+
     def parse_workbook(
         self,
         content: bytes,

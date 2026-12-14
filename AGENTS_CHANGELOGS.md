@@ -3959,3 +3959,6 @@
 
 ### 2026-12-14 04:50:14
 - Expose project readers, node names and version bindings on Master Form details, preserving organization counts and restricting graph details to owners and administrators.
+
+### 2026-12-14 04:55:03
+- Add Excel schema inference and atomic creation from reviewed columns. Keep private working copies and expiring editor sessions separate from pipeline data in migration 0075.
