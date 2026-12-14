@@ -153,6 +153,7 @@ class GetFormRows:
         version_number: int | None = None,
         *,
         include_migrating: bool = False,
+        limit: int | None = None,
     ) -> FormRowsSnapshot:
         form = await get_form(self._forms, actor, form_id)
         if version_number is None and include_migrating:
@@ -160,7 +161,7 @@ class GetFormRows:
             if draft is not None:
                 version_number = draft.version_number
         version = await get_version(self._versions, form, version_number)
-        rows = await self._rows.list_rows(form.id, version.version_number)
+        rows = await self._rows.list_rows(form.id, version.version_number, limit=limit)
         return rows_snapshot(form, version, rows)
 
 

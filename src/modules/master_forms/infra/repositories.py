@@ -267,7 +267,12 @@ class SQLFormRowStorageGateway(FormRowStorageGateway):
         )
 
     async def list_rows(
-        self, form_id: str, version_number: int, *, include_deleted: bool = False
+        self,
+        form_id: str,
+        version_number: int,
+        *,
+        include_deleted: bool = False,
+        limit: int | None = None,
     ) -> list[MasterFormRow]:
         statement = (
             sa.select(MasterFormRowRevisionRecord)
@@ -279,6 +284,8 @@ class SQLFormRowStorageGateway(FormRowStorageGateway):
         )
         if not include_deleted:
             statement = statement.where(col(MasterFormRowRevisionRecord.is_deleted).is_(False))
+        if limit is not None:
+            statement = statement.limit(limit)
         return [row_record_to_domain(record) for record in await self._session.scalars(statement)]
 
     async def count_rows(self, form_id: str, version_number: int) -> int:

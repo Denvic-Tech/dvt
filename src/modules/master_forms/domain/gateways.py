@@ -15,6 +15,7 @@ class FormRowStorageGateway(Protocol):
         version_number: int,
         *,
         include_deleted: bool = False,
+        limit: int | None = None,
     ) -> list[MasterFormRow]: ...
 
     async def count_rows(self, form_id: str, version_number: int) -> int: ...

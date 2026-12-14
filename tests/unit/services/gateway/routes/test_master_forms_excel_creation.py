@@ -124,6 +124,8 @@ async def test_infer_preview_and_create_reviewed_columns(client, upload):
     stored = await client.get(f"/master-forms/{created['form']['id']}/rows")
     rows = stored.json()["rows"]
     assert len(rows) == 12
+    sample = await client.get(f"/master-forms/{created['form']['id']}/rows", params={"limit": 3})
+    assert sample.json() == {**stored.json(), "rows": rows[:3]}
     assert rows[-1]["values_by_field_id"] == {
         fields[0]["field_id"]: "00123",
         fields[2]["field_id"]: "5",

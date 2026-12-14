@@ -315,12 +315,17 @@ async def get_master_form_rows(
     session: AsyncSessionDepends,
     version_number: int | None = None,
     include_migrating: bool = False,
+    limit: Annotated[
+        int | None,
+        Query(ge=1, le=100, description="First rows for preview. Omit for the full form."),
+    ] = None,
 ) -> FormRowsSnapshot:
     return await build_master_forms_use_cases(session).get_rows.execute(
         actor_from_user(user),
         form_id,
         version_number=version_number,
         include_migrating=include_migrating,
+        limit=limit,
     )
 
 

@@ -3965,3 +3965,6 @@
 
 ### 2026-12-14 05:19:22
 - Set the packaged Alembic revision to 0075 and register the Master Form workspace table for migration autogeneration.
+
+### 2026-12-14 05:48:46
+- Support ordered, database-limited Master Form previews of up to 100 rows, preserving full reads by default. Cover the new query limits and response with Gateway tests.

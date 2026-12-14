@@ -338,9 +338,20 @@ def test_get_rows_selects_version_and_hides_storage_fields(harness):
         "updated_at",
     }
     harness.use_cases.get_rows.execute.assert_awaited_once_with(
-        ACTOR, "form-1", version_number=2, include_migrating=True
+        ACTOR, "form-1", version_number=2, include_migrating=True, limit=None
     )
     harness.session.commit.assert_not_awaited()
+
+
+def test_preview_limits_rows_for_the_requested_version(harness):
+    response = harness.client.get(f"{FORM}/rows", params={"version_number": 2, "limit": 100})
+    assert response.status_code == 200
+    harness.use_cases.get_rows.execute.assert_awaited_once_with(
+        ACTOR, "form-1", version_number=2, include_migrating=False, limit=100
+    )
+    for invalid in (0, -1, 101):
+        assert harness.client.get(f"{FORM}/rows", params={"limit": invalid}).status_code == 422
+    harness.use_cases.get_rows.execute.assert_awaited_once()
 
 
 def test_patch_rows_maps_all_batch_operations(harness):
