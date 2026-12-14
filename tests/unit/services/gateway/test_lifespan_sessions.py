@@ -64,6 +64,8 @@ async def test_lifespan_uses_shared_async_session_factory(monkeypatch) -> None:
     startup.attach_mock(ensure_extension_deps_installed, "ensure_extension_deps")
 
     monkeypatch.setattr(lifespan_module.config.AI_MCP, "validate", Mock())
+    # The carry-over of DVT_AI_MCP_ENABLED has its own tests; keep this one off the environment.
+    monkeypatch.setattr(lifespan_module.config.AI_MCP, "ENABLED", False)
     monkeypatch.setattr(
         lifespan_module,
         "Session",
