@@ -33,7 +33,7 @@ class _Repository:
         self.enqueued.append((execution, payload))
         return EnqueueTaskResult(execution=execution)
 
-    async def claim(self, *, task_id, worker_id):
+    async def claim(self, *, task_id, worker_id, max_duration_sec=None):
         return self.claim_result
 
     async def pending_dispatches(self, *, limit):

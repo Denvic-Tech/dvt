@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -209,6 +210,29 @@ def test_retry_delay_supports_fixed_and_capped_exponential_backoff():
     assert manager.calculate_retry_delay_seconds(exponential_run, 3) == 25
 
 
+@pytest.mark.asyncio
+async def test_worker_drain_between_scheduling_and_admission_does_not_spend_retry(monkeypatch):
+    manager = ProjectSchedulerManager()
+    run = _make_run(status=ProjectScheduleRunStatus.STARTING, attempt_number=2)
+    sessions = _FakeAsyncSessionFactory()
+    sessions.session.add = MagicMock()
+    monkeypatch.setattr(project_scheduler_module, "AsyncSession", sessions)
+    monkeypatch.setattr(
+        project_scheduler_module.schedule_run_crud, "get_run_by_id", AsyncMock(return_value=run),
+    )
+    monkeypatch.setattr(
+        project_scheduler_module.schedule_run_crud, "get_attempt_task", AsyncMock(return_value=None),
+    )
+    await manager._record_attempt_failure_by_id(
+        run_id=run.id, attempt_number=2, error="Draining workers", deferred=True,
+    )
+    assert sessions.session.committed
+    assert run.status == ProjectScheduleRunStatus.PENDING
+    assert run.attempt_number == 1
+    assert run.finished_at is None
+    assert run.last_error is None
+
+
 def test_failed_attempt_waits_for_retry_until_limit_is_exhausted():
     manager = ProjectSchedulerManager()
     now = datetime(2026, 8, 10, 12, 0, tzinfo=UTC)
@@ -229,21 +253,24 @@ def test_failed_attempt_waits_for_retry_until_limit_is_exhausted():
     assert run.last_error == "second failure"
 
 
-def test_worker_lost_error_uses_scheduler_retry_policy():
+@pytest.mark.parametrize("reason", [
+    TaskTerminationReason.WORKER_LOST, TaskTerminationReason.TASK_TIMEOUT,
+])
+def test_execution_error_uses_scheduler_retry_policy(reason):
     manager = ProjectSchedulerManager()
     now = datetime(2026, 8, 10, 12, 0, tzinfo=UTC)
     run = _make_run(max_retries=2, attempt_number=1)
     task = SimpleNamespace(
         status=TaskExecutionStatus.ERROR,
         message=None,
-        termination_reason=TaskTerminationReason.WORKER_LOST,
+        termination_reason=reason,
         maintenance_worker_lost=False,
     )
 
     assert manager._apply_task_result(run, task=task, now=now) is True
     assert run.status == ProjectScheduleRunStatus.WAITING_RETRY
     assert run.next_retry_at == now.replace(second=10)
-    assert run.last_error == TaskTerminationReason.WORKER_LOST
+    assert run.last_error == reason
 
 
 def test_superseded_scheduled_execution_finishes_without_retry():

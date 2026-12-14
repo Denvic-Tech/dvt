@@ -137,21 +137,20 @@ class SQLAppSettingsRepository(AppSettingsRepository):
             decrypt_value=self.cipher.decrypt,
         )
 
-    async def get_history(self, key: str) -> list[SettingChange]:
-        definition = self.registry.get_definition(key)
-        statement = (
-            sa.select(AppSettingChangeRecord)
-            .where(AppSettingChangeRecord.key == key)
-            .order_by(AppSettingChangeRecord.changed_at.desc())
+    async def get_history(self, key: str | None) -> list[SettingChange]:
+        definitions = {item.key: item for item in self.registry.all_definitions()}
+        statement = sa.select(AppSettingChangeRecord).order_by(
+            AppSettingChangeRecord.changed_at.desc(), AppSettingChangeRecord.id.desc(),
         )
-        rows = (await self.session.execute(statement)).scalars().all()
+        if key is None:
+            statement = statement.where(AppSettingChangeRecord.key.in_(definitions.keys())).limit(200)
+        else:
+            statement = statement.where(AppSettingChangeRecord.key == key)
+        rows = (await self.session.execute(statement)).scalars()
         return [
             change_row_to_domain(
-                row,
-                definition=definition,
-                registry=self.registry,
-                codec=self.codec,
-                decrypt_value=self.cipher.decrypt,
+                row, definition=definitions[row.key], registry=self.registry,
+                codec=self.codec, decrypt_value=self.cipher.decrypt,
             )
             for row in rows
         ]

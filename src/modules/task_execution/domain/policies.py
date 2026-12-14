@@ -19,11 +19,13 @@ _TERMINATION_REASON_PRIORITY = {
     TaskTerminationReason.WORKER_LOST: 50,
     TaskTerminationReason.USER_STOP: 100,
     TaskTerminationReason.USER_HARD_STOP: 200,
+    TaskTerminationReason.TASK_TIMEOUT: 250,
     TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST: 300,
     TaskTerminationReason.OOM_GUARD: 400,
 }
 
 _FAILURE_TERMINATION_REASONS = frozenset({
+    TaskTerminationReason.TASK_TIMEOUT,
     TaskTerminationReason.OOM_GUARD,
     TaskTerminationReason.WORKER_LOST,
     TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST,

@@ -263,6 +263,21 @@ async def test_get_execution_capacity_uses_busy_heartbeat_without_telemetry_afte
 
 
 @pytest.mark.asyncio
+async def test_warming_worker_is_neither_busy_nor_ready(monkeypatch):
+    worker = _FakeWorkerState(
+        worker_id="warming", max_concurrent=1, status="online", alive=True,
+        capabilities=["full"], availability_reported=True, is_busy=False, available_slots=0,
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.servicers.orchestrator.get_worker_registry",
+        lambda: _FakeWorkerRegistry([worker]),
+    )
+    response = await OrchestratorServicer().GetExecutionCapacity(request=None, context=None)
+    assert response.workers[0].available_slots == 0
+    assert not response.workers[0].busy
+
+
+@pytest.mark.asyncio
 async def test_get_execution_capacity_returns_alive_capacity_snapshot(monkeypatch):
     workers = [
         _FakeWorkerState(

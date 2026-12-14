@@ -122,7 +122,7 @@ async def delete_setting_value(
 
 
 async def get_setting_history(
-    key: str,
+    key: str | None,
     session: AsyncSession | None = None,
 ) -> list[SettingChange]:
     async with _session_scope(session) as (resolved_session, _):

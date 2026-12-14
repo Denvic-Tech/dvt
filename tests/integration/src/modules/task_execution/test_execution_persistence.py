@@ -22,7 +22,9 @@ from services.installation_manager.infrastructure.maintenance_database import (
     blocking_tasks_sql,
     close_sql,
     drain_sql,
+    pause_workers_sql,
     reopen_sql,
+    resume_workers_sql,
 )
 from services.orchestrator import task_finalizer
 from services.orchestrator.execution_registry import TaskExecutionRegistry
@@ -37,7 +39,7 @@ from src.modules.task_execution.domain.entities import (
     NestedWaitReservation,
     TaskExecution,
 )
-from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed
+from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed, WorkerDrainInProgress
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
@@ -936,6 +938,144 @@ async def _wait_for_postgres_lock(factory, event: str) -> None:
                 if waiting:
                     return
             await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("manual_first", [False, True])
+async def test_timeout_excludes_queue_time_and_preserves_first_stop_across_escalation(
+    repository, execution_identity, manual_first,
+):
+    repo, factory = repository
+    org_id, user_id, project_id = execution_identity
+    task_id = uuid4().hex
+    task = replace(
+        _execution(task_id=task_id, org_id=org_id, user_id=user_id, project_id=project_id),
+        queued_at=datetime.now(UTC) - timedelta(hours=4),
+    )
+    await repo.enqueue_with_dispatch(task, {})
+    assert await repo.claim(task_id=task_id, worker_id="worker-1", max_duration_sec=60)
+    async with factory.begin() as session:
+        record = await session.get(TaskRecord, task_id)
+        assert record.deadline_at == record.started_at + timedelta(seconds=60)
+    timeout = TaskTerminationReason.TASK_TIMEOUT
+    manual = TaskTerminationReason.USER_STOP
+    early = await repo.request_stop(task_id=task_id, reason=timeout, hard=False)
+    assert early.status == TaskExecutionStatus.STARTED
+    assert early.termination_reason is None
+    async with factory.begin() as session:
+        record = await session.get(TaskRecord, task_id)
+        record.deadline_at = datetime.now(UTC) - timedelta(seconds=1)
+    # A restarted process sees the immutable deadline. No live settings read.
+    repo = SQLTaskExecutionRepository(factory)
+    first, second = (manual, timeout) if manual_first else (timeout, manual)
+    requested = await repo.request_stop(task_id=task_id, reason=first, hard=False)
+    assert requested.status == TaskExecutionStatus.CANCEL_REQUESTED
+    duplicate = await repo.request_stop(task_id=task_id, reason=second, hard=False)
+    assert duplicate.termination_reason == first
+    assert duplicate.updated_at == requested.updated_at
+    result = await repo.finalize_reconciled(
+        task_id=task_id, termination_reason=TaskTerminationReason.WORKER_LOST,
+        message="Worker lost", expected_worker_id="worker-1",
+    )
+    assert result.termination_reason == first
+    assert result.status == (TaskExecutionStatus.CANCELLED if manual_first else TaskExecutionStatus.ERROR)
+    if not manual_first:
+        assert result.message == "Task terminated: TASK_TIMEOUT"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_worker_drain_preserves_prepared_roots_nested_work_and_extension_installs(
+    repository, execution_identity, test_db_engine,
+):
+    repo, factory = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"root-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    blocked = replace(parent, task_id=f"blocked-{uuid4().hex}")
+    child = replace(
+        parent, task_id=f"child-{uuid4().hex}", source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.create_pending(parent)
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, close_sql(uuid4())) == ""
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.create_pending(blocked)
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.enqueue_with_dispatch(blocked, {})
+        await repo.enqueue_with_dispatch(parent, {})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(child)
+        await repo.enqueue_with_dispatch(child, {})
+        assert await repo.claim(task_id=child.task_id, worker_id="worker-2")
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        # Cancelling a wait leaves both executions alone. Another operation can retry.
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        operation = uuid4()
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(uuid4())) == ""
+        assert await repo.finalize(
+            task_id=child.task_id, worker_id="worker-2", status=TaskExecutionStatus.SUCCESS,
+        )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert await repo.finalize(
+            task_id=parent.task_id, worker_id="worker-1", status=TaskExecutionStatus.SUCCESS,
+        )
+        async with factory.begin() as session:
+            await session.execute(sa.text(
+                "SELECT pg_advisory_xact_lock_shared(hashtext('dvt.worker.extension_install'))"
+            ))
+            assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "frozen"
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.enqueue_with_dispatch(child, {})
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        await repo.create_pending(blocked)
+    finally:
+        _maintenance_sql(test_db_engine, resume_workers_sql(operation))
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_worker_drain_preserves_stale_unadmitted_root_and_settles_orphan_child(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _ = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    root = replace(parent, task_id=f"unadmitted-{uuid4().hex}")
+    child = replace(
+        parent, task_id=f"child-{uuid4().hex}", source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.enqueue_with_dispatch(parent, {})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(root)
+        await repo.create_pending(child)
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE tasks SET updated_at=CURRENT_TIMESTAMP - INTERVAL '5 minutes' "
+                "WHERE task_id IN (%s, %s)", (root.task_id, child.task_id),
+            )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.PENDING
+        assert await repo.finalize(
+            task_id=parent.task_id, worker_id="worker-1", status=TaskExecutionStatus.SUCCESS,
+        )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "frozen"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.ERROR
+        assert (await repo.get(task_id=root.task_id)).status == TaskExecutionStatus.PENDING
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        result = await repo.enqueue_with_dispatch(root, {})
+        assert result.execution.status == TaskExecutionStatus.QUEUED
+    finally:
+        _maintenance_sql(test_db_engine, resume_workers_sql(operation))
 
 
 @pytest.mark.asyncio(loop_scope="session")

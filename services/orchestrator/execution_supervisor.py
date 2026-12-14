@@ -163,6 +163,13 @@ class TaskExecutionSupervisor:
             worker_id = task.assigned_worker_id
             if worker_id is None:
                 continue
+            # The worker timer is cooperative. This persisted deadline also covers
+            # blocking calls, slow preparation and an Orchestrator restart.
+            if task.deadline_at is not None and task.deadline_at.timestamp() <= now_ts:
+                await self._scheduler.request_task_stop(
+                    task_id=task.task_id, reason=TaskTerminationReason.TASK_TIMEOUT,
+                )
+                continue
             worker = self._scheduler.registry.get(worker_id)
             if worker is not None and worker.is_alive(now_ts, heartbeat_timeout):
                 self._scheduler.registry.mark_busy(worker_id=worker_id, task_id=task.task_id)
@@ -365,12 +372,15 @@ class TaskExecutionSupervisor:
                 )
                 reference_ts = task.updated_at.timestamp() if task.updated_at is not None else now_ts
                 cancellation_age_sec = now_ts - reference_ts
+                cooperative = task.termination_reason in {
+                    TaskTerminationReason.USER_STOP, TaskTerminationReason.TASK_TIMEOUT,
+                }
                 if (
-                    task.termination_reason == TaskTerminationReason.USER_STOP.value
+                    cooperative
                     and execution is not None
                     and cancellation_age_sec >= config.ORCHESTRATOR.TASK_STOP_GRACE_PERIOD_SEC
                 ):
-                    # Keep USER_STOP as the reason: this is escalation of the
+                    # Keep the original reason: this is escalation of the
                     # same request, not a new HARD_STOP command. A stale runtime
                     # record must not block cancellation reconciliation forever.
                     self._scheduler.terminate_execution(task_id=task.task_id)
@@ -381,15 +391,12 @@ class TaskExecutionSupervisor:
                     continue
                 terminal_delay_sec = (
                     config.ORCHESTRATOR.TASK_STOP_GRACE_PERIOD_SEC
-                    if task.termination_reason == TaskTerminationReason.USER_STOP.value
+                    if cooperative
                     else config.ORCHESTRATOR.ORCHESTRATOR_EXECUTION_TELEMETRY_STALE_TIMEOUT_SEC
                 )
                 if cancellation_age_sec < terminal_delay_sec:
                     continue
-                if (
-                    task.termination_reason == TaskTerminationReason.USER_STOP.value
-                    and execution is None
-                ):
+                if cooperative and execution is None:
                     self._scheduler.terminate_execution(task_id=task.task_id)
 
                 terminal_status = TaskExecutionStatus(

@@ -34,7 +34,8 @@ BEGIN;
 {LOCK}
 UPDATE task_admission_control
 SET operation_id = '{operation}'
-WHERE singleton = 1 AND operation_id IS NULL;
+WHERE singleton = 1 AND operation_id IS NULL
+  AND to_jsonb(task_admission_control)->>'worker_operation_id' IS NULL;
 UPDATE tasks
 SET status = 'CANCELLED', message = 'Task was not yet admitted before maintenance',
     finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
@@ -48,11 +49,9 @@ COMMIT;
 """
 
 
-def drain_sql(operation_id: UUID) -> str:
-    operation = UUID(str(operation_id))
+def _orphan_children_sql(operation: UUID, *, workers: bool) -> str:
+    key, frozen = ("worker_operation_id", "worker_frozen") if workers else ("operation_id", "frozen")
     return f"""
-BEGIN;
-{LOCK}
 UPDATE tasks
 SET status = 'ERROR',
     termination_reason = CASE WHEN {PARENT_WORKER_LOST} THEN 'WORKER_LOST' END,
@@ -70,8 +69,17 @@ WHERE status = 'PENDING' AND source = 'NODE' AND {NO_OUTBOX}
   )
   AND EXISTS (
     SELECT 1 FROM task_admission_control
-    WHERE singleton = 1 AND operation_id = '{operation}' AND NOT frozen
+    WHERE singleton = 1 AND {key} = '{operation}' AND NOT {frozen}
   );
+"""
+
+
+def drain_sql(operation_id: UUID) -> str:
+    operation = UUID(str(operation_id))
+    return f"""
+BEGIN;
+{LOCK}
+{_orphan_children_sql(operation, workers=False)}
 UPDATE task_admission_control SET frozen = true
 WHERE singleton = 1 AND operation_id = '{operation}'
   AND NOT EXISTS (SELECT 1 FROM tasks WHERE status NOT IN {TERMINAL});
@@ -167,4 +175,47 @@ SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM pg_stat_activity
     WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
 ) THEN 'exclusive' END
+"""
+
+
+def pause_workers_sql(operation_id: UUID) -> str:
+    # Shared admission locks serialize preparation and durable enqueue with the freeze.
+    # An old, unowned root without a dispatch is not runnable. Keep it intact so the
+    # client can complete its submission after admission reopens.
+    operation = UUID(str(operation_id))
+    return f"""
+BEGIN;
+{LOCK}
+UPDATE task_admission_control SET worker_operation_id = '{operation}'
+WHERE singleton = 1 AND operation_id IS NULL AND NOT frozen AND worker_operation_id IS NULL;
+{_orphan_children_sql(operation, workers=True)}
+UPDATE task_admission_control SET worker_frozen = true
+WHERE singleton = 1 AND worker_operation_id = '{operation}'
+  AND NOT EXISTS (
+    SELECT 1 FROM tasks WHERE status NOT IN {TERMINAL}
+      AND NOT (
+        status = 'PENDING' AND source <> 'NODE'
+        AND assigned_worker_id IS NULL AND prepared_by_parent_id IS NULL AND {NO_OUTBOX}
+        AND updated_at < CURRENT_TIMESTAMP - INTERVAL '{ORPHAN_CHILD_GRACE}'
+      )
+  )
+  AND NOT EXISTS (SELECT 1 FROM extensions WHERE upper(deps_status::text) = 'INSTALLING')
+  AND pg_try_advisory_xact_lock(hashtext('dvt.worker.extension_install'));
+SELECT CASE WHEN worker_frozen THEN 'frozen' ELSE 'waiting' END
+FROM task_admission_control WHERE singleton = 1 AND worker_operation_id = '{operation}';
+COMMIT;
+"""
+
+
+def resume_workers_sql(operation_id: UUID) -> str:
+    operation = UUID(str(operation_id))
+    return f"""
+BEGIN;
+{LOCK}
+UPDATE task_admission_control SET worker_operation_id = NULL, worker_frozen = false
+WHERE singleton = 1 AND worker_operation_id = '{operation}';
+SELECT 'open' FROM task_admission_control
+WHERE singleton = 1 AND operation_id IS NULL AND worker_operation_id IS NULL
+  AND NOT frozen AND NOT worker_frozen;
+COMMIT;
 """

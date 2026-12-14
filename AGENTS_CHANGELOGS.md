@@ -3974,3 +3974,7 @@
 
 ### 2026-12-14 08:17:23
 - Rebased dev-master-forms onto origin/dev at ea6f97e and updated the DVT version in uv.lock to 1.25.0rc2 without changing dependency versions.
+
+### 2026-12-14 10:27:45
+- Add migration 0076 for worker admission and per-task deadlines. Keep nested work running during worker changes and defer scheduled starts. Report execution timeouts separately from cancellation and worker loss.
+- Expose execution policy and section metadata through the superadmin settings API. Mask secrets in responses and combined change history.

@@ -1,11 +1,11 @@
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...domain.entities import DispatchOutboxItem, EnqueueTaskResult, TaskExecution
-from ...domain.exceptions import TaskAdmissionClosed
+from ...domain.exceptions import TaskAdmissionClosed, WorkerDrainInProgress
 from ...domain.policies import (
     can_reconcile_worker_owned_active_execution,
     choose_termination_reason,
@@ -39,10 +39,12 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
 
     async def create_pending(self, execution: TaskExecution) -> TaskExecution:
         async with self._session_factory() as session:
-            operation_id, frozen = await task_admission_state(session, lock=True)
+            gate = await task_admission_state(session, lock=True)
             proof = execution.nested_parent if execution.source is TaskSource.NODE else None
-            if frozen or (operation_id is not None and proof is None):
+            if gate.frozen or (gate.operation_id is not None and proof is None):
                 raise TaskAdmissionClosed()
+            if gate.worker_frozen or (gate.worker_operation_id is not None and proof is None):
+                raise WorkerDrainInProgress()
             existing = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == execution.task_id).limit(1)
             )
@@ -85,9 +87,11 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         payload: dict[str, object],
     ) -> EnqueueTaskResult:
         async with self._session_factory() as session:
-            operation_id, frozen = await task_admission_state(session, lock=True)
-            if frozen or (operation_id is not None and execution.source is not TaskSource.NODE):
+            gate = await task_admission_state(session, lock=True)
+            if gate.frozen or (gate.operation_id is not None and execution.source is not TaskSource.NODE):
                 raise TaskAdmissionClosed()
+            if gate.worker_frozen:
+                raise WorkerDrainInProgress()
             if execution.source in ROOT_EXECUTION_SOURCES:
                 bind = session.get_bind()
                 if bind.dialect.name == "postgresql":
@@ -99,7 +103,14 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             task = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == execution.task_id).with_for_update()
             )
-            if operation_id is not None and (
+            # A root prepared under the shared gate lock just before a worker drain
+            # can still finish its enqueue. The drain includes that PENDING row.
+            if gate.worker_operation_id is not None and task is None:
+                raise WorkerDrainInProgress()
+            check_parent = gate.operation_id is not None or (
+                gate.worker_operation_id is not None and execution.source is TaskSource.NODE
+            )
+            if check_parent and (
                 task is None
                 or task.source != TaskSource.NODE
                 or execution.nested_parent is None
@@ -199,7 +210,9 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             current.updated_at = now
         return current, superseded
 
-    async def claim(self, *, task_id: str, worker_id: str) -> bool:
+    async def claim(
+        self, *, task_id: str, worker_id: str, max_duration_sec: int | None = None
+    ) -> bool:
         async with self._session_factory() as session:
             now = datetime.now(tz=UTC)
             result = await session.execute(
@@ -212,6 +225,10 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                     status=TaskExecutionStatus.STARTED,
                     assigned_worker_id=worker_id,
                     started_at=now,
+                    deadline_at=(
+                        now + timedelta(seconds=max_duration_sec)
+                        if max_duration_sec is not None else None
+                    ),
                     updated_at=now,
                 )
             )
@@ -313,7 +330,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         fences the write to rows assigned to that worker.
         """
         async with self._session_factory() as session:
-            operation_id, _ = await task_admission_state(session, lock=True)
+            gate = await task_admission_state(session, lock=True)
             task = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == task_id).with_for_update()
             )
@@ -343,11 +360,14 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             task.status = terminal_status
             task.termination_reason = effective_reason
             task.maintenance_worker_lost = (
-                operation_id is not None and effective_reason == TaskTerminationReason.WORKER_LOST
+                gate.operation_id is not None and effective_reason == TaskTerminationReason.WORKER_LOST
             )
             task.finished_at = now
             task.updated_at = now
-            if message is not None:
+            if effective_reason == TaskTerminationReason.TASK_TIMEOUT:
+                # A prefork exit during escalation is expected, not WORKER_LOST.
+                task.message = f"Task terminated: {effective_reason}"
+            elif message is not None:
                 task.message = message
             # The detail describes the requested reason; a stronger stored reason keeps the row
             # without it.
@@ -433,12 +453,26 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             ):
                 return _to_entity(task)
 
+            now = datetime.now(tz=UTC)
+            # A user STOP committed before the timeout must keep its original
+            # reason and grace period. Duplicate timers must not restart it.
+            if reason == TaskTerminationReason.TASK_TIMEOUT and (
+                task.status not in WORKER_OWNED_ACTIVE_STATUSES
+                or task.deadline_at is None
+                or task.deadline_at.replace(tzinfo=UTC) > now
+            ):
+                return _to_entity(task)
             effective_reason = choose_termination_reason(
                 current=task.termination_reason,
                 requested=reason,
                 hard=hard,
             )
-            now = datetime.now(tz=UTC)
+            if (
+                task.status == TaskExecutionStatus.CANCEL_REQUESTED
+                and task.termination_reason == TaskTerminationReason.TASK_TIMEOUT
+                and task.termination_reason == effective_reason
+            ):
+                return _to_entity(task)
             if task.status in (TaskExecutionStatus.PENDING, TaskExecutionStatus.QUEUED):
                 task.status = TaskExecutionStatus.CANCELLED
                 task.finished_at = now
@@ -626,6 +660,7 @@ def _to_entity(task: TaskRecord) -> TaskExecution:
         updated_at=task.updated_at,
         termination_detail=termination_detail_from_json(task.termination_detail),
         memory_peak_bytes=task.memory_peak_bytes,
+        deadline_at=task.deadline_at,
     )
 
 

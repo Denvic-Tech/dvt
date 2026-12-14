@@ -64,22 +64,26 @@ class DateTimePrecision(StrEnum):
 
 class DccSettings(SettingsModel):
     connector_id: str | None = setting(
+        section="integrations",
         default=None,
         description="Connector ID",
         setup_label="Connector ID",
         runtime_editable=False,
     )
     url: str | None = setting(
+        section="integrations",
         default=None,
         description="DCC URL",
         setup_label="DCC URL",
     )
     username: str | None = setting(
+        section="integrations",
         default=None,
         description="DCC User for auth",
         setup_label="DCC User",
     )
     password: str | None = setting(
+        section="integrations",
         default=None,
         description="DCC Password for auth",
         secret=True,
@@ -89,11 +93,24 @@ class DccSettings(SettingsModel):
 
 
 class RuntimeSettings(SettingsModel):
+    max_task_duration_sec: int | None = setting(
+        section="execution", unit="s", keywords=("timeout",),
+        default=None,
+        ge=1,
+        le=2_147_483_647,
+        description=(
+            "Maximum task duration in seconds, excluding queue time. "
+            "Leave empty for no limit. Changes apply to tasks starting after save."
+        ),
+        setup_label="Maximum task duration, seconds",
+        superadmin_only=True,
+    )
     datetime_precision: DateTimePrecision = setting(
         default_factory=lambda: DateTimePrecision.MICROSECONDS,
         description="DateTime precision in Dask",
     )
     oom_guard: OOMGuardConfig = setting(
+        section="execution", keywords=("OOM", "RAM", "memory"),
         default_factory=OOMGuardConfig,
         description="OOM guard policy settings configurable from UI",
     )
@@ -101,12 +118,14 @@ class RuntimeSettings(SettingsModel):
 
 class AIMCPSettings(SettingsModel):
     enabled: bool = setting(
+        section="ai",
         default=False,
         description="Lets AI agents work with projects and data through MCP tokens",
         setup_label="MCP server for AI agents",
         superadmin_only=True,
     )
     skills_fetch_enabled: bool = setting(
+        section="ai",
         default=True,
         description=(
             "Download agent skills; has effect only while MCP is enabled "
@@ -116,6 +135,8 @@ class AIMCPSettings(SettingsModel):
         superadmin_only=True,
     )
     skills_fetch_interval_sec: int = setting(
+        unit="s",
+        section="ai",
         default=43200,
         ge=3600,
         description="Interval between agent skill checks, in seconds",
@@ -134,6 +155,7 @@ class MasterFormsSettings(SettingsModel):
         superadmin_only=True,
     )
     max_excel_upload_mb: int = setting(
+        unit="MiB",
         default=10,
         ge=1,
         le=100,

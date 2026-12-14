@@ -67,6 +67,26 @@ SIGKILL и ждёт удаления ещё 5 секунд. Таймауты в�
 
 STOP не проходит через очередь Celery: после текущей node worker видит `CANCEL_REQUESTED` и не запускает следующую.
 
+## Task duration and worker changes
+
+`runtime.max_task_duration_sec` is a positive number of seconds or null (unlimited).
+The worker reads it before claiming each task. The claim stores `tasks.started_at` and
+`tasks.deadline_at` together, so queue time is excluded and later edits leave the
+deadline unchanged. Extension preparation counts toward the limit. The worker requests
+cooperative cancellation at the deadline. The Orchestrator also checks stored deadlines
+after a restart or while the execution process is blocked. It escalates after
+`TASK_STOP_GRACE_PERIOD_SEC`. A timeout ends as `ERROR` with reason `TASK_TIMEOUT` and
+uses the ordinary scheduled retry policy. A user stop already recorded before the timer
+fires keeps its reason.
+
+Before a reduction or replacement, the Installation Manager pauses new root starts in
+`task_admission_control`. Previously prepared roots, queued tasks, verified nested
+submissions and extension installs can finish. The scheduler records new occurrences
+under its usual no-overlap rule and defers their execution. The manager waits for
+terminal writes, dependency installations and idle workers. Cancelling the wait
+reopens admission without stopping a task. After switching workers, the manager checks
+the registered workers against the running containers before reopening admission.
+
 ## MainProcess supervisor
 In `prefork` mode the MainProcess keeps its own record of the running request (`supervisor.py`)
 and shares no lock with the execution process (child). A request is marked busy in Celery's

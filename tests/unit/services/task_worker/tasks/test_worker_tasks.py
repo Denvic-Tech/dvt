@@ -96,7 +96,7 @@ def _install_common(monkeypatch, *, facade, task=None, processor=None):
     monkeypatch.setattr(
         worker_tasks.app_settings_helpers,
         "get_app_settings",
-        lambda: _async_value(SimpleNamespace(runtime=SimpleNamespace())),
+        lambda: _async_value(SimpleNamespace(runtime=SimpleNamespace(max_task_duration_sec=None))),
     )
     monkeypatch.setattr(
         worker_tasks.ExecutionSettings,
@@ -126,7 +126,9 @@ def test_handle_task_claims_runs_and_finalizes_success(monkeypatch):
 
     worker_tasks.handle_task({})
 
-    assert facade.claim_task.calls == [{"task_id": "t1", "worker_id": worker_tasks.get_worker_id()}]
+    assert facade.claim_task.calls == [
+        {"task_id": "t1", "worker_id": worker_tasks.get_worker_id(), "max_duration_sec": None}
+    ]
     assert facade.mark_task_running.calls == [{"task_id": "t1", "worker_id": worker_tasks.get_worker_id()}]
     assert facade.finalize_task.calls == [
         {
@@ -137,6 +139,35 @@ def test_handle_task_claims_runs_and_finalizes_success(monkeypatch):
         }
     ]
     final_write.on_task_success.assert_awaited_once()
+
+
+def test_worker_uses_start_limit_and_cooperatively_stops_after_setting_is_disabled(monkeypatch):
+    facade = _facade()
+    facade.request_stop = _UseCase(SimpleNamespace(termination_reason=TaskTerminationReason.TASK_TIMEOUT))
+    processor = _install_common(monkeypatch, facade=facade)
+    runtime = SimpleNamespace(max_task_duration_sec=1)
+    monkeypatch.setattr(
+        worker_tasks.app_settings_helpers, "get_app_settings",
+        AsyncMock(return_value=SimpleNamespace(runtime=runtime)),
+    )
+
+    def get_processor(*, stop_event, **_kwargs):
+        async def process():
+            runtime.max_task_duration_sec = None
+            await asyncio.wait_for(stop_event.wait(), timeout=4)
+            return SimpleNamespace(success=True)
+
+        processor.process = process
+        return processor
+
+    monkeypatch.setattr(worker_tasks, "get_pipeline_processor", get_processor)
+    worker_tasks.handle_task({})
+
+    assert facade.claim_task.calls[0]["max_duration_sec"] == 1
+    assert facade.request_stop.calls == [{"task_id": "t1", "reason": "TASK_TIMEOUT"}]
+    assert facade.finalize_task.calls[0]["status"] == "ERROR"
+    assert facade.finalize_task.calls[0]["message"] == "Task terminated: TASK_TIMEOUT"
+    final_write.on_task_canceled.assert_not_awaited()
 
 
 def test_duplicate_delivery_skips_pipeline_after_rejected_claim(monkeypatch):

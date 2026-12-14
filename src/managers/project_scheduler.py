@@ -22,7 +22,7 @@ from src.infra.task import enqueue_task_from_project
 from src.logger import logger
 from src.modules.project.domain import ProjectScheduleRunStatus
 from src.modules.project.infra.db_models import ProjectScheduleRecord, ProjectScheduleRunRecord
-from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED
+from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED, WORKER_DRAIN
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
@@ -122,8 +122,10 @@ class ProjectSchedulerManager:
         """Create a durable run chain for one cron occurrence."""
         now = _utcnow()
         async with AsyncSession(engine) as session:
-            operation_id, _ = await task_admission_state(session, lock=True)
-            if operation_id is not None:
+            # Worker reconfiguration still records cron occurrences durably. Only
+            # deployment maintenance skips them.
+            gate = await task_admission_state(session, lock=True)
+            if gate.operation_id is not None:
                 logger.info(f"Skipping cron during maintenance project_id={project_id}")
                 return
             schedule = (
@@ -240,8 +242,8 @@ class ProjectSchedulerManager:
                 and run.next_retry_at is not None
                 and _as_utc(run.next_retry_at) <= now
             ):
-                operation_id, _ = await task_admission_state(session)
-                if operation_id is not None:
+                gate = await task_admission_state(session)
+                if gate.operation_id is not None or gate.worker_operation_id is not None:
                     return
                 run.attempt_number += 1
                 run.status = ProjectScheduleRunStatus.STARTING
@@ -360,13 +362,16 @@ class ProjectSchedulerManager:
         except Exception as exc:
             from src.clients.orchestrator_client import OrchestratorTaskRejected
 
-            logger.exception(
-                f"Failed to start schedule attempt run_id={run_id} attempt={attempt_number}"
-            )
+            deferred = isinstance(exc, OrchestratorTaskRejected) and exc.detail == WORKER_DRAIN
+            if not deferred:
+                logger.exception(
+                    f"Failed to start schedule attempt run_id={run_id} attempt={attempt_number}"
+                )
             await self._record_attempt_failure_by_id(
                 run_id=run_id,
                 attempt_number=attempt_number,
                 error=str(exc),
+                deferred=deferred,
                 maintenance=(
                     isinstance(exc, OrchestratorTaskRejected)
                     and exc.detail == TASK_ADMISSION_CLOSED
@@ -382,6 +387,7 @@ class ProjectSchedulerManager:
         attempt_number: int,
         error: str,
         maintenance: bool = False,
+        deferred: bool = False,
     ) -> None:
         async with AsyncSession(engine) as session:
             run = await schedule_run_crud.get_run_by_id(
@@ -399,7 +405,14 @@ class ProjectSchedulerManager:
             if task is not None:
                 run.current_task_id = task.task_id
                 error = task.message or task.termination_reason or error
-            if maintenance:
+            if deferred and task is None:
+                # The gate closed between STARTING and creation of the task.
+                # No attempt was admitted, so do not spend the retry budget.
+                run.status = ProjectScheduleRunStatus.PENDING
+                run.attempt_number -= 1
+                run.attempt_started_at = None
+                schedule_run_crud.touch(run)
+            elif maintenance:
                 schedule_run_crud.finish_run(
                     run, status=ProjectScheduleRunStatus.CANCELLED,
                     now=_utcnow(), error=TASK_ADMISSION_CLOSED,
