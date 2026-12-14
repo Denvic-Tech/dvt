@@ -110,7 +110,10 @@ docker/               # Compose-файлы для dev/test окружений
 
 ## Требования
 
-- Python 3.13
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) для Python 3.13 на хосте
+- На Linux для локального Python-окружения нужны компилятор C и заголовки PostgreSQL для
+  сборки `psycopg2`, а также библиотека ODBC для загрузки `pyodbc`. На Debian и Ubuntu
+  эти зависимости предоставляют пакеты `build-essential`, `libpq-dev` и `libodbc2`.
 - Docker и Docker Compose
 - Node.js 16+ для UI-сценариев
 - PostgreSQL и Valkey (обычно поднимаются через Docker)
@@ -139,28 +142,30 @@ git submodule update --remote --merge services/ui
 
 ```bash
 git clone --recurse-submodules https://github.com/Denvic-Tech/dvt.git
-cd DVT
+cd dvt
 ```
 
-### 2. Виртуальное окружение
+### 2. Зависимости Python и gRPC-контракты
 
-```bash
-python3.13 -m venv .venv
+Выполните из корня репозитория. Команды одинаковы для Linux и PowerShell на Windows.
+uv создаст `.venv` и при необходимости загрузит Python 3.13.
 
-# Git Bash
-source .venv/Scripts/activate
-
-# PowerShell
-.\.venv\Scripts\Activate.ps1
+```shell
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
 ```
 
-### 3. Установка зависимостей
+После настройки используйте `uv run --no-sync`. DVT устанавливает зависимости расширений
+через `pip` в это же окружение, а `--no-sync` оставляет его текущий состав и версии пакетов.
+При обновлении зависимостей в окружении с установленными расширениями команда
+`uv sync --locked --inexact` сохраняет дополнительные пакеты и восстанавливает зафиксированные
+версии общих зависимостей. После правок в `.proto` выполните
+`uv run --no-sync python -m contracts.tools.gen_protos`.
 
-```bash
-pip install -r requirements.txt
-```
+Чтобы подключить Git-хуки после настройки окружения, выполните
+`uv run --no-sync pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push`.
 
-### 4. Минимальные переменные окружения
+### 3. Минимальные переменные окружения
 
 Локальные defaults уже зашиты в `config.py`, но обычно достаточно явно задать:
 
@@ -235,7 +240,7 @@ docker compose --project-directory . \
 Из корня репозитория с тем же окружением БД, которое будет использовать Gateway, выполните:
 
 ```bash
-<venv_dir>/Scripts/python.exe -m services.gateway.migrate
+uv run --no-sync python -m services.gateway.migrate
 ```
 
 Команда ожидает PostgreSQL, применяет миграции ядра под advisory lock и готовит
@@ -248,16 +253,16 @@ docker compose --project-directory . \
 
 ```bash
 # Gateway
-<venv_dir>/Scripts/python.exe -m scripts.services.run_gateway
+uv run --no-sync python -m scripts.services.run_gateway
 
 # Orchestrator
-<venv_dir>/Scripts/python.exe -m scripts.services.run_orchestrator
+uv run --no-sync python -m scripts.services.run_orchestrator
 
 # Task Worker
-<venv_dir>/Scripts/python.exe -m scripts.services.run_task_worker
+uv run --no-sync python -m scripts.services.run_task_worker
 
 # Project Scheduler
-<venv_dir>/Scripts/python.exe -m scripts.services.run_project_scheduler
+uv run --no-sync python -m scripts.services.run_project_scheduler
 ```
 
 ### 4. Локальные адреса
@@ -309,7 +314,7 @@ Compose и `host_bootstrap.py` берутся из той же ревизии и
 версию и ревизию (`--expected-version`, `--revision`), доступный из daemon raw origin
 и закреплённый тестовый образ Docker (`--raw-origin`, `--dind-image`).
 Аргументы каждого инструмента доступны через
-`<venv_dir>/Scripts/python.exe -m scripts.release.<имя_модуля> --help`.
+`uv run --no-sync python -m scripts.release.<имя_модуля> --help`.
 
 ## Установка и обновление экземпляра заказчика
 
@@ -406,10 +411,10 @@ docker compose --project-directory . \
 
 ```bash
 # Применить миграции ядра и подготовить расширения
-<venv_dir>/Scripts/python.exe -m services.gateway.migrate
+uv run --no-sync python -m services.gateway.migrate
 
 # Создать новую миграцию ядра
-<venv_dir>/Scripts/python.exe -m alembic revision --autogenerate -m "Add new table"
+uv run --no-sync python -m alembic revision --autogenerate -m "Add new table"
 ```
 
 ## Тестирование
@@ -418,16 +423,16 @@ docker compose --project-directory . \
 
 ```bash
 # Все тесты
-<venv_dir>/Scripts/python.exe -m pytest
+uv run --no-sync python -m pytest
 
 # Только unit
-<venv_dir>/Scripts/python.exe -m pytest tests/unit
+uv run --no-sync python -m pytest tests/unit
 
 # Только integration
-<venv_dir>/Scripts/python.exe -m pytest tests/integration
+uv run --no-sync python -m pytest tests/integration
 
 # По ключевому слову
-<venv_dir>/Scripts/python.exe -m pytest -k "test_node_execution"
+uv run --no-sync python -m pytest -k "test_node_execution"
 ```
 
 ### Dockerized тесты
@@ -443,9 +448,9 @@ docker compose --project-directory . \
 Или через проектные скрипты:
 
 ```bash
-<venv_dir>/Scripts/python.exe scripts/docker/unit_tests.py
-<venv_dir>/Scripts/python.exe scripts/docker/integration_tests.py
-<venv_dir>/Scripts/python.exe scripts/docker/e2e_tests.py
+uv run --no-sync python -m scripts.docker.unit_tests
+uv run --no-sync python -m scripts.docker.integration_tests
+uv run --no-sync python -m scripts.docker.e2e_tests
 ```
 
 Юнит-тесты запускаются только из `tests/unit`, без установки и подключения расширений.
@@ -508,8 +513,8 @@ docker compose --project-directory . \
 Для локальной диагностики с тем же окружением БД проверьте ревизию и историю:
 
 ```bash
-<venv_dir>/Scripts/python.exe -m alembic current
-<venv_dir>/Scripts/python.exe -m alembic history
+uv run --no-sync python -m alembic current
+uv run --no-sync python -m alembic history
 ```
 
 После устранения причины повторите `services.gateway.migrate`.

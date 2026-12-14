@@ -76,6 +76,10 @@ class DescriptionResolver:
         if found is None:
             return _UNKNOWN
         port, column = found
+        if port.node_name == "ReadMasterForm" and column.op is LineageOp.SOURCE:
+            text = (column.source_comment or "").strip() or None
+            provenance = LineageProvenance.SOURCE if text else LineageProvenance.NONE
+            return ResolvedDescription(text=text, provenance=provenance, source=ref)
         resolved = self._from_lineage(ref, column, visiting)
         if resolved.text is None:
             comment = self._observed_comment(port, ref)

@@ -9,6 +9,20 @@ RUN npm install
 COPY services/installation_manager/frontend/ ./
 RUN npm run build
 
+FROM ghcr.io/astral-sh/uv:0.9.7 AS uv
+
+FROM python:3.13-slim AS backend-deps
+
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+COPY contracts/pyproject.toml ./contracts/pyproject.toml
+COPY dvt_extension_api/pyproject.toml ./dvt_extension_api/pyproject.toml
+
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv,id=uv-cache-py3.13 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \
+    uv sync --locked --only-group installation-manager
+
 # ---------- Бэкенд ----------
 FROM python:3.13-slim AS runner
 
@@ -37,9 +51,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY services/installation_manager/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt
+# Keep dependencies outside the /app bind mount used by the dev Compose stack.
+COPY --from=backend-deps /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 
 COPY core /app/core
 COPY pyproject.toml /app/pyproject.toml

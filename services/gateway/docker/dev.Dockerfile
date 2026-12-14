@@ -1,27 +1,33 @@
 # syntax=docker/dockerfile:1.7
 
-FROM dvt_deps_image AS deps-builder
+FROM dvt_dev_builder_image AS dev-builder
+FROM dvt_base_odbc_image AS deps-builder
 
-COPY services/gateway/requirements.txt /app/requirements.txt
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential libpq-dev unixodbc-dev \
+ && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=cache,target=/root/.cache/uv,id=uv-cache-py3.13,sharing=locked \
-    uv pip install --no-index --system --find-links=/wheelhouse \
-    -r /app/requirements.txt
+COPY pyproject.toml uv.lock README.md /app/
+COPY contracts/pyproject.toml /app/contracts/pyproject.toml
+COPY dvt_extension_api /app/dvt_extension_api
 
-FROM dvt_dev_builder_image AS base-builder
+RUN --mount=type=bind,from=dev-builder,source=/usr/local/bin/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv,id=uv-cache-py3.13-bookworm \
+    UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \
+    uv sync --locked --only-group gateway
 
 FROM dvt_base_odbc_image AS gateway
 
-COPY --from=deps-builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
-COPY --from=deps-builder /usr/local/bin /usr/local/bin
-COPY --from=deps-builder /usr/lib /usr/lib
-COPY --from=deps-builder /usr/include /usr/include
-COPY --from=deps-builder /lib /lib
-COPY --from=deps-builder /lib64 /lib64
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq5 \
+ && rm -rf /var/lib/apt/lists/*
 
-COPY --from=base-builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
-COPY --from=base-builder /build /build
-COPY --from=base-builder /app /app
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PYTHONPATH=/app:/app/contracts/src
+
+COPY --from=deps-builder /opt/venv /opt/venv
+COPY --from=dev-builder /build /build
+COPY --from=dev-builder /app /app
 
 EXPOSE ${GATEWAY_PORT}
 

@@ -82,6 +82,15 @@ class SQLAlchemyProjectionRepository(ProjectionRepository):
         )
         return bool(outcome.rowcount)
 
+    async def invalidate_master_form_readers(self, project_ids: set[str]) -> None:
+        # Workers read lineage without a rebuild. Drop outdated source descriptions as well.
+        if project_ids:
+            await self._session.execute(
+                sa.update(_PROJECTIONS)
+                .where(_PROJECTIONS.c.project_id.in_(project_ids))
+                .values(lineage_schema_version=0, lineage=None)
+            )
+
     async def mark_stale_for_dataset(self, dataset_id: str) -> int:
         consumers = sa.select(DatasetLinkRecord.project_id).where(DatasetLinkRecord.dataset_id == dataset_id)
         outcome = await self._session.execute(

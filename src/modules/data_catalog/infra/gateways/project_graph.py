@@ -23,6 +23,7 @@ from ...domain import (
     ProjectGraphSnapshot,
     ProjectStampSource,
 )
+from .master_form_fields import load_master_form_fields
 
 
 def to_graph_input_value(raw: Any) -> GraphInputValue:
@@ -98,7 +99,14 @@ class SQLAlchemyProjectGraphGateway(ProjectGraphGateway):
             GraphEdge(source=source, target=target, source_handle=source_handle, target_handle=target_handle)
             for source, target, source_handle, target_handle in edge_rows
         )
-        return ProjectGraphSnapshot(stamp_source=self._stamp_source(project), nodes=nodes, edges=edges)
+        return ProjectGraphSnapshot(
+            stamp_source=self._stamp_source(project),
+            nodes=nodes,
+            edges=edges,
+            master_form_fields=await load_master_form_fields(
+                self._session, organization_id, nodes, edges
+            ),
+        )
 
     async def node_exists(self, project_id: str, organization_id: str | None, node_id: str) -> bool:
         project = await self._select_project(project_id, organization_id)

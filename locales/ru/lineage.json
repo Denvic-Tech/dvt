@@ -1,5 +1,6 @@
 {
   "lineage.source.table": "Прочитано из колонки {field} исходной таблицы",
+  "lineage.source.master_form": "Прочитано из поля {field} мастер-формы",
   "lineage.source.field": "Поле {field} исходной сущности",
   "lineage.source.sql.column": "Выбрано из SQL-источника без изменений",
   "lineage.source.sql.expression": "Вычислено в SQL: {expression}",

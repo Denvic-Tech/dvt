@@ -88,7 +88,7 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
   - `docker/docker-compose.*.yaml`: Development, override, and testing compose files.
   - `docker/docker-bake.release.hcl`: Docker Buildx Bake release overlay for pipeline-specific candidate tags and release-only build overrides. Local Compose may use `UI_BUILD_CONTEXT`; official release candidate Bake always builds UI from the pinned `services/ui` submodule, pushes candidates to `cr.distribution.denvic.tech/dvt/*`, records their immutable digests, integration-tests backend candidates by `@sha256`, then promotes those tested remote manifests without rebuild.
   - `config.py`: Centralized configuration management, loading settings from environment variables.
-  - `requirements.txt`: Python package dependencies for various services.
+  - `pyproject.toml` and `uv.lock`: locked Python dependencies for host development, local dev Docker builds, and `installation_manager`.
   - `logging.yaml`: Configuration for the logging system.
 
 ## Agent Changelog
@@ -157,24 +157,37 @@ Use `.codex/skills/dvt-project-ops` for DVT-specific local development operation
 For user-facing DVT project, graph, catalog, connection and task operations through MCP, read the shared `.agents/skills/dvt-mcp-projects/SKILL.md` and its relevant references. This applies to any AI agent working in this repository.
 
 Usage rules for agents:
-- Read the skill before using its scripts and run them through the project virtual environment from the repository root.
+- Read the skill before using its scripts and run them from the repository root with `uv run --no-sync python`.
 - Use the DVT MCP server `dvt_ai_mcp` (served by the Gateway at `/mcp`) for user-facing scoped project, graph, connection catalog, and task lifecycle operations; do not duplicate those capabilities in the project skill.
 - Runtime helpers are Docker-only. IDE- or terminal-launched process inspection and the removed custom PyCharm plugin are not supported.
 - Do not add generic wrappers for Python execution, pytest, Ruff, or protobuf generation; run their existing commands directly.
 - After editing the skill, run the `skill-creator` validator and its unit tests, and keep this section synchronized with its current capabilities.
 
 ## Environment Setup
-Always execute Python scripts through the project virtual environment. Prefer resolving it via `DVT_VENV_PATH` (it may point either to the venv directory or directly to `python.exe`); otherwise use the local venv directory configured in your environment and ensure `PYTHONPATH` includes the absolute project root before launching any script. Activate via `source <venv_dir>/Scripts/activate` (Git Bash) or `.\<venv_dir>\Scripts\activate` / `.\<venv_dir>\Scripts\Activate.ps1` (PowerShell), or call `<venv_dir>/Scripts/python.exe` directly. Install deps with `pip install -r requirements.txt`; copy or recreate the venv only when rebuilding it.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the host setup from
+the repository root on Linux or Windows. uv uses Python 3.13 and creates `.venv`.
+
+```shell
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
+```
+
+After setup, run project commands with `uv run --no-sync` so services, tests, and hooks reuse the
+environment with its runtime-installed extension dependencies. When updating the locked
+dependencies in that environment, `uv sync --locked --inexact` retains extra packages and restores
+locked versions of shared dependencies. The Codex Stop hook also accepts an explicit
+`DVT_VENV_PATH` pointing to a virtual environment directory or its Python executable.
 
 ## Build, Test, and Development Commands
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_gateway`: start the FastAPI gateway.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_task_worker`: run the background worker.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_project_scheduler`: run the project scheduler.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_orchestrator`: run the orchestrator service.
+- `uv run --no-sync python -m scripts.services.run_gateway` starts the FastAPI gateway.
+- `uv run --no-sync python -m scripts.services.run_task_worker` runs the background worker.
+- `uv run --no-sync python -m scripts.services.run_project_scheduler` runs the project scheduler.
+- `uv run --no-sync python -m scripts.services.run_orchestrator` runs the orchestrator service.
 - `docker compose --project-directory . -f docker/docker-compose.base.yaml -f docker/docker-compose.dev.yaml up --build`: bring up the dev stack.
 - `docker compose --project-directory . -f docker/docker-compose.base.yaml -f docker/docker-compose.dev.yaml -f docker/docker-compose.tests.yaml --profile testing up tester_unit`: run CI-parity test services.
-- `<venv_dir>/Scripts/python.exe -m pytest` with optional `-k` or `-m docker_required`: run tests directly from the venv.
-- `<venv_dir>/Scripts/python.exe -m contracts.tools.gen_protos`: regenerate gRPC code after proto changes (set `PYTHONIOENCODING=utf-8`).
+- `uv run --no-sync python -m pytest` runs tests, with optional `-k` or `-m docker_required` filters.
+- `uv run --no-sync ruff check <path>` checks Python code.
+- `uv run --no-sync python -m contracts.tools.gen_protos` regenerates gRPC code after proto changes.
 
 ## Coding Style & Naming Conventions
 Use 4-space indents, ~100 character lines, snake_case for functions/modules, PascalCase for classes, uppercase constants, and intentful node names (`WriteDataFrameToDB`). Prefer dataclasses for domain entities/value objects in `src/modules`, and use Pydantic only for transport, API validation, configuration, and infrastructure boundaries.

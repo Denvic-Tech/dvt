@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +12,7 @@ from src.modules.project_transfer.domain.types import (
     ConflictDecision,
     ConnectionDecisionAction,
     ImportMode,
+    MasterFormDecisionAction,
     MergeStrategy,
     TransferWarningCode,
 )
@@ -141,6 +142,31 @@ class ConnectionBindingDoc(BaseModel):
     connection_ref: str
 
 
+class MasterFormBindingDoc(BaseModel):
+    node_ui_id: str
+    input_name: Literal["form_id"]
+    form_ref: str
+
+
+class ExpectedMasterFormColumnDoc(BaseModel):
+    name: str
+    kind: str
+    nullable: bool
+
+
+class BundleMasterFormDoc(BaseModel):
+    ref: str
+    name: str
+    pinned_version_number: int | None = Field(None, ge=1)
+    pinned_version_tag: str | None = None
+    expected_columns: list[ExpectedMasterFormColumnDoc] = Field(default_factory=list)
+    inaccessible: bool = False
+
+
+class MasterFormsDoc(BaseModel):
+    master_forms: list[BundleMasterFormDoc] = Field(default_factory=list)
+
+
 class BundleProjectDoc(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -152,6 +178,7 @@ class BundleProjectDoc(BaseModel):
     files: list[ProjectFileDoc] = Field(default_factory=list)
     schedule: ScheduleDoc | None = None
     connection_bindings: list[ConnectionBindingDoc] = Field(default_factory=list)
+    master_form_bindings: list[MasterFormBindingDoc] = Field(default_factory=list)
 
 
 class BundleConnectionDoc(BaseModel):
@@ -203,6 +230,12 @@ class ConnectionDecisionSchema(BaseModel):
     )
 
 
+class MasterFormDecisionSchema(BaseModel):
+    action: MasterFormDecisionAction
+    form_id: str | None = None
+    version_number: int | None = Field(None, ge=1)
+
+
 class VariableDecisionSchema(BaseModel):
     value: ProjectVariableBase | None = Field(None, description="Значение, заменяющее значение из бандла")
     conflict: ConflictDecision = Field(
@@ -238,6 +271,7 @@ class ImportRequestSchema(BaseModel):
         description="Решения по переменным: project_ref -> ключ -> решение",
     )
     schedule: ScheduleDecisionSchema = Field(default_factory=ScheduleDecisionSchema)
+    master_forms: dict[str, MasterFormDecisionSchema] = Field(default_factory=dict)
 
 
 class TransferWarningSchema(BaseModel):
@@ -273,6 +307,19 @@ class ConnectionPreviewSchema(BaseModel):
     candidates: list[ExistingConnectionSchema] = Field(default_factory=list)
 
 
+class MasterFormCandidateSchema(BaseModel):
+    id: str
+    name: str
+    active_version_number: int | None
+    available_versions: list[int] = Field(default_factory=list)
+    schema_compatible: bool
+    compatibility_issues: list[str] = Field(default_factory=list)
+
+
+class MasterFormPreviewSchema(BundleMasterFormDoc):
+    candidates: list[MasterFormCandidateSchema] = Field(default_factory=list)
+
+
 class VariablePreviewSchema(BaseModel):
     key: str
     value: ProjectVariableBase | None = None
@@ -302,6 +349,7 @@ class ImportPreviewSchema(BaseModel):
     target_has_graph: bool
     can_manage_schedules: bool
     warnings: list[TransferWarningSchema]
+    master_forms: list[MasterFormPreviewSchema] = Field(default_factory=list)
 
 
 class ImportResultSchema(BaseModel):
@@ -310,3 +358,5 @@ class ImportResultSchema(BaseModel):
     connection_ids: dict[str, str] = Field(default_factory=dict, description="ref подключения -> ID подключения")
     skipped_connection_refs: list[str] = Field(default_factory=list)
     warnings: list[TransferWarningSchema] = Field(default_factory=list)
+    master_form_ids: dict[str, str] = Field(default_factory=dict)
+    skipped_master_form_refs: list[str] = Field(default_factory=list)

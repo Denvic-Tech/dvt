@@ -107,6 +107,7 @@ class ColumnLineage:
     deps_unknown: bool = False
     details: Mapping[str, Any] = field(default_factory=dict)
     origin: LineageRef | None = None
+    source_comment: str | None = None
 
     def with_origin(self, origin: LineageRef) -> ColumnLineage:
         return ColumnLineage(
@@ -116,6 +117,7 @@ class ColumnLineage:
             deps_unknown=self.deps_unknown,
             details=self.details,
             origin=origin,
+            source_comment=self.source_comment,
         )
 
 

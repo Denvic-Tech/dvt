@@ -89,35 +89,15 @@ def _git_status_fingerprint() -> str | None:
 
 
 def _resolve_python() -> Path:
-    candidates: list[Path] = []
     configured = os.environ.get("DVT_VENV_PATH")
     if configured:
-        configured_path = Path(configured)
+        configured_path = Path(configured).absolute()
         if configured_path.is_file():
-            candidates.append(configured_path)
-        else:
-            candidates.extend(
-                [
-                    configured_path / "Scripts" / "python.exe",
-                    configured_path / "bin" / "python",
-                ]
-            )
-
-    candidates.extend(
-        [
-            REPO_ROOT / ".venv3.13" / "Scripts" / "python.exe",
-            REPO_ROOT / ".venv" / "Scripts" / "python.exe",
-            REPO_ROOT / "venv3.13" / "Scripts" / "python.exe",
-            REPO_ROOT / "venv" / "Scripts" / "python.exe",
-            REPO_ROOT / ".venv" / "bin" / "python",
-            REPO_ROOT / "venv" / "bin" / "python",
-            Path(sys.executable),
-        ]
-    )
-
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
+            return configured_path
+        for executable in ("Scripts/python.exe", "bin/python"):
+            candidate = configured_path / executable
+            if candidate.is_file():
+                return candidate
 
     return Path(sys.executable)
 

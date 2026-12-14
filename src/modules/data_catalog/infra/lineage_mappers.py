@@ -38,6 +38,11 @@ def lineage_to_json(lineage: ProjectLineage) -> dict[str, Any]:
                         "deps_unknown": column.deps_unknown,
                         "origin": column.origin.key if column.origin else None,
                         "details": dict(column.details),
+                        **(
+                            {"source_comment": column.source_comment}
+                            if column.source_comment
+                            else {}
+                        ),
                     }
                     for column in port.columns
                 ],
@@ -96,6 +101,7 @@ def _column_from_json(raw: Any) -> ColumnLineage | None:
         deps=deps,
         deps_unknown=bool(raw.get("deps_unknown")),
         details=dict(details) if isinstance(details, dict) else {},
+        source_comment=raw.get("source_comment"),
         origin=origin,
     )
 

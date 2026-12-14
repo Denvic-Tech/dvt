@@ -325,7 +325,9 @@ async def record_observed_node_metadata(
     outcome = ObservationOutcome()
     if observation is not None:
         outcome = await use_cases.record_observed.execute(observation)
-    port_count = await use_cases.record_observed_ports.execute(ports) if ports else 0
+    port_count = await use_cases.record_observed_ports.execute(
+        ports, revision_bound=type(node).__name__ == "ReadMasterForm"
+    )
     return replace(outcome, port_count=port_count)
 
 

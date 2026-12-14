@@ -10,20 +10,30 @@ full DVT runtime dependency graph.
 
 ## Editable development install
 
-Set `DVT_PROJECT_DIR` to the root of the DVT checkout, then install the API package
-into the Python environment used by the extension:
+The [DVT host setup](../docs/DEVELOPMENT.ru.md#2-зависимости-python-и-grpc-контракты)
+includes an editable install of the API in the DVT project environment. If you
+develop an extension in a separate environment, set `DVT_PROJECT_DIR` to the root
+of the DVT checkout and target the extension's Python 3.13 interpreter explicitly.
+
+On Linux:
+
+```bash
+export DVT_PROJECT_DIR="/path/to/dvt"
+uv pip install --python "/path/to/extension/.venv/bin/python" --editable "$DVT_PROJECT_DIR/dvt_extension_api"
+export PYTHONPATH="$DVT_PROJECT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+In PowerShell:
 
 ```powershell
-$env:DVT_PROJECT_DIR = "<path-to-dvt>"
-python -m pip install -e "$env:DVT_PROJECT_DIR\dvt_extension_api"
+$env:DVT_PROJECT_DIR = 'C:\path\to\dvt'
+uv pip install --python 'C:\path\to\extension\.venv\Scripts\python.exe' --editable "$env:DVT_PROJECT_DIR\dvt_extension_api"
+$env:PYTHONPATH = (@($env:DVT_PROJECT_DIR, $env:PYTHONPATH) | Where-Object { $_ }) -join [IO.Path]::PathSeparator
 ```
 
 Because V1 currently delegates to `src` and `core`, concrete API modules still need
-the DVT checkout on `PYTHONPATH` during development:
-
-```powershell
-$env:PYTHONPATH = $env:DVT_PROJECT_DIR
-```
+the DVT checkout on `PYTHONPATH` during development. Install the runtime dependencies
+that the extension uses in its environment as well.
 
 After that, extensions can use normal imports such as:
 

@@ -16,8 +16,5 @@ def test_dev_builder_includes_extension_api_package_in_final_image() -> None:
         encoding="utf-8"
     )
 
-    assert "COPY dvt_extension_api /app/dvt_extension_api" in dockerfile
-    assert (
-        "COPY --from=base-builder /app/dvt_extension_api /app/dvt_extension_api"
-        in dockerfile
-    )
+    final_stage = dockerfile.rsplit("\nFROM ", 1)[-1]
+    assert "COPY dvt_extension_api /app/dvt_extension_api" in final_stage

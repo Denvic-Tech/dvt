@@ -3,7 +3,21 @@ version = 1
 name = "DVT"
 
 [setup]
-script = ""
+script = '''
+set -e
+cd "$(git rev-parse --show-toplevel)"
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
+'''
 
 [setup.win32]
-script = "$env:MY_VAR = $env:CODEX_SOURCE_TREE_PATH"
+script = '''
+$ErrorActionPreference = 'Stop'
+$repoRoot = git rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Set-Location -LiteralPath $repoRoot
+uv sync --locked
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+uv run --locked python -m contracts.tools.gen_protos
+exit $LASTEXITCODE
+'''

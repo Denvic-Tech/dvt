@@ -3947,3 +3947,30 @@
 
 ### 2026-12-01 10:55:42
 - Drain обслуживания завершает ошибкой и те непринятые вложенные задачи, у которых строка родителя уже удалена (например, вместе с проектом): условие теперь «нет активного родителя», срок ожидания тот же — 60 секунд.
+
+### 2026-12-11 08:28:03
+- Локальное Python-окружение, dev-образы и Dockerfile менеджера установки переведены на управление зависимостями через `uv` (`pyproject.toml`, `uv.lock`, `.python-version`) при сохранении prod-сборок и офлайн-поставки с проверкой согласованности версий зависимостей. Удалён отдельный сервис `services/dvt_ai_mcp`, его профиль `ai-mcp` убран из Compose, релизного Bake и скриптов запуска/установки, а хуки pre-commit/Codex, документация и инструкции разработчика обновлены под `uv` и перенесённое описание `docs/AI_MCP.md`.
+
+### 2026-12-11 11:13:34
+- Added the master_forms module (organization-scoped versioned reference tables, zero-duplication interval row revisions, per-row optimistic concurrency, and openpyxl Excel import/export), Alembic migration 0074 (ALEMBIC_REVISION=0074), MasterFormsSettings runtime limits, Gateway /master-forms REST endpoints, ReadMasterForm extraction node, project_transfer Master Form bindings, and in-process Gateway /mcp tools (list_master_forms, get_master_form, graph validation, and dvt-mcp-projects skill v1.1.0).
+
+### 2026-12-14 03:53:04
+- Rebased dev-master-forms onto origin/dev, preserving the previous uv and Gateway MCP merge resolutions and aligning uv.lock with DVT 1.25.0rc1.
+
+### 2026-12-14 04:50:14
+- Expose project readers, node names and version bindings on Master Form details, preserving organization counts and restricting graph details to owners and administrators.
+
+### 2026-12-14 04:55:03
+- Add Excel schema inference and atomic creation from reviewed columns. Keep private working copies and expiring editor sessions separate from pipeline data in migration 0075.
+
+### 2026-12-14 05:19:22
+- Set the packaged Alembic revision to 0075 and register the Master Form workspace table for migration autogeneration.
+
+### 2026-12-14 05:48:46
+- Support ordered, database-limited Master Form previews of up to 100 rows, preserving full reads by default. Cover the new query limits and response with Gateway tests.
+
+### 2026-12-14 05:57:35
+- Use published Master Form field comments for Data Catalog lineage and downstream descriptions, preserve catalog annotations, and refresh affected projections after schema changes. Cover active, pinned and unavailable versions and metadata and full runs.
+
+### 2026-12-14 08:17:23
+- Rebased dev-master-forms onto origin/dev at ea6f97e and updated the DVT version in uv.lock to 1.25.0rc2 without changing dependency versions.

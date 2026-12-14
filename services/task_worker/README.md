@@ -207,14 +207,19 @@ not close the worker, and a SIGKILL in the middle of a slow `finally` closes it 
 - `POSTGRES_*`, `STORE_*`, `INDEX_STORE_*`, `GRPC_FORWARD_*`.
 
 ## Запуск
-Один процесс Celery воркера:
-```
-{venv_dir_path}\Scripts\python.exe -m services.task_worker.main
+
+Выполните [настройку Python-окружения](../../docs/DEVELOPMENT.ru.md#2-зависимости-python-и-grpc-контракты)
+и запустите один воркер из корня репозитория. Флаг `--no-sync` сохраняет версии пакетов,
+которые воркер устанавливает в окружение во время работы.
+
+```shell
+uv run --no-sync python -m scripts.services.run_task_worker
 ```
 
-Эквивалентная команда:
-```
-{venv_dir_path}\Scripts\python.exe -m celery -A services.task_worker.celery_app worker -Q tasks.worker,tasks.deps
+Для вызова CLI Celery напрямую используйте следующую команду.
+
+```shell
+uv run --no-sync python -m celery -A services.task_worker.celery_app worker -Q tasks.worker,tasks.deps
 ```
 
 ## Чем отличается от старого `task_worker`
