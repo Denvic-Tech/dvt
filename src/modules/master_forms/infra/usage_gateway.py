@@ -30,6 +30,19 @@ def _constant_form_id(input_values: Any) -> str | None:
     return None
 
 
+def _reader_version(inputs: dict[str, Any]) -> tuple[int | None, bool]:
+    value = inputs.get("version_number")
+    if isinstance(value, dict):
+        if value.get("__dvt_type") != "const":
+            return None, True
+        value = value.get("value")
+    if value is None or value == "":
+        return None, False
+    if isinstance(value, (str, int)) and str(value).isascii() and str(value).isdigit():
+        return int(value), False
+    return None, True
+
+
 class SQLFormUsageGateway(FormUsageGateway):
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -76,11 +89,14 @@ class SQLFormUsageGateway(FormUsageGateway):
                 node_ui_id=node_ui_id,
                 node_display_name=node_display_name,
                 owner_user_id=owner_user_id,
+                version_number=version,
+                dynamic_version=dynamic,
             )
             for project_id, project_name, node_ui_id, node_display_name, owner_user_id, inputs in await self._reader_nodes(
                 organization_id
             )
             if _constant_form_id(inputs) == form_id
+            for version, dynamic in [_reader_version(inputs)]
         ]
 
     async def count_reader_projects_for_forms(

@@ -85,8 +85,17 @@ class MasterFormSummarySchema(_FromDomain):
     reader_project_count: int
 
 
+class MasterFormReaderSchema(_FromDomain):
+    project_id: str
+    project_name: str
+    node_ui_id: str
+    node_display_name: str
+    version_number: int | None
+    dynamic_version: bool
+
+
 class MasterFormDetailsSchema(MasterFormSummarySchema):
-    pass
+    readers: list[MasterFormReaderSchema] = Field(default_factory=list)
 
 
 class MasterFormCreateRequest(BaseModel):

@@ -138,6 +138,8 @@ class DependentProjectUsage:
     node_ui_id: str
     node_display_name: str
     owner_user_id: str
+    version_number: int | None = None
+    dynamic_version: bool = False
 
 
 @dataclass(frozen=True, slots=True)

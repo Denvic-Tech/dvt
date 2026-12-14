@@ -118,10 +118,16 @@ class GetMasterForm:
         row_count = (
             0 if active is None else await self._rows.count_rows(form.id, active.version_number)
         )
-        project_counts = await self._usage.count_reader_projects_for_forms(
-            form.organization_id, [form.id]
+        readers = await self._usage.list_dependent_projects(form.organization_id, form.id)
+        # Preserve the organization-wide total without revealing other users' private graphs.
+        visible = tuple(
+            item
+            for item in readers
+            if actor.has_global_access or actor.is_admin or item.owner_user_id == actor.user_id
         )
-        return MasterFormDetails(form, active, migrating, row_count, project_counts.get(form.id, 0))
+        return MasterFormDetails(
+            form, active, migrating, row_count, len({item.project_id for item in readers}), visible
+        )
 
 
 class CreateMasterForm:

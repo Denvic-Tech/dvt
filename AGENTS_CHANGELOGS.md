@@ -3956,3 +3956,6 @@
 
 ### 2026-12-14 03:53:04
 - Rebased dev-master-forms onto origin/dev, preserving the previous uv and Gateway MCP merge resolutions and aligning uv.lock with DVT 1.25.0rc1.
+
+### 2026-12-14 04:50:14
+- Expose project readers, node names and version bindings on Master Form details, preserving organization counts and restricting graph details to owners and administrators.

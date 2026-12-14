@@ -242,10 +242,21 @@ async def test_metadata_counts_and_dependency_guard(app):
     await update.execute(ACTOR, form_id, " New name ", "Description")
     changed = await update.execute(ACTOR, form_id, description=None)
     assert (changed.name, changed.description) == ("New name", None)
+    own = DependentProjectUsage("a", "A", "n1", "Reader", ACTOR.user_id)
+    app.usage.list_dependent_projects.return_value = [
+        own,
+        replace(own, node_ui_id="n2", version_number=2),
+        replace(own, project_id="b", owner_user_id="private"),
+        replace(own, project_id="c", owner_user_id="private"),
+    ]
     details = await GetMasterForm(app.forms, app.versions, app.rows, app.usage).execute(
         ACTOR, form_id
     )
     assert (details.row_count, details.reader_project_count) == (1, 3)
+    assert [(item.project_id, item.version_number) for item in details.readers] == [
+        ("a", None),
+        ("a", 2),
+    ]
 
     usage = DependentProjectUsage("p", "Project", "n", "Read a form", "u")
     app.usage.list_dependent_projects.return_value = [usage]

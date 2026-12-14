@@ -353,7 +353,10 @@ async def test_usage_finds_both_constant_formats_and_counts_distinct_projects(se
             name=name,
             display_name=f"Node {key}",
             type="node",
-            input_values={"form_id": value},
+            input_values={
+                "form_id": value,
+                "version_number": {"__dvt_type": "const", "value": 3} if key == "wrapped" else None,
+            },
             position_x=0,
             position_y=0,
         )
@@ -367,6 +370,7 @@ async def test_usage_finds_both_constant_formats_and_counts_distinct_projects(se
         ("a", "raw", USER),
         ("a", "wrapped", USER),
     ]
+    assert [item.version_number for item in dependencies] == [None, 3]
     form_ids = ["form-1", "form-2", "missing"]
     assert await usage.count_reader_projects_for_forms("org-1", form_ids) == {
         "form-1": 1,

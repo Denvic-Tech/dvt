@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from .types import FormPopulateMode, FormStorageKind, FormVersionStatus, SchemaChangeKind
-from .value_objects import FormSchemaSnapshot, RowValidationIssue
+from .value_objects import DependentProjectUsage, FormSchemaSnapshot, RowValidationIssue
 
 
 @dataclass(slots=True)
@@ -72,6 +72,7 @@ class MasterFormDetails:
     migrating_version: MasterFormVersion | None
     row_count: int
     reader_project_count: int
+    readers: tuple[DependentProjectUsage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
