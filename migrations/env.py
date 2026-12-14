@@ -45,6 +45,7 @@ from src.modules.master_forms.infra.db_models import (  # noqa: F401
     MasterFormRecord,
     MasterFormRowRevisionRecord,
     MasterFormVersionRecord,
+    MasterFormWorkspaceRecord,
 )
 from src.modules.data_catalog.infra.db_models import (  # noqa: F403
     DatasetConnectionRecord,

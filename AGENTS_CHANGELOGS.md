@@ -3962,3 +3962,6 @@
 
 ### 2026-12-14 04:55:03
 - Add Excel schema inference and atomic creation from reviewed columns. Keep private working copies and expiring editor sessions separate from pipeline data in migration 0075.
+
+### 2026-12-14 05:19:22
+- Set the packaged Alembic revision to 0075 and register the Master Form workspace table for migration autogeneration.
