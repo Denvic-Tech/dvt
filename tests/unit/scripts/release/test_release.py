@@ -465,19 +465,23 @@ def test_integration_lock_lists_the_tagged_compose_product_roles(tmp_path, monke
     )
 
 
-@pytest.mark.parametrize("problem", ["missing_target", "extra_target"])
-def test_inventory_rejects_build_targets_outside_the_tagged_compose(
-    tmp_path, monkeypatch, problem,
-):
+def test_inventory_rejects_a_product_image_without_a_build_result(tmp_path, monkeypatch):
     compose = root_compose()
     built = list(image_inventory.product_roles(compose))
-    if problem == "missing_target":
-        built.remove("ui")
-    else:
-        built.append("retired-service")
+    built.remove("ui")
     args = _metadata_inventory(tmp_path, monkeypatch, compose, built)
     with pytest.raises(ValueError):
         image_inventory.build_inventory(args, "auth")
+
+
+def test_inventory_ignores_the_helper_targets_of_a_build(tmp_path, monkeypatch):
+    # A real Bake run also reports the targets the product images are built from.
+    compose = root_compose()
+    roles = image_inventory.product_roles(compose)
+    args = _metadata_inventory(tmp_path, monkeypatch, compose, [*roles, "base", "deps"])
+    inventory = image_inventory.build_inventory(args, "auth")
+    assert set(inventory) == set(compose["services"])
+    assert not {"base", "deps"} & set(inventory)
 
 
 def _cached_inventory(package, tmp_path, monkeypatch):

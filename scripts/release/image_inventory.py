@@ -207,10 +207,10 @@ def build_inventory(args: argparse.Namespace, auth: str) -> dict[str, dict]:
             raise ValueError("Provide both approved PostgreSQL and Valkey references")
         compose = load_compose(git(args.source, "show", "HEAD:" + COMPOSE))
         roles = product_roles(compose)
-        if not isinstance(metadata, dict) or (
-            {key for key in metadata if not key.startswith("buildx.")} != set(roles)
-        ):
-            raise ValueError("The BuildKit targets differ from the tagged Compose product images")
+        # BuildKit also lists the helper targets the product images are built from, so other
+        # keys are expected. The pipeline compares the signed lock with the built release group.
+        if not isinstance(metadata, dict) or not set(roles) <= set(metadata):
+            raise ValueError("A product image of the tagged Compose has no BuildKit result")
         input_refs = {}
         for role, service in compose["services"].items():
             source = service["image"]
