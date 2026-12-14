@@ -14,7 +14,7 @@ from ...domain import (
 
 
 class RecordObservedPortSchemas:
-    """Проекция сбрасывается, только если у какого-то порта изменился набор имён колонок."""
+    """Invalidate when column names change or a revision-bound observation becomes current."""
 
     def __init__(
         self,
@@ -27,7 +27,9 @@ class RecordObservedPortSchemas:
         self._projections = projections
         self._graph = graph_gateway
 
-    async def execute(self, observations: Sequence[ObservedPortSchema]) -> int:
+    async def execute(
+        self, observations: Sequence[ObservedPortSchema], *, revision_bound: bool = False
+    ) -> int:
         if not observations:
             return 0
         project_id = observations[0].project_id
@@ -43,7 +45,11 @@ class RecordObservedPortSchemas:
         to_save: list[ObservedPortSchema] = []
         for item in observations:
             current = existing.get((item.node_id, item.port))
-            if current is None or current.names != item.names:
+            if (
+                current is None
+                or current.names != item.names
+                or (revision_bound and current.graph_revision != revision)
+            ):
                 changed = True
             to_save.append(
                 item if item.graph_revision is not None else replace(item, graph_revision=revision)

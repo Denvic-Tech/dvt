@@ -3968,3 +3968,9 @@
 
 ### 2026-12-14 05:48:46
 - Support ordered, database-limited Master Form previews of up to 100 rows, preserving full reads by default. Cover the new query limits and response with Gateway tests.
+
+### 2026-12-14 05:57:35
+- Use published Master Form field comments for Data Catalog lineage and downstream descriptions, preserve catalog annotations, and refresh affected projections after schema changes. Cover active, pinned and unavailable versions and metadata and full runs.
+
+### 2026-12-14 08:17:23
+- Rebased dev-master-forms onto origin/dev at ea6f97e and updated the DVT version in uv.lock to 1.25.0rc2 without changing dependency versions.

@@ -1,10 +1,11 @@
 from enum import Enum, StrEnum, auto
 
-LINEAGE_SCHEMA_VERSION = 4
+LINEAGE_SCHEMA_VERSION = 5
 """Версия семантики каталожной проекции; бамп инвалидирует все проекции без миграции.
 
 3: наблюдённые схемы портов и перенос причины частичного разбора через join/union.
 4: наблюдённые колонки с тем же именем на входе считаются прошедшими сквозь ноду.
+5: literal Master Form readers use the selected published schema and its field descriptions.
 """
 
 MAX_COLUMNS_PER_PORT = 2000

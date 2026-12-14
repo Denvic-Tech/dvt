@@ -31,6 +31,24 @@ from .mappers import (
     version_domain_to_record,
     version_record_to_domain,
 )
+from .usage_gateway import SQLFormUsageGateway
+
+
+async def _invalidate_readers(
+    session: AsyncSession, form: MasterFormRecord, version_number: int | None
+) -> None:
+    from src.modules.data_catalog.infra import SQLAlchemyProjectionRepository
+
+    readers = await SQLFormUsageGateway(session).list_dependent_projects(
+        form.organization_id, form.id
+    )
+    await SQLAlchemyProjectionRepository(session).invalidate_master_form_readers(
+        {
+            reader.project_id
+            for reader in readers
+            if version_number is None or reader.version_number in (None, version_number)
+        }
+    )
 
 
 class SQLMasterFormRepository(MasterFormRepository):
@@ -124,6 +142,13 @@ class SQLMasterFormRepository(MasterFormRepository):
         record = await self._session.get(MasterFormRecord, form.id)
         if record is None:
             raise MasterFormNotFoundError(form.id)
+        if (
+            record.active_version_number != form.active_version_number
+            or form.deleted_at is not None
+        ):
+            await _invalidate_readers(
+                self._session, record, None if form.deleted_at else form.active_version_number
+            )
         form_domain_to_record(form, record)
         await self._session.flush()
         return form_record_to_domain(record)
@@ -217,6 +242,10 @@ class SQLMasterFormVersionRepository(MasterFormVersionRepository):
         record = await self._session.get(MasterFormVersionRecord, version.id)
         if record is None:
             raise MasterFormVersionNotFoundError(version.form_id, version.version_number)
+        if record.schema_rev != version.schema_rev and version.status == FormVersionStatus.ACTIVE:
+            form = await self._session.get(MasterFormRecord, version.form_id)
+            if form is not None:
+                await _invalidate_readers(self._session, form, version.version_number)
         version_domain_to_record(version, record)
         await self._session.flush()
         return version_record_to_domain(record)

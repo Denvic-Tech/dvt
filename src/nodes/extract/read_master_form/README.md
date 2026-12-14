@@ -30,6 +30,10 @@ with the same columns and types. Metadata inference reads the published schema, 
 descriptions and nullability, without reading any rows. Computing the output loads the visible
 rows into one partition in the worker's memory. The node does not modify the form.
 
+With literal inputs, Data Catalog shows the selected version's field descriptions on `output`
+before the first run. Descriptions follow columns through pass-through and rename operations.
+A description entered directly in the catalog takes precedence over the form's description.
+
 ## Examples
 
 Suppose the example form has a published version 2 with a string field `SKU` and an integer field

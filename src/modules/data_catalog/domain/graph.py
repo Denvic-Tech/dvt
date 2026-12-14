@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from .catalog_values import ObservedField
+
 INPUT_HANDLE_PREFIX = "input-"
 OUTPUT_HANDLE_PREFIX = "output-"
 
@@ -77,6 +79,8 @@ class ProjectGraphSnapshot:
     stamp_source: ProjectStampSource
     nodes: tuple[GraphNode, ...] = ()
     edges: tuple[GraphEdge, ...] = ()
+    # Literal reader id → published fields. Empty means unavailable. Dynamic readers are omitted.
+    master_form_fields: Mapping[str, tuple[ObservedField, ...]] = field(default_factory=dict)
 
     @property
     def project_id(self) -> str:
