@@ -19,6 +19,7 @@ from ..flow.use_cases import (
     GetAppSettingDefinitionsUseCase,
     GetAppSettingsUseCase,
     GetSettingHistoryUseCase,
+    SeedSettingValueUseCase,
     SetSettingValueUseCase,
 )
 from ..infra.encryption import FernetSettingValueCipher
@@ -60,6 +61,11 @@ def _build_provider(
     )
 
 
+async def invalidate_settings_cache() -> None:
+    """Drop the process-wide settings cache; call it after a committed write."""
+    await _CACHE.invalidate()
+
+
 async def get_app_settings(
     session: AsyncSession | None = None,
 ) -> DVTAppSettings:
@@ -91,6 +97,7 @@ async def set_setting_value(
         )
         if owns_session:
             await resolved_session.commit()
+            await invalidate_settings_cache()
         return saved.value
 
 
@@ -110,6 +117,7 @@ async def delete_setting_value(
         )
         if owns_session:
             await resolved_session.commit()
+            await invalidate_settings_cache()
         return deleted
 
 
@@ -142,7 +150,31 @@ async def ensure_setting_value(
         )
         if owns_session:
             await resolved_session.commit()
+            await invalidate_settings_cache()
         return value
+
+
+async def seed_setting_value(
+    key: str,
+    value: Any,
+    session: AsyncSession | None = None,
+    *,
+    changed_by: str | None = None,
+    change_reason: str | None = None,
+) -> bool:
+    """Write the value only when no stored row exists for the key; True when written."""
+    async with _session_scope(session) as (resolved_session, owns_session):
+        provider = _build_provider(resolved_session)
+        written = await SeedSettingValueUseCase(provider).execute(
+            key,
+            value,
+            changed_by=changed_by,
+            change_reason=change_reason,
+        )
+        if owns_session:
+            await resolved_session.commit()
+            await invalidate_settings_cache()
+        return written
 
 
 def get_app_setting_definitions() -> list[SettingDefinition]:

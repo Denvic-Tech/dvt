@@ -1,7 +1,6 @@
 import sqlalchemy as sa
 from fastapi import APIRouter
 from pydantic import BaseModel
-from pystructor import pick
 
 from services.gateway.metrics.runtime import increment_graph_operation
 
@@ -36,16 +35,20 @@ from src.utils.access_control import get_access_scope
 router = r = APIRouter(tags=["Graph Operations"])
 
 
+class GraphItemId(BaseModel):
+    id: str
+
+
 class GraphOperationsAggregated(BaseModel):
-    nodes_to_delete: list[pick(GraphNodeUISchema, "id")(BaseModel)] = []
+    nodes_to_delete: list[GraphItemId] = []
     nodes_to_create: list[GraphNodeUISchema] = []
     nodes_to_update: list[GraphNodeUIUpdateSchema] = []
 
-    edges_to_delete: list[pick(GraphEdgeUISchema, "id")(BaseModel)] = []
+    edges_to_delete: list[GraphItemId] = []
     edges_to_create: list[GraphEdgeUISchema] = []
     edges_to_update: list[GraphEdgeUpdateUISchema] = []
 
-    subgraphs_to_delete: list[pick(SubgraphUISchema, "id")(BaseModel)] = []
+    subgraphs_to_delete: list[GraphItemId] = []
     subgraphs_to_create: list[SubgraphUISchema] = []
     subgraphs_to_update: list[SubgraphUIUpdateSchema] = []
 

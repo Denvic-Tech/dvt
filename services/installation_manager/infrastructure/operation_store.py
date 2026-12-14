@@ -664,6 +664,7 @@ class OperationStore:
     ) -> None:
         labels = {
             OperationStage.ADMITTED: "Запрос принят",
+            OperationStage.INSTALLER: "Switching to the release installer",
             OperationStage.PREPARING: "Подготовка комплекта",
             OperationStage.PREPARED: "Комплект проверен",
             OperationStage.MAINTENANCE: "Начало обслуживания",

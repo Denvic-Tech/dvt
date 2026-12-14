@@ -28,9 +28,9 @@ from .routes import (
     websocket,
     widgets,
 )
+from .routes.agent_skills import router as agent_skills_router
 from .routes.agents import router as agents_router
 from .routes.installation import update
-from .routes.internal.ai_mcp.router import router as ai_mcp_internal_router
 from .routes.mcp_tokens import router as mcp_tokens_router
 
 router = APIRouter()
@@ -63,8 +63,8 @@ router.include_router(app_settings.router)
 router.include_router(setup.router)
 router.include_router(extensions.router)
 router.include_router(mcp_tokens_router)
+router.include_router(agent_skills_router)
 router.include_router(agents_router)
-router.include_router(ai_mcp_internal_router)
 
 
 if app_config.COMMON.ENVIRONMENT == "dev":

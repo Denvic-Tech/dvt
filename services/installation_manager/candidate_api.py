@@ -37,6 +37,7 @@ from .domain.operation_state import (
 from .host_bootstrap import candidate, launch
 from .infrastructure.operation_store import FORMAT_VERSION, OperationStore
 from .infrastructure.staging_artifacts import artifact_directory
+from .kernel import installer_version
 
 
 class CandidatePin(BaseModel):
@@ -239,6 +240,18 @@ def create_app(config: dict, store: OperationStore, static_dir: Path | None) -> 
     ) -> list[OperationEvent]:
         lookup(operation_id)
         return store.events(operation_id, after=after, limit=limit)
+
+    @app.get("/api/installer/handover/{operation_id}", dependencies=operator)
+    def handover(operation_id: UUID) -> dict:
+        # Kernel format: an installer released later reads these keys to confirm a hand-over.
+        operation = lookup(operation_id)
+        return {
+            "format": 1,
+            "version": installer_version(),
+            "instance": str(store.identity().instance_id),
+            "operation": str(operation.id),
+            "stage": operation.stage.value,
+        }
 
     from .operator_api import operator_router
 

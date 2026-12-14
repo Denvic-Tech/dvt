@@ -29,4 +29,6 @@ COPY services/project_scheduler /app/services/project_scheduler
 LABEL tech.denvic.task-admission="1"
 ENV SERVICE_NAME=project_scheduler
 
-CMD python3 -m uvicorn --host ${PROJECT_SCHEDULER_HOST} --port ${PROJECT_SCHEDULER_PORT} services.project_scheduler.main:app
+# The shell only expands the variables and is replaced by uvicorn (exec),
+# so uvicorn receives SIGTERM itself.
+CMD ["sh", "-c", "exec python3 -m uvicorn --host \"${PROJECT_SCHEDULER_HOST}\" --port \"${PROJECT_SCHEDULER_PORT}\" services.project_scheduler.main:app"]

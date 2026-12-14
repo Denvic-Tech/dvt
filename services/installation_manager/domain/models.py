@@ -54,7 +54,6 @@ class InstallConfig:
     jwt_api_token_secret_key: str = ""
     code_hash_salt: str = ""
     ai_mcp_enabled: bool = False
-    ai_mcp_internal_secret: str = ""
     external_port: str = "80"
     task_workers_count: int = 1
     project_name: str = "dvt"
@@ -75,7 +74,6 @@ class UpdateConfig:
 
     version: str
     ai_mcp_enabled: bool | None = None
-    ai_mcp_internal_secret: str = ""
 
 
 class Job:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -12,18 +13,41 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..domain.operation_state import FailureReason, ReleasePin
 from ..domain.release_manifest import (
+    UTC_DATE_PATTERN,
     FileDescriptor,
     ReleaseManifest,
-    SignedRelease,
     StagingError,
     canonical_json,
     digest_of,
     strict_json,
 )
+from ..kernel import RELEASE_ID_PATTERN
 
 KEY_CONTEXT = b"DVT release signing key v1\0"
 MANIFEST_CONTEXT = b"DVT release manifest v1\0"
 MAX_MANIFEST_BYTES = 256 * 1024
+FORMAT_OR_TRUST = "The manifest format or release trust chain is invalid"
+
+
+def _object(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise TypeError("A JSON object is required")
+    return value
+
+
+def _hex(value: object, size: int) -> bytes:
+    if not isinstance(value, str):
+        raise TypeError("A hexadecimal string is required")
+    raw = bytes.fromhex(value)
+    if len(raw) != size or raw.hex() != value:
+        raise ValueError("A lowercase hexadecimal value of the expected size is required")
+    return raw
+
+
+def _date(value: object) -> datetime:
+    if not isinstance(value, str) or re.fullmatch(UTC_DATE_PATTERN, value) is None:
+        raise ValueError("A UTC date is required")
+    return datetime.fromisoformat(value)
 
 
 @dataclass(frozen=True)
@@ -45,46 +69,59 @@ class TrustPolicy:
             frozenset(document["revoked_signers"]),
         )
 
-    def verify(
+    def verify_signed(
         self, content: bytes, pin: ReleasePin, *, now: datetime | None = None
-    ) -> ReleaseManifest:
+    ) -> dict:
+        """Return the raw signed payload; only the signature envelope is interpreted."""
         if len(content) > MAX_MANIFEST_BYTES or digest_of(content) != pin.manifest_digest:
             raise invalid_package("The signed manifest does not match the pinned digest")
 
         try:
-            envelope = SignedRelease.model_validate(strict_json(content))
-            cert = envelope.signing_key
-            manifest = envelope.payload
-            root = Ed25519PublicKey.from_public_bytes(self.roots[cert.root_id])
-            signer_bytes = bytes.fromhex(cert.public_key)
+            # Unknown envelope keys are ignored and never used.
+            envelope = _object(strict_json(content))
+            manifest = _object(envelope.get("payload"))
+            cert = _object(envelope.get("signing_key"))
+            key_signature = _hex(envelope.get("key_signature"), 64)
+            manifest_signature = _hex(envelope.get("manifest_signature"), 64)
+            root_id = cert.get("root_id")
+            if not isinstance(root_id, str):
+                raise TypeError("The signing key names no root")
+            root = Ed25519PublicKey.from_public_bytes(self.roots[root_id])
+            signer_bytes = _hex(cert.get("public_key"), 32)
             if digest_of(signer_bytes) in self.revoked_signers:
                 raise InvalidSignature
             signer = Ed25519PublicKey.from_public_bytes(signer_bytes)
-            root.verify(
-                bytes.fromhex(envelope.key_signature),
-                KEY_CONTEXT + canonical_json(cert.model_dump(mode="json", by_alias=True)),
-            )
-            signer.verify(
-                bytes.fromhex(envelope.manifest_signature),
-                MANIFEST_CONTEXT + canonical_json(
-                    manifest.model_dump(mode="json", by_alias=True, exclude_unset=True)
-                ),
-            )
-            issued = datetime.fromisoformat(manifest.issued_at)
-            expires = datetime.fromisoformat(manifest.expires_at)
+            # Both signatures cover the plain documents exactly as the producer signed them.
+            root.verify(key_signature, KEY_CONTEXT + canonical_json(cert))
+            signer.verify(manifest_signature, MANIFEST_CONTEXT + canonical_json(manifest))
+            release_id = manifest.get("release_id")
+            if not isinstance(release_id, str) or not re.fullmatch(RELEASE_ID_PATTERN, release_id):
+                raise ValueError("The signed release identifier is malformed")
+            issued = _date(manifest.get("issued_at"))
+            expires = _date(manifest.get("expires_at"))
+            valid_from = _date(cert.get("valid_from"))
+            valid_until = _date(cert.get("valid_until"))
+            if issued >= expires:
+                raise ValueError("Invalid manifest validity interval")
             if not (
-                datetime.fromisoformat(cert.valid_from)
-                <= issued
-                < expires
-                <= datetime.fromisoformat(cert.valid_until)
+                valid_from <= issued < expires <= valid_until
                 and issued <= (now or datetime.now(UTC)) < expires
             ):
                 raise invalid_package("The release signature is outside its validity interval")
-        except (InvalidSignature, KeyError, ValueError, RecursionError):
-            raise invalid_package("The manifest format or release trust chain is invalid") from None
-        if manifest.release_id != pin.release_id:
+        except (InvalidSignature, KeyError, TypeError, ValueError, RecursionError):
+            raise invalid_package(FORMAT_OR_TRUST) from None
+        if release_id != pin.release_id:
             raise invalid_package("The signed release identifier does not match the operation")
         return manifest
+
+    def verify(
+        self, content: bytes, pin: ReleasePin, *, now: datetime | None = None
+    ) -> ReleaseManifest:
+        manifest = self.verify_signed(content, pin, now=now)
+        try:
+            return ReleaseManifest.model_validate(manifest)
+        except (ValueError, RecursionError):
+            raise invalid_package(FORMAT_OR_TRUST) from None
 
 
 def invalid_package(problem: str) -> StagingError:

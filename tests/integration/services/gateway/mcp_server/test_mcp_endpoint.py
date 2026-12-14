@@ -1,0 +1,350 @@
+"""`POST /mcp` on the real Gateway app against PostgreSQL: switch, lazy load, tokens, tool calls.
+
+The in-process tool calls open their own sessions, so everything they need is committed on the
+test database and removed again by the fixtures.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import uuid4
+
+import httpx
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from starlette.routing import Route
+
+from services.gateway.mcp_server import calls
+from services.gateway.mcp_server.mount import McpEndpoint, McpServerHolder
+
+from src.models import OrganizationRecord, UsersTokenRecord
+from src.modules.ai_mcp_access import CreateMCPToken, MCPAccessScope, RevokeMCPToken
+from src.modules.ai_mcp_access.domain.types import ResourceScopeMode
+from src.modules.ai_mcp_access.domain.value_objects import ResourceScope
+from src.modules.ai_mcp_access.infra import SQLAlchemyMCPTokenRepository
+from src.modules.app_settings.infra.db_models import AppSettingChangeRecord, AppSettingValueRecord
+from src.modules.app_settings.public import helpers as settings_helpers
+from src.modules.pipeline_graph.infra.db_models import GraphEdgeRecord, GraphNodeRecord
+from src.modules.project.infra.db_models import ProjectRecord
+from src.modules.task_execution.infra.db_models import TaskRecord
+from src.modules.user.infra.db_models import UserRecord
+
+import config
+
+pytest.importorskip("mcp")
+
+from mcp_types.version import LATEST_HANDSHAKE_VERSION
+
+from services.gateway.mcp_server import server
+
+pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio(loop_scope="session")]
+
+BASE_URL = "http://localhost:8000"
+SWITCH = "ai_mcp.enabled"
+MARKER = "mcp-endpoint-integration-test"
+EXPECTED_TOOL_COUNT = 45
+INITIALIZE = {
+    "protocolVersion": LATEST_HANDSHAKE_VERSION,
+    "capabilities": {},
+    "clientInfo": {"name": "integration-test", "version": "1"},
+}
+FULL_SCOPE = MCPAccessScope(
+    projects=ResourceScope(ResourceScopeMode.ALL),
+    db_connections=ResourceScope(ResourceScopeMode.ALL),
+)
+
+
+@dataclass
+class McpGateway:
+    client: httpx.AsyncClient
+    loads: int = 0
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def sessions(monkeypatch: pytest.MonkeyPatch, test_db_async_engine):
+    """Committing sessions on the test database, also used by the MCP calls and the switch."""
+    factory = async_sessionmaker(test_db_async_engine, expire_on_commit=False)
+    monkeypatch.setattr(calls, "AsyncSessionLocal", factory)
+    # The real settings read (`read_ai_mcp_settings`) opens its session on this engine.
+    monkeypatch.setattr(settings_helpers, "async_engine", test_db_async_engine)
+    await settings_helpers.invalidate_settings_cache()
+    try:
+        yield factory
+    finally:
+        async with factory.begin() as cleanup:
+            await cleanup.execute(
+                sa.delete(AppSettingValueRecord).where(
+                    AppSettingValueRecord.key == SWITCH, AppSettingValueRecord.updated_by == MARKER
+                )
+            )
+            await cleanup.execute(
+                sa.delete(AppSettingChangeRecord).where(
+                    AppSettingChangeRecord.key == SWITCH,
+                    AppSettingChangeRecord.changed_by == MARKER,
+                )
+            )
+        await settings_helpers.invalidate_settings_cache()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def owner(sessions) -> str:
+    """A committed admin user in its own organization; everything it owns is deleted after."""
+    async with sessions() as session:
+        organization = OrganizationRecord(name=f"MCP endpoint {uuid4()}")
+        session.add(organization)
+        await session.flush()
+        user = UserRecord(
+            email=f"mcp-endpoint-{uuid4()}@example.com",
+            hashed_password="unused",
+            auth_provider="email",
+            is_verified=True,
+            is_active=True,
+            role="admin",
+            organization_id=organization.id,
+        )
+        session.add(user)
+        await session.commit()
+        user_id, organization_id = user.id, organization.id
+    try:
+        yield user_id
+    finally:
+        async with sessions.begin() as cleanup:
+            for model, condition in (
+                (TaskRecord, TaskRecord.user_id == user_id),
+                (GraphEdgeRecord, GraphEdgeRecord.user_id == user_id),
+                (GraphNodeRecord, GraphNodeRecord.user_id == user_id),
+                (ProjectRecord, ProjectRecord.user_id == user_id),
+                (UsersTokenRecord, UsersTokenRecord.user_id == user_id),
+                (UserRecord, UserRecord.id == user_id),
+                (OrganizationRecord, OrganizationRecord.id == organization_id),
+            ):
+                await cleanup.execute(sa.delete(model).where(condition))
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def mcp(monkeypatch: pytest.MonkeyPatch, gateway_app, sessions):
+    """The Gateway app with a fresh MCP holder behind its `/mcp` route; stopped afterwards."""
+    monkeypatch.setattr(config.GATEWAY, "GATEWAY_ORIGINS", [BASE_URL])
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app), base_url=BASE_URL)
+    gateway = McpGateway(client=client)
+    create_http_app = server.create_http_app
+
+    def counting_create_http_app():
+        gateway.loads += 1
+        return create_http_app()
+
+    monkeypatch.setattr(server, "create_http_app", counting_create_http_app)
+
+    # The real provider opens the process-wide gRPC channel to the Orchestrator on this loop and
+    # nothing here closes it; none of the tools called below use the Orchestrator.
+    async def no_orchestrator():
+        yield object()
+
+    monkeypatch.setattr(calls, "get_orchestrator_client", no_orchestrator)
+    holder = McpServerHolder()
+    route = next(
+        route
+        for route in gateway_app.router.routes
+        if isinstance(route, Route) and route.path == "/mcp"
+    )
+    monkeypatch.setattr(route, "app", McpEndpoint(holder))
+    try:
+        yield gateway
+    finally:
+        await client.aclose()
+        await holder.stop()
+
+
+async def set_switch(sessions, enabled: bool) -> None:
+    async with sessions() as session:
+        await settings_helpers.set_setting_value(
+            SWITCH, enabled, session=session, changed_by=MARKER
+        )
+        await session.commit()
+    await settings_helpers.invalidate_settings_cache()
+
+
+async def issue_token(
+    sessions, user_id: str, *, expires_at: int | None = None, revoked: bool = False
+) -> str:
+    async with sessions() as session:
+        repository = SQLAlchemyMCPTokenRepository(session)
+        created = await CreateMCPToken(repository).execute(
+            user_id=user_id, name="integration", access_scope=FULL_SCOPE, expires_at=expires_at
+        )
+        if revoked:
+            await RevokeMCPToken(repository).execute(token_id=created.token.id, user_id=user_id)
+        await session.commit()
+    return created.raw_token
+
+
+async def rpc(
+    client: httpx.AsyncClient, method: str, params: dict, *, token: str | None = None
+) -> httpx.Response:
+    headers = {"Accept": "application/json, text/event-stream"}
+    if method != "initialize":
+        headers["MCP-Protocol-Version"] = LATEST_HANDSHAKE_VERSION
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    return await client.post("/mcp", json=body, headers=headers)
+
+
+async def call_tool(
+    client: httpx.AsyncClient, token: str, name: str, arguments: dict
+) -> tuple[bool, dict]:
+    response = await rpc(client, "tools/call", {"name": name, "arguments": arguments}, token=token)
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    return result.get("isError", False), json.loads(result["content"][0]["text"])
+
+
+def error_code(response: httpx.Response) -> str:
+    return response.json()["error"]["code"]
+
+
+async def test_switched_off_answers_503_without_a_token_and_without_loading(mcp, sessions):
+    await set_switch(sessions, False)
+
+    response = await rpc(mcp.client, "initialize", INITIALIZE)
+
+    assert response.status_code == 503  # not a redirect, and no token was asked for
+    assert error_code(response) == "AI_MCP_DISABLED"
+    assert mcp.loads == 0
+
+
+async def test_first_request_after_enabling_loads_the_server_and_later_ones_reuse_it(
+    mcp, sessions, owner
+):
+    token = await issue_token(sessions, owner)
+    await set_switch(sessions, False)
+    assert (await rpc(mcp.client, "initialize", INITIALIZE, token=token)).status_code == 503
+    assert mcp.loads == 0
+
+    await set_switch(sessions, True)
+    first = await rpc(mcp.client, "initialize", INITIALIZE, token=token)
+    assert first.status_code == 200, first.text
+    assert mcp.loads == 1
+    for method, params in (("initialize", INITIALIZE), ("tools/list", {})):
+        assert (await rpc(mcp.client, method, params, token=token)).status_code == 200
+    assert mcp.loads == 1
+
+    await set_switch(sessions, False)
+    switched_off = await rpc(mcp.client, "tools/list", {}, token=token)
+    assert switched_off.status_code == 503
+    assert error_code(switched_off) == "AI_MCP_DISABLED"
+
+
+async def test_tokens_are_checked_against_the_database(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+    expired = await issue_token(sessions, owner, expires_at=int(time.time()) - 60)
+    revoked = await issue_token(sessions, owner, revoked=True)
+    wrong_secret = f"{token.rsplit('.', 1)[0]}.{'x' * 43}"
+
+    for bearer, code in (
+        (None, "AUTH_INVALID"),
+        ("not-a-token", "AUTH_INVALID"),
+        (wrong_secret, "AUTH_INVALID"),
+        (expired, "TOKEN_EXPIRED"),
+        (revoked, "TOKEN_REVOKED"),
+    ):
+        response = await rpc(mcp.client, "initialize", INITIALIZE, token=bearer)
+        assert (response.status_code, error_code(response)) == (401, code)
+
+    initialized = await rpc(mcp.client, "initialize", INITIALIZE, token=token)
+    assert initialized.status_code == 200, initialized.text
+    assert initialized.json()["result"]["protocolVersion"] == LATEST_HANDSHAKE_VERSION
+    listed = await rpc(mcp.client, "tools/list", {}, token=token)
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["result"]["tools"]) == EXPECTED_TOOL_COUNT
+
+
+async def test_create_project_is_committed(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+
+    is_error, project = await call_tool(
+        mcp.client, token, "create_project", {"name": "  MCP endpoint project  "}
+    )
+
+    assert not is_error, project
+    async with sessions() as session:
+        record = await session.get(ProjectRecord, project["id"])
+    assert record is not None
+    assert (record.name, record.user_id) == ("MCP endpoint project", owner)
+
+
+async def test_failed_graph_change_is_rolled_back_and_reports_its_code(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+    _, project = await call_tool(mcp.client, token, "create_project", {"name": "Rollback"})
+    is_error, graph = await call_tool(
+        mcp.client, token, "get_project_graph", {"project_id": project["id"]}
+    )
+    assert not is_error, graph
+    patch = {
+        "add_nodes": [
+            {
+                "ref": "source",
+                "node_type": "JsonToDataFrame",
+                "inputs": {"json": {"kind": "constant", "value": [{"n": 1}]}},
+            },
+            {"ref": "sink", "node_type": "DataFrameToJson"},
+        ],
+        "add_connections": [
+            {
+                "source": {"ref": "source"},
+                "source_output": "absent",
+                "target": {"ref": "sink"},
+                "target_input": "df",
+            }
+        ],
+    }
+
+    is_error, failure = await call_tool(
+        mcp.client,
+        token,
+        "apply_graph_changes",
+        {
+            "project_id": project["id"],
+            "expected_graph_revision": graph["graph_revision"],
+            "expected_graph_etag": graph["graph_etag"],
+            "patch": patch,
+        },
+    )
+
+    assert is_error
+    assert failure["error"]["code"] == "GRAPH_VALIDATION_FAILED"
+    assert "UNKNOWN_SOURCE_OUTPUT" in {
+        item["code"] for item in failure["error"]["details"]["errors"]
+    }
+    async with sessions() as session:
+        record = await session.get(ProjectRecord, project["id"])
+        nodes = await session.scalar(
+            sa.select(sa.func.count())
+            .select_from(GraphNodeRecord)
+            .where(GraphNodeRecord.project_id == project["id"])
+        )
+    assert (record.graph_revision, nodes) == (graph["graph_revision"], 0)
+
+
+async def test_list_projects_returns_json_with_iso_timestamps(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+    name = f"Listed {uuid4().hex[:8]}"
+    _, created = await call_tool(mcp.client, token, "create_project", {"name": name})
+
+    is_error, listed = await call_tool(mcp.client, token, "list_projects", {"search": name})
+
+    assert not is_error, listed
+    [item] = listed["items"]
+    assert (item["id"], item["name"], item["graph_revision"]) == (created["id"], name, 0)
+    async with sessions() as session:
+        record = await session.get(ProjectRecord, created["id"])
+    assert datetime.fromisoformat(item["updated_at"]) == record.updated_at

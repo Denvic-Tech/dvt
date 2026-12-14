@@ -81,10 +81,8 @@ async def load_manifest_from_repository(repository_url: str) -> ExtensionManifes
 class ExtensionsInstallManager:
     """Управление установкой расширений на файловой системе (без БД)."""
 
-    def _broadcast_extension_deps_install(self, extension_name: str) -> None:
-        dependency_manager = get_dependency_manager()
-        sent_count = dependency_manager.broadcast_install_task(extension_name)
-        logger.debug(f"Extension deps install broadcasted to {sent_count} workers")
+    def _request_extension_deps_install(self, extension_name: str) -> None:
+        get_dependency_manager().send_install_task(extension_name)
 
     def stage_uploaded_package(
         self, fileobj: BinaryIO, filename: str | None

@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import hmac
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import Depends, Header
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.modules.ai_mcp_access.domain import (
     ExpiredMCPTokenError,
     InvalidMCPTokenError,
@@ -16,8 +13,6 @@ from src.modules.ai_mcp_access.domain import (
 from src.modules.ai_mcp_access.flow import AuthenticateMCPToken
 from src.modules.ai_mcp_access.infra import SQLAlchemyMCPTokenRepository
 from src.modules.user.infra.db_models import UserRecord
-
-import config
 
 from .errors import AIMCPHTTPError
 
@@ -34,20 +29,9 @@ class MCPPrincipal:
         return self.token.access_scope.allows_connection(connection_id)
 
 
-async def get_mcp_principal(
-    session: AsyncSessionDepends,
-    authorization: Annotated[str | None, Header()] = None,
-    internal_secret: Annotated[
-        str | None,
-        Header(alias="X-DVT-AI-MCP-Internal-Secret"),
-    ] = None,
-) -> MCPPrincipal:
-    expected_secret = config.AI_MCP.INTERNAL_SECRET
-    if not internal_secret or not hmac.compare_digest(internal_secret, expected_secret):
-        raise AIMCPHTTPError(401, "INTERNAL_AUTH_FAILED", "Internal authentication failed.")
-
-    scheme, _, raw_token = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not raw_token:
+async def authenticate_mcp_token(session: AsyncSession, raw_token: str) -> MCPPrincipal:
+    """Resolve a raw MCP token (without the `Bearer ` prefix) to its principal."""
+    if not raw_token:
         raise AIMCPHTTPError(401, "AUTH_INVALID", "A valid MCP bearer token is required.")
 
     try:
@@ -65,6 +49,3 @@ async def get_mcp_principal(
     if user is None or not user.is_verified or not user.is_active:
         raise AIMCPHTTPError(401, "AUTH_INVALID", "Invalid MCP token.")
     return MCPPrincipal(user=user, token=token)
-
-
-MCPPrincipalDepends = Annotated[MCPPrincipal, Depends(get_mcp_principal)]

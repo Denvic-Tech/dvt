@@ -1,10 +1,10 @@
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Literal, Optional
+from uuid import uuid4
 
-from pydantic import BaseModel, EmailStr, Field
-from pystructor import omit
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from src.enums import DVTDefaultRoles
-from src.modules.user.infra.db_models import UserRecord
 
 
 class AdminUserCreateSchema(BaseModel):
@@ -16,8 +16,24 @@ class AdminUserCreateSchema(BaseModel):
     organization_id: Optional[str] = Field(default=None, title="ID организации пользователя")
 
 
-@omit(UserRecord, "hashed_password", )
 class AdminUserReadSchema(BaseModel):
+    external_id: Optional[str] = Field(default=None, max_length=64)
+    email: EmailStr = Field(max_length=255)
+    password_version: Optional[int] = Field(default=1)
+    auth_provider: Literal["email", "google", "telegram"]
+    user_name: Optional[str] = Field(default=None, max_length=255)
+    is_verified: bool = Field(default=False, description="User verification status")
+    is_active: bool = Field(default=False, description="User account active status")
+    role: DVTDefaultRoles | str = Field(default=DVTDefaultRoles.USER)
+    signed_up_at: Optional[datetime] = Field(default_factory=lambda: datetime.now(timezone.utc))
+    last_password_change: Optional[datetime] = Field(default=None)
+    id: str | None = Field(default_factory=lambda: str(uuid4()))
+    organization_id: str = Field(description="ID организации пользователя")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.lower().strip()
 
     class Config:
         from_attributes = True

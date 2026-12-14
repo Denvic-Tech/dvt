@@ -53,10 +53,10 @@ before running it and pass `--allow-destructive`; otherwise leave the default `f
 
 ## Changelog
 
-After repository code or documentation changes, append one concise Russian entry with:
+After repository code or documentation changes, append one concise entry (English is allowed) with:
 
 ```powershell
-<venv>\Scripts\python.exe .codex/skills/dvt-project-ops/scripts/append_changelog.py --text "Описание изменений."
+<venv>\Scripts\python.exe .codex/skills/dvt-project-ops/scripts/append_changelog.py --text "Describe the changes."
 ```
 
 Pass only entry text. The helper owns timestamp and Markdown formatting.

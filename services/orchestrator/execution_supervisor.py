@@ -1,17 +1,21 @@
 import asyncio
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.orchestrator.celery_app import celery_app
 from services.orchestrator.execution_registry import TaskExecutionRecord, TaskExecutionRegistry
+from services.orchestrator.listeners.heartbeat import HeartbeatListenerHealth
 from services.orchestrator.scheduler import TaskScheduler
 from services.orchestrator.task_finalizer import (
     finalize_task_terminal_status,
     publish_task_terminal_event,
 )
+from services.orchestrator.worker_liveness import worker_loss_is_provable
 
 from src import enums
 from src.clients.gateway_sdk.generated.models import OOMGuardConfig
@@ -25,6 +29,8 @@ from src.pipeline.execution_mode import PipelineExecutionMode
 
 import config
 
+UNADMITTED_CHILD_MESSAGE = "Nested task was never admitted: its enqueue command was lost"
+
 
 class TaskExecutionSupervisor:
     def __init__(
@@ -32,14 +38,18 @@ class TaskExecutionSupervisor:
         *,
         registry: TaskExecutionRegistry,
         scheduler: TaskScheduler,
+        heartbeat_health: Callable[[], HeartbeatListenerHealth],
+        commands_backlog_is_clear: Callable[[], bool] | None = None,
     ) -> None:
         self._registry = registry
         self._scheduler = scheduler
+        self._heartbeat_health = heartbeat_health
+        self._commands_backlog_is_clear = commands_backlog_is_clear
+        self._worker_loss_detection_paused = False
         self._task: asyncio.Task | None = None
         self._shutdown_event = asyncio.Event()
         self._host_last_kill_at: dict[str, float] = {}
         self._iteration_seq: int = 0
-        self._started_at = time.time()
 
     async def start(self) -> None:
         if self._task is not None:
@@ -112,6 +122,11 @@ class TaskExecutionSupervisor:
                     iteration=iteration,
                 ),
                 await self._run_step(
+                    "reconcile_unadmitted_children",
+                    self._reconcile_unadmitted_children(),
+                    iteration=iteration,
+                ),
+                await self._run_step(
                     "apply_oom_guard",
                     self._apply_oom_guard(session=session),
                     iteration=iteration,
@@ -120,10 +135,25 @@ class TaskExecutionSupervisor:
 
             return all(step_results)
 
+    def _heartbeat_absence_proves_worker_loss(self, now_ts: float) -> bool:
+        return worker_loss_is_provable(self._heartbeat_health(), now_ts)
+
     async def _reconcile_stale_executions(self) -> None:
         """Recover worker-owned executions from PostgreSQL, independent of telemetry memory."""
         now_ts = time.time()
         heartbeat_timeout = config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC
+        # Also covers an Orchestrator restart: loss can be declared only after the
+        # listener has been hearing for a full heartbeat timeout.
+        loss_detectable = self._heartbeat_absence_proves_worker_loss(now_ts)
+        if not loss_detectable and not self._worker_loss_detection_paused:
+            self._worker_loss_detection_paused = True
+            logger.warning(
+                "Skipping worker-loss detection: heartbeat listener is not hearing",
+                health=self._heartbeat_health(),
+            )
+        elif loss_detectable and self._worker_loss_detection_paused:
+            self._worker_loss_detection_paused = False
+            logger.info("Resuming worker-loss detection: heartbeat listener is hearing")
         self._scheduler.registry.reap_dead_workers(now_ts)
         execution = build_task_execution_facade(celery_app=celery_app)
         active = await execution.list_worker_owned_active.execute(limit=1000)
@@ -138,10 +168,7 @@ class TaskExecutionSupervisor:
                 self._scheduler.registry.mark_busy(worker_id=worker_id, task_id=task.task_id)
                 continue
 
-            # After an Orchestrator restart the heartbeat registry is intentionally
-            # empty. Give healthy workers one full heartbeat timeout to reappear;
-            # after that absence itself is authoritative liveness evidence.
-            if worker is None and (now_ts - self._started_at) < heartbeat_timeout:
+            if not loss_detectable:
                 continue
 
             finalized = await execution.finalize_reconciled.execute(
@@ -185,6 +212,39 @@ class TaskExecutionSupervisor:
                     execution=execution,
                 )
 
+    async def _reconcile_unadmitted_children(self) -> None:
+        """Fail prepared nested children whose enqueue command never arrived."""
+        # While a command is still waiting in the stream, an old PENDING child may be
+        # about to be admitted. Without the listener's word nothing is decided.
+        if self._commands_backlog_is_clear is None or not self._commands_backlog_is_clear():
+            return
+        grace = timedelta(seconds=config.ORCHESTRATOR.ORCHESTRATOR_UNADMITTED_CHILD_GRACE_SEC)
+        execution = build_task_execution_facade(celery_app=celery_app)
+        children = await execution.list_unadmitted_children.execute(
+            older_than=datetime.now(tz=UTC) - grace,
+        )
+        for child in children:
+            failed = await execution.fail_pending_execution.execute(
+                task_id=child.task_id,
+                message=UNADMITTED_CHILD_MESSAGE,
+            )
+            if failed is None or failed.status != TaskExecutionStatus.ERROR:
+                # Admitted or finished in the meantime.
+                continue
+            logger.warning(
+                "Failed a nested task whose enqueue command never arrived",
+                task_id=failed.task_id,
+                project_id=failed.project_id,
+            )
+            await publish_task_terminal_event(
+                task_id=failed.task_id,
+                user_id=failed.user_id,
+                project_id=failed.project_id,
+                mode=PipelineExecutionMode(failed.mode),
+                status=TaskExecutionStatus.ERROR,
+                error_message=UNADMITTED_CHILD_MESSAGE,
+            )
+
     async def _cleanup_execution_runtime(
         self,
         *,
@@ -217,6 +277,7 @@ class TaskExecutionSupervisor:
             TaskExecutionStatus.CANCELLED,
         }
         now_ts = time.time()
+        loss_detectable = self._heartbeat_absence_proves_worker_loss(now_ts)
         for reservation in reservations:
             worker = self._scheduler.registry.get(reservation.origin_worker_id)
             worker_alive = worker is not None and worker.is_alive(
@@ -227,7 +288,7 @@ class TaskExecutionSupervisor:
             child = await execution.get_task.execute(task_id=reservation.child_task_id)
 
             if (
-                not worker_alive
+                (loss_detectable and not worker_alive)
                 or parent is None
                 or child is None
                 or TaskExecutionStatus(parent.status) in terminal_statuses
@@ -236,6 +297,10 @@ class TaskExecutionSupervisor:
                 await execution.release_nested_wait.execute(
                     parent_task_id=reservation.parent_task_id
                 )
+
+        if not loss_detectable:
+            # The alive set is unreliable while the listener is not hearing.
+            return
 
         alive_worker_ids = {
             worker.worker_id

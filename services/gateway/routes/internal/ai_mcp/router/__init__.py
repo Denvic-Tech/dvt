@@ -1,5 +1,5 @@
-"""Public HTTP router and MCP endpoint imports."""
+"""MCP tool call entrypoint that the Gateway calls in-process."""
 
-from .impl import call_tool, router, verify_auth
+from .impl import call_tool
 
-__all__ = ["call_tool", "router", "verify_auth"]
+__all__ = ["call_tool"]

@@ -1,4 +1,5 @@
 from collections.abc import Collection
+from datetime import datetime, timedelta
 
 from .entities import NestedWaitDecision
 from .types import (
@@ -9,6 +10,7 @@ from .types import (
     TaskSource,
     TaskTerminationReason,
 )
+from .value_objects import BrokerSnapshot
 
 _TERMINATION_REASON_PRIORITY = {
     TaskTerminationReason.SUPERSEDED_BY_NEWER_EXECUTION: 10,
@@ -26,6 +28,24 @@ _FAILURE_TERMINATION_REASONS = frozenset({
     TaskTerminationReason.WORKER_LOST,
     TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST,
 })
+
+
+_LOST_EXECUTION_TERMINATION_REASONS = frozenset({
+    TaskTerminationReason.WORKER_LOST,
+    TaskTerminationReason.OOM_GUARD,
+})
+
+
+def can_reconcile_worker_owned_active_execution(
+    reason: TaskTerminationReason | str | None,
+) -> bool:
+    """Tell whether reconciliation may finalize a STARTED/RUNNING execution with this reason.
+
+    Only a lost execution process (``WORKER_LOST``) or one killed for memory (``OOM_GUARD``)
+    leaves an active execution that its worker can no longer finalize itself. Any other
+    reason must first be recorded as ``CANCEL_REQUESTED``.
+    """
+    return reason in _LOST_EXECUTION_TERMINATION_REASONS
 
 
 def can_supersede(*, source: TaskSource, status: TaskExecutionStatus) -> bool:
@@ -82,6 +102,54 @@ def terminal_status_for_termination_reason(
         if reason in _FAILURE_TERMINATION_REASONS
         else TaskExecutionStatus.CANCELLED
     )
+
+
+def heartbeat_absence_proves_worker_loss(
+    *,
+    now_ts: float,
+    hearing_since_ts: float | None,
+    last_traffic_ts: float | None,
+    heartbeat_timeout_sec: float,
+    listener_stale_after_sec: float,
+) -> bool:
+    """Tell whether a missing worker heartbeat is evidence that the worker is gone.
+
+    Absence counts only if the listener could have heard the heartbeat: its subscribed
+    connection is delivering frames right now, and it has been delivering without
+    interruption for at least one full heartbeat timeout.
+    """
+    if hearing_since_ts is None or last_traffic_ts is None:
+        return False
+    if not 0 <= now_ts - last_traffic_ts <= listener_stale_after_sec:
+        return False
+    return now_ts - hearing_since_ts >= heartbeat_timeout_sec
+
+
+def lost_dispatch_cutoff(
+    *,
+    now: datetime,
+    broker: BrokerSnapshot,
+    queue_empty_since: datetime | None,
+    fallback_age_sec: float,
+    empty_queue_confirm_sec: float,
+) -> datetime | None:
+    """Return the time before which a published, still-claimable dispatch has lost its message.
+
+    A broker that started after the publish has certainly lost the message. Otherwise an
+    empty task queue is the fallback: a worker has one slot and takes no message in
+    advance, so the message of a waiting task sits in the queue; a queue that stayed empty
+    and an old claimable task mean the message is gone. ``None`` means nothing is known lost.
+    """
+    cutoffs: list[datetime] = []
+    if broker.started_at is not None:
+        cutoffs.append(broker.started_at)
+    if (
+        broker.task_queue_depth == 0
+        and queue_empty_since is not None
+        and (now - queue_empty_since).total_seconds() >= empty_queue_confirm_sec
+    ):
+        cutoffs.append(now - timedelta(seconds=fallback_age_sec))
+    return max(cutoffs) if cutoffs else None
 
 
 def decide_nested_wait_reservation(

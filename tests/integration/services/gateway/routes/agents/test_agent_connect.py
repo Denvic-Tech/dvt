@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from services.gateway.deps import ai_mcp as ai_mcp_deps
+
+from src.modules.app_settings.public.dvt_app_settings import AIMCPSettings
+
 import config
 
 pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio(loop_scope="session")]
@@ -16,9 +20,16 @@ SCOPE = {
 }
 
 
+def _use_ai_mcp_enabled(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    async def read() -> AIMCPSettings:
+        return AIMCPSettings(enabled=enabled)
+
+    monkeypatch.setattr(ai_mcp_deps, "read_ai_mcp_settings", read)
+
+
 @pytest.fixture
 def agent_connect_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config.AI_MCP, "ENABLED", True)
+    _use_ai_mcp_enabled(monkeypatch, True)
     monkeypatch.setattr(config.GATEWAY, "GATEWAY_ORIGINS", ["http://dvt.test", "https://dvt.corp"])
     monkeypatch.setattr(config.AGENT_CONNECT, "MAX_CLAIMS", 2)
 
@@ -92,7 +103,7 @@ async def test_unknown_code_and_disabled_feature(
     )
     assert unknown_md.status_code == 404
 
-    monkeypatch.setattr(config.AI_MCP, "ENABLED", False)
+    _use_ai_mcp_enabled(monkeypatch, False)
     disabled = await unauthenticated_gateway_client.get(f"{router_prefix}/agents/claim/ZZZZ-ZZZZ")
     assert disabled.status_code == 503
 

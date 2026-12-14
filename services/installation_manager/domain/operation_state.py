@@ -147,6 +147,7 @@ class ArtifactKind(StrEnum):
 
 class OperationStage(StrEnum):
     ADMITTED = "admitted"
+    INSTALLER = "installer"
     PREPARING = "preparing"
     PREPARED = "prepared"
     MAINTENANCE = "maintenance"
@@ -168,6 +169,13 @@ class OperationStage(StrEnum):
 
 _TRANSITIONS = {
     OperationStage.ADMITTED: {
+        OperationStage.INSTALLER,
+        OperationStage.PREPARING,
+        OperationStage.CANCELLED,
+        OperationStage.FAILED,
+    },
+    # The hand-over to the target release's installer, before anything is prepared.
+    OperationStage.INSTALLER: {
         OperationStage.PREPARING,
         OperationStage.CANCELLED,
         OperationStage.FAILED,

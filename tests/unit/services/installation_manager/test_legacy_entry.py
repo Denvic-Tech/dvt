@@ -191,6 +191,8 @@ def test_exhausted_supervisor_only_restores_admitted_legacy_root_before_migratio
         "phase": phase, "starts": supervisor.MAX_STARTS,
     }
     (tmp_path / supervisor.STATUS).write_text(json.dumps(status), encoding="utf-8")
+    # The installer reads only owner-only state files.
+    (tmp_path / supervisor.STATUS).chmod(0o600)
     operation = SimpleNamespace(
         id=step_id, stage=stage, request=SimpleNamespace(kind=OperationKind.UPDATE),
     )

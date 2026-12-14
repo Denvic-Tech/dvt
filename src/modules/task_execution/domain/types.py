@@ -30,6 +30,19 @@ class TaskTerminationReason(StrEnum):
     SUPERSEDED_BY_NEWER_EXECUTION = "SUPERSEDED_BY_NEWER_EXECUTION"
 
 
+class TerminationMechanism(StrEnum):
+    """What ended an execution, as recorded in its termination detail."""
+
+    KERNEL = "kernel"
+
+
+class TerminationScope(StrEnum):
+    """Whose memory limit was exhausted: the worker container's own or the whole host's."""
+
+    CONTAINER = "container"
+    HOST = "host"
+
+
 class TaskControlCommand(StrEnum):
     STOP = "STOP"
     HARD_STOP = "HARD_STOP"

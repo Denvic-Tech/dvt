@@ -62,15 +62,6 @@
     volumes:
       - ./installation:/app/installation
 
-  dvt-ai-mcp:
-    profiles: [ "ai-mcp" ]
-    image: dvt/dvt-ai-mcp:latest
-    build:
-      context: .
-      dockerfile: services/dvt_ai_mcp/Dockerfile
-    environment:
-      DVT_ENVIRONMENT: ${ENVIRONMENT:-prod}
-
   project-scheduler:
     image: dvt/project-scheduler:latest
     build:

@@ -21,7 +21,7 @@ from .application.release_catalog import (
 )
 from .candidate_auth import CandidateAuth
 from .domain.operation_state import FailureReason, ReleasePin
-from .domain.release_manifest import StagingError, strict_json
+from .domain.release_manifest import InstallerTooOld, StagingError, strict_json
 from .host_bootstrap import CONTROL, docker
 from .infrastructure.application_host import DATABASE_ID
 from .infrastructure.maintenance_host import ComposeMaintenanceHost
@@ -137,9 +137,9 @@ def configured_catalog(config: dict) -> ReleaseCatalog:
             deadline=Deadline(RetryPolicy(total_seconds=6, io_seconds=5, attempts=1)),
         )
 
-    def verify(content: bytes, pin: ReleasePin):
+    def verify(content: bytes, pin: ReleasePin) -> dict:
         assert trust is not None
-        return trust.verify(content, pin)
+        return trust.verify_signed(content, pin)
 
     return ReleaseCatalog(
         data=data, origin=origin,
@@ -209,6 +209,10 @@ def catalog_router(
     return router
 
 
+def installer_too_old(error: InstallerTooOld) -> dict:
+    return {"reason": error.reason.value, "install_first": error.install_first}
+
+
 def select_release(config, store, selection):
     catalog = catalog_client(config)
     if catalog.verify is None:
@@ -235,6 +239,8 @@ def select_release(config, store, selection):
         if observed is not None and isinstance(selection, UpdateRequest):
             return catalog.select_route(snapshot, entry, observed, allow_rc=selection.confirm_rc), observed
         return catalog.select(entry, observed, allow_rc=selection.confirm_rc), observed
+    except InstallerTooOld as error:
+        raise HTTPException(422, installer_too_old(error)) from None
     except StagingError as error:
         response_code = 422
         if error.reason in {FailureReason.DISTRIBUTOR_UNAVAILABLE, FailureReason.TLS}:

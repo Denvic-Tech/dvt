@@ -446,6 +446,61 @@ def test_update_can_migrate_and_resume_with_committed_backup(store, tmp_path):
     assert resumed.observation.backup_id == backup_id
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        OperationStage.PREPARED, OperationStage.MAINTENANCE, OperationStage.BACKUP,
+        OperationStage.MIGRATING, OperationStage.RECOVERING, OperationStage.SUCCEEDED,
+    ],
+)
+def test_installer_step_cannot_skip_preparation(store, target):
+    operation = store.admit(_request(), idempotency_key="installer-skip")
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+        before = store.get(operation.id)
+        with pytest.raises(InvalidTransition):
+            owner.checkpoint(Checkpoint(target, CheckpointOutcome.VERIFIED))
+    assert store.get(operation.id).stage is OperationStage.INSTALLER
+    assert store.get(operation.id).stage_started_at == before.stage_started_at
+
+
+@pytest.mark.parametrize(
+    ("target", "outcome"),
+    [
+        (OperationStage.PREPARING, CheckpointOutcome.PROGRESS),
+        (OperationStage.CANCELLED, CheckpointOutcome.VERIFIED),
+        (OperationStage.FAILED, CheckpointOutcome.PROGRESS),
+    ],
+)
+def test_installer_step_records_errors_and_leaves_to_preparation_or_an_end(
+    store, target, outcome,
+):
+    operation = store.admit(_request(), idempotency_key="installer-step")
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+        for failure in (CheckpointOutcome.RETRYABLE_ERROR, CheckpointOutcome.BLOCKED):
+            owner.checkpoint(Checkpoint(
+                OperationStage.INSTALLER, failure, FailureReason.MANAGER_UNAVAILABLE,
+            ))
+        moved = owner.checkpoint(Checkpoint(target, outcome))
+    assert moved.stage is target
+    assert (moved.finished_at is not None) is target.terminal
+    events = store.events(operation.id)
+    assert [event.previous_stage for event in events if event.previous_stage] == [
+        OperationStage.ADMITTED, OperationStage.INSTALLER,
+    ]
+    assert store.first_failure(operation.id).stage is OperationStage.INSTALLER
+
+
+def test_preparation_cannot_return_to_the_installer_step(store):
+    operation = store.admit(_request(), idempotency_key="installer-back")
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.PREPARING))
+        with pytest.raises(InvalidTransition):
+            owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+    assert store.get(operation.id).stage is OperationStage.PREPARING
+
+
 @pytest.mark.parametrize("keys", [("same", "same"), ("first", "second")])
 def test_concurrent_admission_from_independent_processes(store, tmp_path, keys):
     with (

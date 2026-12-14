@@ -27,6 +27,7 @@ class AppSettingDefinitionSchema(BaseModel):
     env_var: str | None = None
     setup_label: str | None = None
     setup_type: str
+    superadmin_only: bool
 
 
 class AppSettingHistoryItemSchema(BaseModel):

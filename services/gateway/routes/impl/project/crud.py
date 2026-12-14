@@ -215,6 +215,8 @@ def _project_last_runs_from_tasks(tasks) -> list[ProjectLastRunSchema]:
                 "finished_at": task.finished_at,
                 "message": task.message,
                 "termination_reason": task.termination_reason,
+                "termination_detail": task.termination_detail,
+                "memory_peak_bytes": task.memory_peak_bytes,
                 "schedule_run_id": task.schedule_run_id,
                 "attempt_number": task.schedule_attempt,
                 "is_retry": (task.schedule_attempt or 1) > 1,

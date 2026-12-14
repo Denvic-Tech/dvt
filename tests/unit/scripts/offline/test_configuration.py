@@ -33,8 +33,9 @@ def test_fresh_install_generates_identity_and_distinct_secrets(tmp_path):
     assert len(set(secrets)) == len(secrets)
     assert all(len(secret) >= 32 for secret in secrets)
     assert values["DVT_COOKIE_SECURE"] == "true"
-    assert values["COMPOSE_PROFILES"] == "ai-mcp"
-    assert len(values["DVT_AI_MCP_INTERNAL_SECRET"]) >= 32
+    assert values["DVT_AI_MCP_ENABLED"] == "true"
+    assert "COMPOSE_PROFILES" not in values
+    assert "DVT_AI_MCP_INTERNAL_SECRET" not in values
     assert cfg.task_workers_count == 3
     assert (tmp_path / "installation/instance_id").read_text().strip()
     assert (tmp_path / "data/valkeydata").is_dir()
@@ -47,7 +48,8 @@ def test_update_keeps_data_identity_settings_and_legacy_signing_secrets(tmp_path
         "DVT_VERSION=1.21.0\nDVT_POSTGRES_PASSWORD=existing-db-password\n"
         f"DVT_FERNET_KEY={fernet}\nDVT_VALKEY_PASSWORD=existing-valkey-password\n"
         "DVT_PUBLIC_URL=https://customer.example\nDVT_TASK_WORKERS_COUNT=4\n"
-        "COMPOSE_PROFILES=metrics\nCUSTOM_SETTING=keep-me\n"
+        "COMPOSE_PROFILES=metrics,ai-mcp\nDVT_AI_MCP_INTERNAL_SECRET=saved-secret\n"
+        "CUSTOM_SETTING=keep-me\n"
     )
     (tmp_path / ".env").write_text(content, encoding="utf-8")
     (tmp_path / "installation").mkdir()
@@ -61,13 +63,16 @@ def test_update_keeps_data_identity_settings_and_legacy_signing_secrets(tmp_path
         mode="update",
         version="1.22.0",
         host_dir="/customer/dvt",
+        ai_mcp=False,
     )
     after = (tmp_path / ".env").read_text(encoding="utf-8")
     values = domain.parse_env_file(after)
     assert values["DVT_VERSION"] == "1.22.0"
     assert values["DVT_LIB_DIR"] == "/customer/dvt"
     assert values["CUSTOM_SETTING"] == "keep-me"
-    assert values["COMPOSE_PROFILES"] == "metrics"
+    assert values["COMPOSE_PROFILES"] == "metrics,ai-mcp"
+    assert values["DVT_AI_MCP_INTERNAL_SECRET"] == "saved-secret"
+    assert values["DVT_AI_MCP_ENABLED"] == "false"
     assert values["DVT_POSTGRES_PASSWORD"] == "existing-db-password"
     assert values["DVT_VALKEY_PASSWORD"] == "existing-valkey-password"
     assert values["DVT_FERNET_KEY"] == fernet

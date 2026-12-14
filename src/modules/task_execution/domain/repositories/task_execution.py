@@ -1,8 +1,10 @@
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from ..entities import EnqueueTaskResult, TaskExecution
 from ..types import TaskExecutionStatus, TaskTerminationReason
+from ..value_objects import TerminationDetail
 
 
 class TaskExecutionRepository(Protocol):
@@ -28,6 +30,7 @@ class TaskExecutionRepository(Protocol):
         status: TaskExecutionStatus,
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
+        memory_peak_bytes: int | None = None,
     ) -> bool: ...
 
     async def finalize_reconciled(
@@ -36,7 +39,16 @@ class TaskExecutionRepository(Protocol):
         task_id: str,
         termination_reason: TaskTerminationReason,
         message: str | None = None,
-    ) -> TaskExecution | None: ...
+        termination_detail: TerminationDetail | None = None,
+        memory_peak_bytes: int | None = None,
+        expected_worker_id: str | None = None,
+    ) -> TaskExecution | None:
+        """Finalize a requested termination or a lost worker-owned execution.
+
+        When ``expected_worker_id`` is given, a row assigned to another worker is left
+        unchanged and ``None`` is returned.
+        """
+        ...
 
     async def fail_pending(
         self,
@@ -64,3 +76,12 @@ class TaskExecutionRepository(Protocol):
     ) -> TaskExecution | None: ...
 
     async def list_worker_owned_active(self, *, limit: int = 1000) -> Sequence[TaskExecution]: ...
+
+    async def list_unadmitted_children(
+        self,
+        *,
+        older_than: datetime,
+        limit: int = 100,
+    ) -> Sequence[TaskExecution]:
+        """Prepared nested executions without a dispatch, unchanged since ``older_than``."""
+        ...

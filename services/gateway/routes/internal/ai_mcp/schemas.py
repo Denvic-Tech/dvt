@@ -9,9 +9,3 @@ class ToolCallSchema(BaseModel):
 
 class ToolResultSchema(BaseModel):
     result: Any
-
-
-class AuthVerificationSchema(BaseModel):
-    user_id: str
-    token_id: str
-    access_scope: dict[str, Any]

@@ -1,33 +1,23 @@
-from pydantic import BaseModel, Field
-from pystructor import omit, partial
+from typing import Optional
 
-from src.modules.user.infra.db_models import UserRecord
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
-common_omit_fields = [
-    "id",
-    "hashed_password",
-    "auth_provider",
-    "is_verified",
-    "is_active",
-    "signed_up_at",
-    "last_password_change",
-    "password_version"
-]
+from src import enums
 
 
-@omit(UserRecord, "role", *common_omit_fields)
-class UserCreateSchema(BaseModel):
-    """Схема для создания пользователя в БД"""
-
-
-@omit(UserRecord, *common_omit_fields)
 class UserReadSchema(BaseModel):
     """Схема для чтения пользователя с БД"""
 
+    external_id: Optional[str] = Field(default=None, max_length=64)
+    email: EmailStr = Field(max_length=255)
+    user_name: Optional[str] = Field(default=None, max_length=255)
+    role: enums.DVTDefaultRoles | str = Field(default=enums.DVTDefaultRoles.USER)
+    organization_id: str = Field(description="ID организации пользователя")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.lower().strip()
+
     class Config:
         from_attributes = True
-
-
-@partial(UserCreateSchema)
-class UserUpdateSchema(BaseModel):
-    """Схема для обновления пользователя в БД"""

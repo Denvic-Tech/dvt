@@ -33,5 +33,9 @@ def test_task_source_persists_uppercase_and_roundtrips_through_orm(
     loaded_task = test_db_session.get(TaskRecord, task.task_id)
 
     assert stored_source == TaskSource.API.value
+    assert test_db_session.execute(
+        sa.text("SELECT termination_detail IS NULL FROM tasks WHERE task_id = :task_id"),
+        {"task_id": task.task_id},
+    ).scalar_one() == 1
     assert loaded_task is not None
     assert loaded_task.source == TaskSource.API.value

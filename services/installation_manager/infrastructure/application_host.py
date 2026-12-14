@@ -358,6 +358,19 @@ class ComposeApplicationHost:
                     return False
             except urllib.error.HTTPError as error:
                 with error:
+                    if "dvt-ai-mcp" not in self.model["services"]:
+                        # The full model holds the signed image set. Without the MCP container
+                        # the Gateway serves /mcp: a refused token while the runtime switch is
+                        # on, or the disabled answer while it is off or cannot be read. During
+                        # an update the Gateway closes /mcp with its update answer instead,
+                        # which still proves that the proxy routes /mcp to the Gateway.
+                        body = json.loads(error.read(4096))
+                        code = body["code"] if "code" in body else body["error"]["code"]
+                        return (error.code, code) in {
+                            (401, "AUTH_INVALID"),
+                            (503, "AI_MCP_DISABLED"),
+                            (503, "SYSTEM_UPDATING"),
+                        }
                     return (
                         error.code == 401
                         and json.loads(error.read(4096))["error"]["code"] == "AUTH_INVALID"

@@ -5,6 +5,7 @@ from ...domain.types import (
     TaskExecutionStatus,
     TaskTerminationReason,
 )
+from ...domain.value_objects import TerminationDetail
 from ..exceptions import InvalidReconciliationTerminationReason
 
 
@@ -43,6 +44,9 @@ class FinalizeReconciledExecutionUseCase:
         task_id: str,
         termination_reason: TaskTerminationReason,
         message: str | None = None,
+        termination_detail: TerminationDetail | None = None,
+        memory_peak_bytes: int | None = None,
+        expected_worker_id: str | None = None,
     ) -> TaskExecution | None:
         if termination_reason not in RECONCILIATION_TERMINATION_REASONS:
             raise InvalidReconciliationTerminationReason(
@@ -52,4 +56,7 @@ class FinalizeReconciledExecutionUseCase:
             task_id=task_id,
             termination_reason=termination_reason,
             message=message,
+            termination_detail=termination_detail,
+            memory_peak_bytes=memory_peak_bytes,
+            expected_worker_id=expected_worker_id,
         )

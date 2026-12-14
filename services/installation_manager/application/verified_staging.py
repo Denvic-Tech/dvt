@@ -59,6 +59,7 @@ from ..infrastructure.staging_compose import (
     check_model,
     compare_project,
     effective_config,
+    mcp_container,
     validate_template,
 )
 from ..infrastructure.staging_docker import StagingDocker
@@ -129,12 +130,13 @@ class VerifiedStaging:
                 raise InvalidTransition("Staging currently supports installation and update")
             if operation.stage not in (
                 OperationStage.ADMITTED,
+                OperationStage.INSTALLER,
                 OperationStage.PREPARING,
                 OperationStage.PREPARED,
             ):
                 raise InvalidTransition("The operation has already entered a later stage")
             stage = operation.stage
-            if stage is OperationStage.ADMITTED:
+            if stage in (OperationStage.ADMITTED, OperationStage.INSTALLER):
                 stage = OperationStage.PREPARING
                 owner.checkpoint(Checkpoint(stage))
 
@@ -456,7 +458,12 @@ class VerifiedStaging:
         manifest: ReleaseManifest,
         values: dict[str, str],
     ):
-        env, profiles = effective_config(values, identity, operation.request, manifest.version)
+        # The resource profile is needed before a platform is selected; check_model then
+        # applies the same rule to the selected platform's image set.
+        container = any(mcp_container(item.images) for item in manifest.platforms.values())
+        env, profiles = effective_config(
+            values, identity, operation.request, manifest.version, container_mcp=container
+        )
         return selected_profile(manifest.environment, profiles), env, profiles
 
     def _asset(

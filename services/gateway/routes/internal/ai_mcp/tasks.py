@@ -18,6 +18,9 @@ from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
 )
+from src.modules.task_execution.infra.http_termination_detail import (
+    TaskTerminationDetailSchema,
+)
 from src.modules.task_execution.infra.queries import get_accessible_task
 from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.http.project_variable import ProjectVariableBase
@@ -48,6 +51,14 @@ def _task_payload(task) -> dict[str, Any]:
             if hasattr(task.termination_reason, "value")
             else task.termination_reason
         ),
+        "termination_detail": (
+            TaskTerminationDetailSchema.model_validate(task.termination_detail).model_dump(
+                mode="json"
+            )
+            if task.termination_detail is not None
+            else None
+        ),
+        "memory_peak_bytes": task.memory_peak_bytes,
         "terminal": task.status in TERMINAL_STATUSES,
     }
 

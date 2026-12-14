@@ -13,6 +13,8 @@ from src.modules.user.infra.fastapi.dependencies import UserAdminAccessOnly
 
 from ..helpers import (
     _actor_id,
+    _ensure_user_can_change,
+    _filter_bulk_items_for_user,
     _iter_update_items,
     _map_settings_error,
     _settings_to_schema,
@@ -42,8 +44,9 @@ async def upsert_app_settings(
     session: AsyncSessionDepends,
     user: UserAdminAccessOnly,  # noqa: ARG001
 ) -> AppSettingsReadSchema:
+    items = await _filter_bulk_items_for_user(list(_iter_update_items(request)), user, session)
     try:
-        for key, value in _iter_update_items(request):
+        for key, value in items:
             await helpers.set_setting_value(
                 key,
                 value,
@@ -54,6 +57,7 @@ async def upsert_app_settings(
         raise _map_settings_error(exc) from exc
 
     await session.commit()
+    await helpers.invalidate_settings_cache()
 
     settings = await helpers.get_app_settings(session=session)
     return _settings_to_schema(settings)
@@ -92,6 +96,7 @@ async def set_app_settings_value(
     session: AsyncSessionDepends,
     user: UserAdminAccessOnly,  # noqa: ARG001
 ) -> Any:
+    _ensure_user_can_change(key, user)
     try:
         saved = await helpers.set_setting_value(
             key,
@@ -100,6 +105,7 @@ async def set_app_settings_value(
             changed_by=_actor_id(user),
         )
         await session.commit()
+        await helpers.invalidate_settings_cache()
         return saved
     except (SettingNotFoundError, SettingReadOnlyError, SettingValidationError) as exc:
         raise _map_settings_error(exc) from exc
@@ -111,6 +117,7 @@ async def delete_app_settings_value(
     session: AsyncSessionDepends,
     user: UserAdminAccessOnly,
 ) -> None:
+    _ensure_user_can_change(key, user)
     try:
         await helpers.delete_setting_value(
             key,
@@ -118,5 +125,6 @@ async def delete_app_settings_value(
             changed_by=_actor_id(user),
         )
         await session.commit()
+        await helpers.invalidate_settings_cache()
     except SettingNotFoundError as exc:
         raise _map_settings_error(exc) from exc

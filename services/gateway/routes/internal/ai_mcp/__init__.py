@@ -1,1 +1,1 @@
-"""Internal, versioned Gateway facade consumed only by dvt_ai_mcp."""
+"""MCP tool handlers that the Gateway's MCP server calls in-process."""

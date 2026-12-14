@@ -3,11 +3,12 @@ import runpy
 import sys
 import tarfile
 import urllib.request
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -49,6 +50,12 @@ from services.installation_manager.infrastructure import application_host, maint
 from services.installation_manager.infrastructure.application_host import (
     CONTEXT_ENV,
     ComposeApplicationHost,
+)
+from services.installation_manager.infrastructure.installer_snapshot import (
+    SwitchInstaller,
+    SwitchRecord,
+    SwitchState,
+    write_record,
 )
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.operator_wiring import wire_gateway
@@ -264,7 +271,7 @@ def restored_instance(tmp_path, monkeypatch):
         }},
     }
 
-    def seal_copy():
+    def seal_copy(source_images=None):
         compose = canonical_json(model)
         env = b"FIXTURE=1\n"
         atomic_write(data / "docker-compose.yaml", compose)
@@ -291,7 +298,9 @@ def restored_instance(tmp_path, monkeypatch):
             "instance_id": str(identity.instance_id), "compose_project": config["project"],
             "created_at": datetime.now(UTC).isoformat(), "source_revision": "0070",
             "source_digest": pin.manifest_digest,
-            "source_images": {role: image for role, image in images.items() if role != "migrate"},
+            "source_images": source_images or {
+                role: image for role, image in images.items() if role != "migrate"
+            },
             "artifacts": {
                 name: maintenance_archive._fingerprint(backup / name)
                 for name in maintenance_archive.FILES
@@ -382,6 +391,50 @@ def test_restore_validates_sealed_compose_and_preserves_gateway_wiring(
     assert deployed["networks"] == model["networks"]
     assert strict_json((Path(config["data"]) / "docker-compose.yaml").read_bytes()) == model
 
+
+_TARGET_INSTALLER = "docker.io/library/installer@sha256:" + "e" * 64
+
+
+def _switched(data, instance, source_installer):
+    record = SwitchRecord(
+        instance=instance,
+        operation=uuid4(),
+        release=ReleasePin("dvt-1.26.0", "sha256:" + "f" * 64),
+        from_=SwitchInstaller(source_installer, "1.25.0", 1),
+        to=SwitchInstaller(_TARGET_INSTALLER, "1.26.0", 1),
+        state=SwitchState.SWITCHING,
+    )
+    write_record(data, record)
+    write_record(data, replace(record, state=SwitchState.SWITCHED))
+
+
+@pytest.mark.parametrize("switched", [False, True])
+@pytest.mark.parametrize(("copy_installer", "accepted"), [
+    ("committed", True),
+    ("switched", False),
+])
+def test_restore_expects_the_committed_installer_in_the_copy(
+    restored_instance, switched, copy_installer, accepted,
+):
+    # A copy describes the committed release, also when it was taken after an installer switch.
+    store, config, operation, model, seal_copy = restored_instance
+    committed = model["services"]["installation_manager"]["image"]
+    source = {
+        role: service["image"] for role, service in model["services"].items() if role != "migrate"
+    }
+    if copy_installer == "switched":
+        source["installation_manager"] = _TARGET_INSTALLER
+    directory = seal_copy(source)
+    if switched:
+        _switched(Path(config["data"]), UUID(config["instance"]), committed)
+    runtime = RestoreRuntime(store, config, lambda *_: None)
+    if accepted:
+        _, prior, restored = runtime._prepare(store.get(operation.id), directory)
+        assert prior["images"]["installation_manager"] == committed
+        assert restored["services"]["installation_manager"]["image"] == committed
+    else:
+        with pytest.raises(ValueError, match="previous verified application is unavailable"):
+            runtime._prepare(store.get(operation.id), directory)
 
 
 @pytest.mark.parametrize("case", ["valid", "wrong-project", "wrong-extensions", "invalid-cookie"])

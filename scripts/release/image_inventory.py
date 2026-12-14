@@ -25,10 +25,7 @@ from services.installation_manager.infrastructure.release_verification import (
 
 from .build_manifest import COMPOSE, git, load_compose, source_repository, write_once
 
-PRODUCT_ROLES = (
-    "orchestrator", "task-worker", "project-scheduler", "gateway", "dvt-ai-mcp",
-    "installation_manager", "ui", "proxy",
-)
+PRODUCT_REPOSITORY = "cr.distribution.denvic.tech/dvt/"
 INFRASTRUCTURE_ROLES = {"postgres", "valkey"}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 DEFAULT_TAG = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^{}]*)\}")
@@ -169,6 +166,28 @@ def previous_budgets(
     return budgets
 
 
+def product_roles(compose: dict) -> tuple[str, ...]:
+    """Name the images this release builds: the tagged Compose services on product images."""
+    roles = []
+    for name, service in compose["services"].items():
+        repository = source_repository(service["image"])
+        if name == "migrate":
+            # The migrator runs the Gateway image; it is checked before the prefix so that a
+            # migrator on any other image fails here instead of being pinned to the Gateway.
+            if repository != PRODUCT_REPOSITORY + "gateway":
+                raise ValueError("The migration service must run the Gateway image")
+            continue
+        if not repository.startswith(PRODUCT_REPOSITORY):
+            continue
+        role = repository.removeprefix(PRODUCT_REPOSITORY)
+        if role != name:
+            raise ValueError(f"The product service {name} must run its own image")
+        roles.append(role)
+    if not {"gateway", "installation_manager"} <= set(roles) or INFRASTRUCTURE_ROLES & set(roles):
+        raise ValueError("The tagged Compose lacks a valid product image set")
+    return tuple(roles)
+
+
 def build_inventory(args: argparse.Namespace, auth: str) -> dict[str, dict]:
     if args.references:
         if args.infrastructure:
@@ -187,12 +206,17 @@ def build_inventory(args: argparse.Namespace, auth: str) -> dict[str, dict]:
         ):
             raise ValueError("Provide both approved PostgreSQL and Valkey references")
         compose = load_compose(git(args.source, "show", "HEAD:" + COMPOSE))
+        roles = product_roles(compose)
+        if not isinstance(metadata, dict) or (
+            {key for key in metadata if not key.startswith("buildx.")} != set(roles)
+        ):
+            raise ValueError("The BuildKit targets differ from the tagged Compose product images")
         input_refs = {}
         for role, service in compose["services"].items():
             source = service["image"]
             public_repository = source_repository(source)
             image = "gateway" if role == "migrate" else role
-            if image in PRODUCT_ROLES:
+            if image in roles:
                 digest = metadata[image]["containerimage.digest"]
                 if not DIGEST.fullmatch(digest):
                     raise ValueError("An image has no immutable BuildKit result")
@@ -261,8 +285,9 @@ def main() -> int:
             inventory = build_inventory(args, str(auth))
         write_once(args.output, canonical_json(inventory))
         if args.integration_lock:
-            values = [f"DVT_CANDIDATE_IMAGES='{' '.join(PRODUCT_ROLES)}'"]
-            for role in PRODUCT_ROLES:
+            roles = product_roles(load_compose(git(args.source, "show", "HEAD:" + COMPOSE)))
+            values = [f"DVT_CANDIDATE_IMAGES='{' '.join(roles)}'"]
+            for role in roles:
                 env_key = role.upper().replace("-", "_")
                 digest = inventory[role]["reference"].rsplit("@", 1)[1]
                 values.append(f"DVT_CANDIDATE_DIGEST_{env_key}={digest}")

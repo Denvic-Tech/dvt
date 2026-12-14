@@ -27,6 +27,7 @@ EXPOSE ${GATEWAY_PORT}
 COPY services/gateway /app/services/gateway
 COPY scripts/health/check_gateway_health.py /app/scripts/health/check_gateway_health.py
 COPY locales /app/locales
+COPY .agents/skills /app/.agents/skills
 COPY alembic.ini /app/alembic.ini
 COPY migrations /app/migrations
 

@@ -27,4 +27,5 @@ COPY services/orchestrator /app/services/orchestrator
 
 ENV SERVICE_NAME=orchestrator
 
-CMD bash -c "python3 -m services.orchestrator"
+# Exec form: the service process must receive SIGTERM itself (no shell in between).
+CMD ["python3", "-m", "services.orchestrator"]

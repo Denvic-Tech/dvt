@@ -48,6 +48,8 @@ def test_backup_contains_config_extensions_and_verified_dump_excluding_transient
         "extensions/fixture/node.py": b"node fixture",
         "installation/instance_id": b"fixture-instance",
         ".bootstrap/pairing.json": b"transient",
+        ".bootstrap/installer-switch/snapshot/control/host.json": b"installer snapshot",
+        ".bootstrap/installer-history/fixture/journal.sqlite3": b"installer history",
         "data/pgdata/PG_VERSION": b"15",
         "temp/download.part": b"transient",
         "data/valkeydata/dump.rdb": b"valkey-data",

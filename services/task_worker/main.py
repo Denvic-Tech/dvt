@@ -1,4 +1,16 @@
+def _disable_core_dumps() -> None:
+    """Keep a crashed pipeline process from writing a core file as large as its memory."""
+    try:
+        import resource
+    except ImportError:  # Native Windows development has no resource limits module.
+        return
+    # Child processes inherit the limit, so this covers the execution pool as well.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
 def run() -> None:
+    _disable_core_dumps()
+
     from services.task_worker.celery_app import celery_app
 
     from src.utils.worker_id import initialize_worker_id

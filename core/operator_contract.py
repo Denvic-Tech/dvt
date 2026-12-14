@@ -13,7 +13,7 @@ Digest = Annotated[str, StringConstraints(pattern=r"^sha256:[a-f0-9]{64}$")]
 Revision = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{4,32}$")]
 VersionText = Annotated[str, StringConstraints(pattern=r"^\d+\.\d+\.\d+(?:-?rc[1-9]\d*)?$")]
 OperationStage = Literal[
-    "admitted", "preparing", "prepared", "maintenance", "backup", "migrating",
+    "admitted", "installer", "preparing", "prepared", "maintenance", "backup", "migrating",
     "applying", "verifying", "resuming", "recovery_required", "recovering",
     "succeeded", "cancelled", "failed",
 ]

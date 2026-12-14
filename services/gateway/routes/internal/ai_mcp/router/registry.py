@@ -14,6 +14,7 @@ from .. import (
     partitioning,
     projects,
     schedules,
+    skills,
     tasks,
 )
 from ..errors import AIMCPHTTPError
@@ -46,6 +47,20 @@ TOOLS: dict[str, Tool] = {
     "get_project": Tool(context.get_project, ("session",)),
     "search_nodes": Tool(context.search_nodes, ("session",)),
     "get_node_definition": Tool(context.get_node_definition, ("session",)),
+    "list_skills": Tool(
+        skills.list_skills,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
+    "get_skill": Tool(
+        skills.get_skill,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
     "create_project": Tool(
         projects.create_project,
         ("session",),

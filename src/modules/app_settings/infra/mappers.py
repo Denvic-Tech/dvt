@@ -101,6 +101,7 @@ def setting_definition_to_schema(definition: SettingDefinition) -> AppSettingDef
         env_var=definition.env_var,
         setup_label=definition.setup_label,
         setup_type=infer_setup_type(definition.key, definition),
+        superadmin_only=definition.superadmin_only,
     )
 
 

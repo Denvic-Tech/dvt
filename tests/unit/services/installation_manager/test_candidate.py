@@ -4,6 +4,7 @@ import json
 import stat
 import subprocess
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,7 +17,16 @@ from tests.data.installation_manager.verified_staging.fixtures import (
     sign_manifest,
 )
 
-from services.installation_manager import candidate_api, catalog_api, host_bootstrap, operator_api
+from core.operator_contract import OperationView
+
+from services.installation_manager import (
+    candidate_api,
+    candidate_main,
+    catalog_api,
+    host_bootstrap,
+    operator_api,
+)
+from services.installation_manager.application import host_takeover
 from services.installation_manager.candidate_api import create_app
 from services.installation_manager.candidate_auth import CandidateAuth
 from services.installation_manager.candidate_executor import execute
@@ -25,6 +35,7 @@ from services.installation_manager.domain.operation_state import (
     ArtifactKind,
     Checkpoint,
     CheckpointOutcome,
+    FailureReason,
     InstanceIdentity,
     InvalidTransition,
     Observation,
@@ -32,6 +43,13 @@ from services.installation_manager.domain.operation_state import (
     OperationRequest,
     OperationStage,
     ReleasePin,
+)
+from services.installation_manager.domain.release_manifest import InstallerTooOld
+from services.installation_manager.infrastructure.installer_snapshot import (
+    SwitchInstaller,
+    SwitchRecord,
+    SwitchState,
+    write_record,
 )
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.operator_wiring import wire_gateway
@@ -426,6 +444,32 @@ def test_operator_install_admission_is_single_and_replay_survives_web_restart(ca
     assert store.history() == [operation]
 
 
+def test_admission_names_the_installer_to_install_first(candidate, monkeypatch):
+    config, store, dispatched = candidate
+    digest = "sha256:" + "1" * 64
+    entry = SimpleNamespace(version="1.30.0", channel="stable", manifest_digest=digest)
+
+    def select(*_args, **_kwargs):
+        raise InstallerTooOld("1.29.0")
+
+    monkeypatch.setattr(catalog_api, "catalog_client", lambda _: SimpleNamespace(
+        verify=True, select=select,
+        refresh=lambda: SimpleNamespace(releases=[entry], fetched_at=None, error=None),
+    ))
+    monkeypatch.setattr(catalog_api, "observe_source", lambda *_: None)
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+
+    response = client.post("/api/operator/operations", headers={
+        **MACHINE, "Idempotency-Key": "too-old",
+    }, json={"kind": "install", "version": entry.version, "manifest_digest": entry.manifest_digest})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "reason": "incompatible_release", "install_first": "1.29.0",
+    }
+    assert store.active() is None and not dispatched
+
+
 def test_legacy_install_replay_preserves_saved_default_and_retries_contention(
     candidate, monkeypatch, tmp_path,
 ):
@@ -517,6 +561,55 @@ def test_update_requires_explicit_apply_from_the_same_prepared_operation(candida
     status = client.get(summary, headers=bridge).json()
     assert (status["id"], status["state"]) == (str(operation.id), "running")
 
+
+
+def test_gateway_sees_the_installer_step_as_preparation(candidate):
+    config, store, dispatched = candidate
+    digest = "sha256:" + "2" * 64
+    config_id = uuid4()
+    marker = {"kind": "update", "version": "1.26.0", "manifest_digest": digest, "confirm_rc": False}
+    write_artifact(
+        artifact_directory(store, ArtifactKind.CONFIG, config_id) / "operator.json",
+        json.dumps(marker).encode(),
+    )
+    operation = store.admit(
+        OperationRequest(OperationKind.UPDATE, ReleasePin("target", digest), config_id=config_id),
+        idempotency_key="installer-step",
+    )
+    with store.claim(operation.id) as owner:
+        owner.checkpoint(Checkpoint(OperationStage.INSTALLER))
+        owner.checkpoint(Checkpoint(
+            OperationStage.INSTALLER, CheckpointOutcome.BLOCKED, FailureReason.MANAGER_UNAVAILABLE,
+        ))
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+    bridge = {"Authorization": f"Bearer {CandidateAuth(config).gateway_token}"}
+    operations = "/api/operator/operations"
+    path = f"{operations}/{operation.id}"
+
+    own = client.get(path, headers=MACHINE).json()
+    view = OperationView.model_validate(own)
+    assert view.stage == "installer" and view.failure == "manager_unavailable"
+    assert view.actions == ["resume", "cancel_preparation"]
+    gateway = client.get(path, headers=bridge).json()
+    assert gateway == {**own, "stage": "preparing"}
+    assert client.get(operations + "/active", headers=bridge).json() == gateway
+    assert client.get(operations, headers=bridge).json() == [gateway]
+
+    own = client.get(path + "/diagnostics", headers=MACHINE)
+    assert [event["stage"] for event in own.json()["events"]][-2:] == ["installer", "installer"]
+    gateway = client.get(path + "/diagnostics", headers=bridge)
+    assert '"installer"' not in gateway.text
+    assert gateway.json() == json.loads(own.text.replace('"installer"', '"preparing"'))
+    assert client.get("/api/operator/update-summary", headers=bridge).json() is None
+
+    replay = client.post(operations, headers={
+        **bridge, "Idempotency-Key": "installer-step",
+    }, json={"kind": "update", "version": "1.26.0", "manifest_digest": digest})
+    assert replay.status_code == 202 and replay.json()["stage"] == "preparing"
+    resumed = client.post(path + "/actions/resume", headers=bridge, json={})
+    assert resumed.status_code == 202 and resumed.json()["stage"] == "preparing"
+    assert dispatched == [operation.id, operation.id]
+    assert store.get(operation.id).stage is OperationStage.INSTALLER
 
 def test_operator_plan_reports_staged_transition_and_excludes_private_metadata(candidate):
     config, store, _ = candidate
@@ -766,3 +859,126 @@ def test_wizard_rejected_directory_can_be_corrected(candidate, tmp_path, monkeyp
     headers["Idempotency-Key"] = "second"
     assert client.post(url, headers=headers, json={**data, "install_dir": "/srv/new"}).status_code == 503
     assert store.active() is None
+
+
+@pytest.mark.parametrize("case", ["active", "switch", "unreadable", "intent", "nothing"])
+def test_installer_resume_starts_what_the_host_needs_without_opening_the_journal(
+    tmp_path, monkeypatch, case,
+):
+    control = tmp_path / host_bootstrap.CONTROL
+    control.mkdir(mode=0o700)
+    config = {"data": str(tmp_path), "instance": str(uuid4()), "manager": "first-installer"}
+    active, switched = str(uuid4()), uuid4()
+    if case == "switch":
+        write_record(tmp_path, SwitchRecord(
+            instance=config["instance"], operation=switched,
+            release=ReleasePin("dvt-1.26.0", "sha256:" + "a" * 64),
+            from_=SwitchInstaller(f"registry.example.com/dvt/im@sha256:{'1' * 64}", "1.25.0", 1),
+            to=SwitchInstaller(f"registry.example.com/dvt/im@sha256:{'2' * 64}", "1.26.0", 1),
+            state=SwitchState.SWITCHING,
+        ))
+    if case == "unreadable":
+        (control / "installer-switch").mkdir(mode=0o700)
+        host_bootstrap.atomic_write(control / "installer-switch" / "switch.json", b"{not json")
+    if case == "intent":
+        (control / "install-intent.json").write_text("{}")
+    calls = []
+    monkeypatch.setattr(candidate_main, "load_host", lambda data: config)
+    monkeypatch.setattr(candidate_main, "_store", lambda _: pytest.fail("The journal was opened"))
+    monkeypatch.setattr(candidate_main.os, "umask", lambda _mask: 0o022)
+    monkeypatch.setattr(host_bootstrap, "active_id", lambda _: active if case == "active" else None)
+    monkeypatch.setattr(host_bootstrap, "launch", lambda _, op: calls.append(("launch", op)))
+    monkeypatch.setattr(host_bootstrap, "init_container", lambda _, action: calls.append(action))
+    monkeypatch.setattr(host_bootstrap, "start_verified_manager", lambda _: calls.append("manager"))
+
+    if case == "unreadable":
+        with pytest.raises(SystemExit) as exit_:
+            candidate_main.run("installer-resume", tmp_path)
+        assert exit_.value.code == 1
+    else:
+        candidate_main.run("installer-resume", tmp_path)
+
+    assert calls == {
+        "active": [("launch", active)],
+        "switch": [("launch", str(switched))],
+        "unreadable": ["manager"],
+        "intent": ["candidate-init", "manager"],
+        "nothing": ["manager"],
+    }[case]
+
+
+def _host_files(state: str, reason: str | None = None) -> host_takeover.HostFiles:
+    return host_takeover.HostFiles(
+        host_takeover.HostFilesState(state), reason, datetime(2026, 12, 9, tzinfo=UTC),
+    )
+
+
+def test_operator_refreshes_the_host_files_and_the_settings_show_the_result(
+    candidate, monkeypatch,
+):
+    config, store, _ = candidate
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+    settings = "/api/operator/settings"
+    path = "/api/operator/host-files/refresh"
+    assert client.get(settings, headers=MACHINE).json()["host_files"] is None
+    # Nothing is committed on this host yet.
+    answer = client.post(path, headers=MACHINE)
+    assert answer.status_code == 200
+    assert (answer.json()["state"], answer.json()["reason"]) == ("not_applicable", None)
+
+    calls = []
+
+    def take_over(_config, _store, *, caller):
+        calls.append(caller)
+        return _host_files("failed", "launcher_mismatch")
+
+    monkeypatch.setattr(host_takeover, "take_over", take_over)
+    gateway = {"Authorization": f"Bearer {CandidateAuth(config).gateway_token}"}
+    assert client.post(path, headers=gateway).status_code == 401
+    assert client.post(path).status_code == 401
+    assert calls == []
+    answer = client.post(path, headers=MACHINE)
+    assert answer.status_code == 200
+    assert calls == [host_takeover.Caller.MANAGER]
+    assert (answer.json()["state"], answer.json()["reason"]) == ("failed", "launcher_mismatch")
+    assert client.get(settings, headers=MACHINE).json()["host_files"] == answer.json()
+
+
+@pytest.mark.parametrize("wizard", [False, True])
+def test_manager_background_tasks_survive_failures_and_stop_with_the_app(
+    candidate, monkeypatch, wizard,
+):
+    config, store, _ = candidate
+    config["wizard_temporary"] = wizard
+    for name in ("FIRST_PASS_SECONDS", "RETRY_SECONDS", "IDLE_SECONDS", "RESUME_SECONDS"):
+        monkeypatch.setattr(host_takeover, name, 0.01)
+    passes, starts = [], []
+
+    def manager_pass(_config, _store, previous):
+        passes.append(previous)
+        if len(passes) == 1:
+            raise RuntimeError("The first pass fails")
+        return _host_files("waiting", "busy")
+
+    def manager_start(_config, _store):
+        starts.append(1)
+        raise RuntimeError("The start check fails")
+
+    monkeypatch.setattr(host_takeover, "manager_pass", manager_pass)
+    monkeypatch.setattr(host_takeover, "manager_start", manager_start)
+    with TestClient(create_app(config, store, None), base_url=ORIGIN) as client:
+        deadline = time.monotonic() + 5
+        while (len(passes) < 3 or not starts) and time.monotonic() < deadline and not wizard:
+            time.sleep(0.01)
+        if wizard:
+            time.sleep(0.1)
+        host_files = client.get("/api/operator/settings", headers=MACHINE).json()["host_files"]
+    stopped = len(passes)
+    time.sleep(0.1)
+    assert len(passes) == stopped
+    if wizard:
+        assert (passes, starts, host_files) == ([], [], None)
+    else:
+        assert starts == [1]
+        assert passes[1] is None and passes[2].reason == "busy"
+        assert (host_files["state"], host_files["reason"]) == ("waiting", "busy")
