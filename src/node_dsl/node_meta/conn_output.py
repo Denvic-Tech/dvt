@@ -31,6 +31,7 @@ class ConnectionOutputNodeMeta(BaseNodeMeta):
                     "SqlConnectionOutputBaseNode",
                     "KafkaConnectionOutputBaseNode",
                     "IcebergConnectionOutputBaseNode",
+                    "OneCConnectionOutputBaseNode",
                     "S3ConnectionOutputBaseNode",
                     "FTPConnectionOutputBaseNode",
                     "SMBConnectionOutputBaseNode",

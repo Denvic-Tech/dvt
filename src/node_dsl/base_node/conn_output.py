@@ -37,6 +37,11 @@ class KafkaConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNod
     connection: KafkaProducer = None
 
 
+class OneCConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNodeMeta):
+    TYPE = enums.NodeType.CONNECTION_OUTPUT
+    connection: Any = None
+
+
 class IcebergConnectionOutputBaseNode(BaseNode, ABC, metaclass=ConnectionOutputNodeMeta):
     """
     Базовый класс для нод, которые отдают запись подключения к каталогу Apache Iceberg.

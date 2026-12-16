@@ -185,7 +185,11 @@ class ConnectionResolver:
             if decision.action == ConnectionDecisionAction.USE_EXISTING:
                 if not decision.connection_id:
                     raise InvalidConnectionDecisionError(f"Connection '{ref}': use_existing requires connection_id")
-                if not await self._gateway.exists(decision.connection_id, actor=actor):
+                if not await self._gateway.exists(
+                    decision.connection_id,
+                    actor=actor,
+                    expected_type=connection.type if connection else None,
+                ):
                     raise InvalidConnectionDecisionError(
                         f"Connection '{ref}': connection '{decision.connection_id}' is not accessible"
                     )

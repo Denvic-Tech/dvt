@@ -5,7 +5,7 @@ from typing import Any
 from core.mapper.sa2pd_types import dtype_from_sqla_type as _dtype_from_sqla_type
 from core.mapper.sql2sa_types import get_ch_sa_type as _get_ch_sa_type
 from core.metadata import get_df_metadata
-from core.types import Column, DataFrameMetadata, DataType
+from core.types import Column, DataFrameMetadata, DataType, OneCMetadata
 
 
 def sqlalchemy_type_to_pandas_dtype(
@@ -44,6 +44,7 @@ __all__ = [
     "Column",
     "DataFrameMetadata",
     "DataType",
+    "OneCMetadata",
     "clickhouse_type_to_sqlalchemy",
     "dtype_from_sqla_type",
     "get_ch_sa_type",

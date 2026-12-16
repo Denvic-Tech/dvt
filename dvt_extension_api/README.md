@@ -95,6 +95,55 @@ propagate. The processor treats it as cancellation only when the task STOP
 signal is set, without node-error callbacks or error-signal branches. Other
 exceptions remain errors. Task execution still owns terminal-reason precedence.
 
+## 1C OData connections
+
+Only the canonical package `1c-connector-for-dvt-denvic` can activate this built-in
+catalog type. Declare it in the extension's existing backend table.
+
+```toml
+[tool.dvt_extension.backend]
+connection_types = ["one_c_odata"]
+```
+
+An omitted list keeps the type inactive. Activation also requires successful loading,
+an enabled installation and ready dependencies. Disabling the extension preserves
+stored records. DVT owns the schemas, permission checks, encryption and catalog routes.
+
+Configure the same comma-separated list of exact publication roots on Gateway and
+every Task Worker, for example `DVT_ONE_C_TRUSTED_PUBLICATIONS=https://erp.example/erp`.
+The list defaults to empty. DVT accepts the publication root or the full path ending
+in `/odata/standard.odata`. Use HTTPS with a trusted certificate. Only use an explicit
+HTTP entry for an isolated test publication. The catalog check requests `$metadata`
+with Basic authentication, disables redirects and limits the response to 64 MiB and
+120 seconds, including up to 20 seconds to connect. Changing the publication or
+login requires both credentials.
+
+Use `OneCConnectionRecord` from `dvt_extension_api.v1.node` as the input annotation
+for a single edge from `GetExistOneCConnection.connection`. Never serialize or log
+the record or its secrets. Only `OneCMetadata` from `dvt_extension_api.v1.metadata`
+is intended for the editor. Resolve again on the server for Gateway requests.
+
+```python
+from dvt_extension_api.v1.gateway import CurrentUserDep, resolve_one_c_connection
+
+async def load_catalog(connection_id: str, connection_revision: str, user: CurrentUserDep):
+    connection = await resolve_one_c_connection(
+        connection_id, user=user, connection_revision=connection_revision
+    )
+    # Use connection.properties["url"] and connection.secrets only on the server.
+    return {"name": connection.name}
+```
+
+During a local threaded Dask read, call `connection.ensure_current()` before each HTTP
+request. The method checks the authorized revision and the active provider without
+fetching another password. An edit or deletion raises `OneCRevisionError` (a subclass
+of `ValueError` from `dvt_extension_api.v1.gateway`). The caller must stop the read.
+
+The resolver rejects a stale revision, a missing or inaccessible record, an unavailable
+extension and an untrusted publication. A record with the wrong kind or type raises
+`TypeError`. Map failures to safe extension responses. Never take the actor, publication
+address or credentials from the graph or the editor request.
+
 ## Scope
 
 This packaging is intentionally development-focused. A later SDK extraction can

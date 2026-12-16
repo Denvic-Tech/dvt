@@ -4,7 +4,7 @@ from src.exceptions import DependencyCycleError, NodeInputError, NodeNotFoundErr
 from src.logger import logger
 from src.node_dsl import registry
 from src.node_dsl.constants import NodeInputNames
-from src.node_dsl.core.input_values import iter_node_input_link_values
+from src.node_dsl.core.input_values import NodeInputConstantValue, iter_node_input_link_values
 from src.node_dsl.node_typing import IO
 from src.pipeline.graph_utils import topological_sort
 from src.pipeline.types import Pipeline
@@ -96,6 +96,13 @@ def validate_pipeline(
             node_class = registry.get_node(node_data.name)
 
             node_inputs = node_class.input_fields()
+            for name, field in node_inputs.items():
+                if (
+                    field.resolved_type == IO.ONE_C_CONNECTION
+                    and name not in node_data.inputs
+                    and not field.optional
+                ):
+                    raise NodeInputError(f"Input {name} requires one 1C connection edge.")
             for input_name, input_data in node_data.inputs.items():
                 node_input = node_inputs.get(input_name)
                 if not node_input:
@@ -108,6 +115,16 @@ def validate_pipeline(
                     continue  # Не считаем ошибкой, но логируем
 
                 link_values = list(iter_node_input_link_values(input_data))
+                if node_input.resolved_type == IO.ONE_C_CONNECTION:
+                    # Optional connection ports in older graphs can be explicitly empty.
+                    if (
+                        node_input.optional
+                        and isinstance(input_data, NodeInputConstantValue)
+                        and input_data.value is None
+                    ):
+                        continue
+                    if len(link_values) != 1 or isinstance(input_data, list):
+                        raise NodeInputError(f"Input {input_name} requires one 1C connection edge.")
                 if link_values:
                     if input_name == NodeInputNames.SIGNAL:
                         router_signal_links: Dict[str, Set[str]] = {}

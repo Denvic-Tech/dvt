@@ -1,4 +1,9 @@
-from db_connection.domain.entities import ConnectionDraft, ConnectionPatch, ConnectionRecord
+from db_connection.domain.entities import (
+    ConnectionDraft,
+    ConnectionPatch,
+    ConnectionRecord,
+    is_patch_unset,
+)
 from db_connection.errors import AccessDeniedError
 
 from .entities import DraftOrPatchUser, ExistingUser
@@ -7,8 +12,11 @@ from .entities import DraftOrPatchUser, ExistingUser
 def extract_connection_draft_or_patch_owner(
     draft_or_patch: ConnectionDraft | ConnectionPatch,
 ) -> DraftOrPatchUser:
-    user_id = draft_or_patch.extra.get("user_id")
-    organization_id = draft_or_patch.extra.get("organization_id")
+    extra = draft_or_patch.extra
+    if is_patch_unset(extra) or extra is None:
+        return DraftOrPatchUser(id=None, organization_id=None)
+    user_id = extra.get("user_id")
+    organization_id = extra.get("organization_id")
 
     return DraftOrPatchUser(
         id=user_id,

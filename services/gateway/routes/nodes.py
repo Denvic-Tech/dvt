@@ -8,6 +8,9 @@ from services.gateway.utils.detect_locale import detect_locale
 
 from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.modules.extension_management.infra.db_models import ExtensionRecord
+from src.modules.extension_management.infra.runtime.connection_types import (
+    refresh_pending_connection_types,
+)
 from src.modules.node_documentation.domain.exceptions import (
     NodeDocumentationNotFound,
     UnknownNode,
@@ -58,6 +61,7 @@ async def get_node_definitions(
     Возвращает определения всех зарегистрированных нод.
     """
     locale = detect_locale(x_language, accept_language)
+    await refresh_pending_connection_types(session)
     definitions = get_all_definitions(lang=locale.value)
     documented_node_names = get_node_documentation_repository().get_documented_node_names()
     enabled_extensions = {

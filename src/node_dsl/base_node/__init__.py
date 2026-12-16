@@ -3,6 +3,7 @@ from .df_output import DFOutputBaseNode
 from .conn_output import SqlConnectionOutputBaseNode
 from .conn_output import KafkaConnectionOutputBaseNode
 from .conn_output import IcebergConnectionOutputBaseNode
+from .conn_output import OneCConnectionOutputBaseNode
 from .conn_output import S3ConnectionOutputBaseNode
 from .conn_output import FTPConnectionOutputBaseNode
 from .conn_output import SMBConnectionOutputBaseNode

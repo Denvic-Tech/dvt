@@ -149,6 +149,7 @@ services:
       CELERY_VISIBILITY_TIMEOUT_SEC: ${DVT_CELERY_VISIBILITY_TIMEOUT_SEC:-28800}
 
       EXTENSIONS_DATA_DIR: ./extensions
+      DVT_ONE_C_TRUSTED_PUBLICATIONS: ${DVT_ONE_C_TRUSTED_PUBLICATIONS:-}
     volumes:
       - ${DVT_LIB_DIR:-/var/lib/dvt}/installation:/app/installation
       - ${DVT_LIB_DIR:-/var/lib/dvt}/extensions:/app/extensions
@@ -277,6 +278,7 @@ services:
       PROJECT_SCHEDULER_PORT: ${PROJECT_SCHEDULER_PORT:-8000}
 
       EXTENSIONS_DATA_DIR: ./extensions
+      DVT_ONE_C_TRUSTED_PUBLICATIONS: ${DVT_ONE_C_TRUSTED_PUBLICATIONS:-}
 
       DVT_ENABLE_AI_ANALYSIS: ${DVT_ENABLE_AI_ANALYSIS:-false}
       DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL:-}

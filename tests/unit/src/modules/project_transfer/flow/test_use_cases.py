@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 import sqlalchemy as sa
@@ -91,7 +92,7 @@ class FakeConnections:
     async def read_secrets(self, connection_id, *, actor):
         return self.secrets.get(connection_id)
 
-    async def exists(self, connection_id, *, actor):
+    async def exists(self, connection_id, *, actor, expected_type=None):
         return connection_id in self.known
 
     async def find_candidates(self, connection, *, actor):
@@ -428,6 +429,73 @@ async def _exported_bundle(session, owner, *, connections, node_types, schedules
     )
     # Go through the archive so the import sees exactly what a client would upload.
     return project, read_bundle(write_bundle(result.bundle).read(), max_uncompressed_bytes=10_000_000)
+
+
+async def test_one_c_readers_share_one_rebound_connection(async_test_db_session, org_and_users):
+    _org, owner, admin = org_and_users
+    session = async_test_db_session
+    project = ProjectRecord(name="OData", user_id=owner.id, organization_id=owner.organization_id)
+    session.add(project)
+    await session.flush()
+    common = {"project_id": project.id, "user_id": owner.id, "organization_id": owner.organization_id}
+    session.add(GraphNodeRecord(
+        ui_id="source", type="custom", position_x=0, position_y=0,
+        name="GetExistOneCConnection", display_name="1C",
+        input_values={"connection_id": _const("old-id")}, **common,
+    ))
+    for idx, entity in enumerate(("Catalog_Items", "Document_Order")):
+        session.add(GraphNodeRecord(
+            ui_id=entity, type="custom", position_x=1, position_y=idx,
+            name="ReadDenvic1C", display_name=entity,
+            input_values={"route": _const("odata"), "entity": _const(entity)}, **common,
+        ))
+        session.add(GraphEdgeRecord(
+            ui_id=f"edge-{idx}", type="default", source="source", target=entity,
+            source_handle="connection", target_handle="connection_1c", **common,
+        ))
+    await session.commit()
+
+    connection = BundleConnection(ref="", name="ERP", kind="one_c", type="one_c_odata")
+    secrets = {"login": "fixture-user-1c", "password": "fixture-pass-1c"}
+    source = FakeConnections(known={"old-id": connection}, secrets={"old-id": secrets})
+    types = FakeNodeTypes(connection_inputs={"GetExistOneCConnection": ("connection_id",)})
+    schedules = FakeSchedules()
+    result = await _export_use_case(session, source, types, schedules).execute(
+        ExportSelection(project_ids=(project.id,)), ExportOptions(), actor=_actor(owner),
+    )
+    with write_bundle(result.bundle) as archive:
+        with ZipFile(archive) as files:
+            assert "secrets.enc" not in files.namelist()
+            for name in files.namelist():
+                payload = files.read(name)
+                assert all(value.encode() not in payload for value in secrets.values())
+        archive.seek(0)
+        bundle = read_bundle(archive.read(), max_uncompressed_bytes=1_000_000)
+    [exported] = bundle.projects
+    [binding] = exported.connection_bindings
+    assert binding.node_ui_id == "source"
+    assert [entry.type for entry in bundle.connections] == ["one_c_odata"]
+
+    target = FakeConnections(known={"new-id": connection})
+    imported = await _import_use_case(session, target, types, schedules).execute(
+        bundle, ImportTarget(mode=ImportMode.CREATE),
+        ImportDecisions(connections={
+            binding.connection_ref: ConnectionDecision(
+                ConnectionDecisionAction.USE_EXISTING, connection_id="new-id"
+            )
+        }),
+        actor=_actor(admin, admin=True),
+    )
+    assert not imported.warnings
+    pid = imported.project_ids["project-1"]
+    nodes = (await session.scalars(sa.select(GraphNodeRecord).filter_by(project_id=pid))).all()
+    edges = (await session.scalars(sa.select(GraphEdgeRecord).filter_by(project_id=pid))).all()
+    [shared] = [n for n in nodes if n.name == "GetExistOneCConnection"]
+    assert shared.input_values["connection_id"] == _const("new-id")
+    readers = {n.ui_id for n in nodes if n.name == "ReadDenvic1C"}
+    assert len(edges) == len(readers) == 2
+    assert {edge.target for edge in edges} == readers
+    assert all(edge.source == shared.ui_id and edge.target_handle == "connection_1c" for edge in edges)
 
 
 async def test_import_create_project_with_existing_connection(async_test_db_session, org_and_users):

@@ -3,8 +3,10 @@ from functools import lru_cache
 from typing import Any
 
 from cryptography.fernet import Fernet
+from db_connection import ConnectionDraft, ConnectionPatch, ConnectionRecord, ValidationFailedError
 from db_connection.application.service import ConnectionService
-from db_connection.domain.specs import TypeSpec
+from db_connection.domain import patch_fields_set
+from db_connection.domain.specs import KindSpec, TypeSpec
 from db_connection.fastapi import APISchemaSet, DBConnectionExtension
 from db_connection.fastapi.schema_builders import (
     build_connection_create_model,
@@ -17,6 +19,9 @@ from db_connection.registry import ConnectionRegistry, build_default_registry
 from db_connection.runtime import DBConnectionSettings, FernetEncryptionProvider
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from src.modules.extension_management.domain.value_objects import ONE_C_ODATA
+from src.modules.extension_management.infra.runtime.registry import one_c_odata_available
+
 from .flow.ownership import DVTConnectionOwnershipResolver
 from .flow.policies import DVTAccessPolicy
 from .flow.use_cases import ResolveConnectionClientUseCase
@@ -25,10 +30,18 @@ from .infra.connectors.dvt_service_files import (
     DVTServiceFilesProperties,
     DVTServiceFilesSecrets,
 )
+from .infra.connectors.one_c import (
+    OneCODataConnector,
+    OneCProperties,
+    OneCSecrets,
+    require_one_c_available,
+    require_trusted_publication,
+)
 from .infra.connectors.smbprotocol import SMBProtocolConnector
 from .infra.connectors.smbprotocol.schemas import SMBProtocolProperties, SMBProtocolSecrets
 from .infra.errors import DVTErrorMapper
 from .infra.repositories import DVTConnectionRepository
+from .infra.routes import CatalogExtension
 from .infra.schemas import (
     DVTConnectionCreateRequest,
     DVTConnectionReadRequest,
@@ -55,8 +68,72 @@ def build_db_connection_repository(
     )
 
 
-def build_registry() -> ConnectionRegistry:
-    registry = build_default_registry()
+class _RuntimeRegistry(ConnectionRegistry):
+    """Keep get_type available for saved records while filtering catalog choices."""
+
+    def list_kinds(self) -> list[KindSpec]:
+        kinds = super().list_kinds()
+        return kinds if one_c_odata_available() else [k for k in kinds if k.name != "one_c"]
+
+    def list_types(self, *, kind: str | None = None) -> list[TypeSpec]:
+        types = super().list_types(kind=kind)
+        return types if one_c_odata_available() else [t for t in types if t.name != ONE_C_ODATA]
+
+
+class _CatalogResolver(DVTConnectionOwnershipResolver):
+    """The library calls these hooks for both writes and transient check overrides."""
+
+    async def resolve_create(self, ctx, draft: ConnectionDraft) -> ConnectionDraft:
+        resolved = await super().resolve_create(ctx, draft)
+        if resolved.type == ONE_C_ODATA:
+            require_one_c_available()
+            _validate_one_c_settings(resolved.properties, resolved.secrets)
+        return resolved
+
+    async def resolve_patch(
+        self, ctx, existing: ConnectionRecord, patch: ConnectionPatch
+    ) -> ConnectionPatch:
+        resolved = await super().resolve_patch(ctx, existing, patch)
+        if existing.type == ONE_C_ODATA:
+            require_one_c_available()
+            fields = patch_fields_set(resolved)
+            properties = resolved.properties if "properties" in fields else existing.properties
+            secrets = resolved.secrets if "secrets" in fields else existing.secrets
+            url = _validate_one_c_settings(properties, secrets)
+            if "secrets" not in fields and url != existing.properties.get("url"):
+                raise ValidationFailedError("Re-enter the 1C credentials for the new URL.")
+        return resolved
+
+
+def _validate_one_c_settings(properties, secrets) -> str:
+    try:
+        url = OneCProperties.model_validate(properties).url
+        OneCSecrets.model_validate(secrets)
+    except ValueError:
+        raise ValidationFailedError("Provide a valid 1C URL, login and password.") from None
+    require_trusted_publication(url)
+    return url
+
+
+def build_registry(*, for_schema: bool = False) -> ConnectionRegistry:
+    defaults = build_default_registry()
+    registry = ConnectionRegistry() if for_schema else _RuntimeRegistry()
+    for kind in defaults.list_kinds():
+        registry.register_kind(kind)
+    for spec in defaults.list_types():
+        registry.register_type(spec)
+    registry.register_kind(KindSpec(name="one_c", description="1С", capabilities={"check"}))
+    registry.register_type(
+        TypeSpec(
+            name=ONE_C_ODATA,
+            kind="one_c",
+            properties_model=OneCProperties,
+            secrets_model=OneCSecrets,
+            public_model=OneCProperties,
+            connector_factory=OneCODataConnector,
+            capabilities={"check"},
+        )
+    )
     registry.register_type(
         TypeSpec(
             name="dvt_service_files",
@@ -83,7 +160,7 @@ def build_registry() -> ConnectionRegistry:
 
 
 def build_api_schema_set():
-    registry = build_registry()
+    registry = build_registry(for_schema=True)
     return APISchemaSet(
         create=build_connection_create_model(registry, DVTConnectionCreateRequest),
         read=build_connection_read_model(registry, DVTConnectionReadRequest),
@@ -133,7 +210,7 @@ def build_connection_service(
         registry=registry,
         uow_factory=build_uow_factory(engine, fernet_key),
         access_policy=DVTAccessPolicy(),
-        ownership_resolver=DVTConnectionOwnershipResolver(
+        ownership_resolver=_CatalogResolver(
             user_repository=build_db_connection_user_repository(
                 session_factory=session_factory,
                 user_repository_factory=user_repository_factory,
@@ -156,7 +233,7 @@ def build_resolve_connection_client_use_case(
         registry=registry,
         uow_factory=build_uow_factory(engine, fernet_key),
         access_policy=DVTAccessPolicy(),
-        ownership_resolver=DVTConnectionOwnershipResolver(
+        ownership_resolver=_CatalogResolver(
             user_repository=build_db_connection_user_repository(
                 session_factory=session_factory,
                 user_repository_factory=user_repository_factory,
@@ -180,25 +257,20 @@ def build_db_connection_extension(
     session_factory = build_session_factory(engine)
     registry = build_registry()
 
-    builder = (
-        DBConnectionExtension.builder()
-        .with_registry(registry)
-        .with_uow_factory(uow_factory)
-        .with_max_connections(max_connections)
-        .with_access_policy(DVTAccessPolicy())
-        .with_ownership_resolver(
-            DVTConnectionOwnershipResolver(
-                user_repository=build_db_connection_user_repository(
-                    session_factory=session_factory,
-                    user_repository_factory=user_repository_factory,
-                ),
-            )
-        )
-        .with_error_mapper(DVTErrorMapper())
-        .with_api_schemas(build_api_schema_set())
+    # The upstream builder copies the registry, losing runtime availability filtering.
+    return CatalogExtension(
+        session_factory=session_factory,
+        registry=registry,
+        uow_factory=uow_factory,
+        settings=DBConnectionSettings(max_connections=max_connections),
+        access_policy=DVTAccessPolicy(),
+        ownership_resolver=_CatalogResolver(
+            user_repository=build_db_connection_user_repository(
+                session_factory=session_factory,
+                user_repository_factory=user_repository_factory,
+            ),
+        ),
+        error_mapper=DVTErrorMapper(),
+        api_schemas=build_api_schema_set(),
+        get_actor=get_actor_dependency,
     )
-
-    if get_actor_dependency is not None:
-        builder = builder.with_actor_dependency(get_actor_dependency)
-
-    return builder.build()
