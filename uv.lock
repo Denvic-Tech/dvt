@@ -792,7 +792,7 @@ wheels = [
 
 [[package]]
 name = "dvt"
-version = "1.25.0rc2"
+version = "1.25.0rc4"
 source = { virtual = "." }
 
 [package.dev-dependencies]

@@ -3985,3 +3985,6 @@
 
 ### 2026-12-16 05:08:38
 - Replace the fixed MCP tool count with registry and backward compatibility checks, and verify that revoking an active token blocks the next request.
+
+### 2026-12-16 05:29:06
+- Bump DVT to 1.25.0rc4 and synchronize uv.lock so the Installation Manager build passes the locked dependency check.
