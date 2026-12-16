@@ -15,6 +15,7 @@ FROM python:3.13-slim AS backend-deps
 
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
+COPY scripts/release/cli/pyproject.toml ./scripts/release/cli/pyproject.toml
 COPY contracts/pyproject.toml ./contracts/pyproject.toml
 COPY dvt_extension_api/pyproject.toml ./dvt_extension_api/pyproject.toml
 

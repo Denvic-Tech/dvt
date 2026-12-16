@@ -8,6 +8,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock README.md /app/
+COPY scripts/release/cli/pyproject.toml /app/scripts/release/cli/pyproject.toml
 COPY contracts/pyproject.toml /app/contracts/pyproject.toml
 COPY dvt_extension_api/pyproject.toml /app/dvt_extension_api/pyproject.toml
 

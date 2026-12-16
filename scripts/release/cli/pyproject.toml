@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dvt-release-tools"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+
+[project.scripts]
+bump = "dvt_bump:main"
+
+[tool.setuptools]
+py-modules = ["dvt_bump"]

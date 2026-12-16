@@ -4,6 +4,7 @@ FROM dvt_base_image AS proto
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md /app/
+COPY scripts/release/cli/pyproject.toml /app/scripts/release/cli/pyproject.toml
 COPY contracts /app/contracts
 COPY dvt_extension_api/pyproject.toml /app/dvt_extension_api/pyproject.toml
 

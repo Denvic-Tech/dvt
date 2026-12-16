@@ -283,6 +283,29 @@ docker compose --project-directory . \
   up --scale task-worker=3 task-worker
 ```
 
+## Изменение версии DVT
+
+Команда `bump` входит в группу зависимостей `dev`. В новом окружении её устанавливает
+`uv sync --locked`. После обновления существующего окружения выполните
+`uv sync --locked --inexact`, чтобы сохранить дополнительные пакеты расширений.
+На Linux и Windows команды выполняются из корня репозитория.
+
+```shell
+git fetch --tags
+uv run bump --help
+uv run --no-sync bump rc --dry-run
+uv run --no-sync bump rc
+```
+
+Для стабильной версии доступны `major`, `minor` и `patch`. Добавьте `--rc`, чтобы начать
+цикл кандидатов, например `uv run bump minor --rc`. Во время цикла `uv run bump rc`
+повышает номер кандидата, а `uv run bump stable` завершает цикл.
+
+Параметр `--no-sync` перед `bump` отключает предварительную синхронизацию окружения
+и файла блокировки. Параметр `--dry-run` после операции показывает будущую версию.
+Команда проверяет локальные теги. Изменения `pyproject.toml` и `uv.lock` нужно
+закоммитить вместе. Создание тега и отправка изменений остаются ручными.
+
 ## Release Docker images
 
 Официальные release-образы собираются в CI через Docker Buildx Bake ровно один раз под pipeline-specific candidate tag. После push CI фиксирует digest каждого candidate image; integration tests загружают backend candidates по immutable `@sha256` refs, а promotion использует сохранённые протестированные digest'ы, а не изменяемый candidate tag. После тестов те же remote manifests без пересборки получают version tag, а stable release дополнительно получает `latest`. Compose-файлы остаются источником build definitions, а `docker/docker-bake.release.hcl` задаёт release group, registry и candidate tagging policy для `cr.distribution.denvic.tech/dvt/*`.

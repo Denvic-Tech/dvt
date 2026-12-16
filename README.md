@@ -173,6 +173,42 @@ uv run --locked python -m contracts.tools.gen_protos
 The [Development Guide](docs/DEVELOPMENT.ru.md) covers individual service startup, migrations,
 testing, Docker workflows, UI submodule handling, and troubleshooting.
 
+### Change the DVT version
+
+The development environment includes `bump` on Linux and Windows. A fresh `uv sync --locked`
+installs it. After pulling this change into an existing checkout, run `uv sync --locked --inexact`
+once to add the command and keep extra packages installed by extensions.
+
+Run these commands from the DVT repository root to preview and apply the next RC.
+
+```shell
+git fetch --tags
+uv run bump rc --dry-run
+uv run bump rc
+```
+
+| Command | Starting version | Result |
+| --- | --- | --- |
+| `uv run bump major` | `1.25.0` | `2.0.0` |
+| `uv run bump minor` | `1.25.0` | `1.26.0` |
+| `uv run bump patch` | `1.25.0` | `1.25.1` |
+| `uv run bump minor --rc` | `1.25.0` | `1.26.0rc1` |
+| `uv run bump rc` | `1.25.0rc5` | `1.25.0rc6` |
+| `uv run bump stable` | `1.25.0rc5` | `1.25.0` |
+
+Use `--rc` with major, minor, or patch to start a candidate cycle. Finish an active
+cycle before changing any of those components. The command checks local tags and uses
+`uv version --no-sync` followed by `uv lock --check`. It restores both files if either step fails.
+
+By default, `uv run` can update the lockfile and environment before `bump` starts, even for
+a preview. After setup, use `uv run --no-sync bump rc --dry-run` to skip this initial sync.
+The original `python scripts/release/version.py` entry point also works without installing
+the command.
+
+Review and commit `pyproject.toml` and `uv.lock` together. Create the Git tag and push
+manually. Python version `1.25.0rc6` corresponds to tag `1.25.0-rc6`. Stable tags match
+the Python version exactly.
+
 ## Architecture
 
 DVT separates the public API, orchestration, execution, scheduling, and UI into focused services while keeping PostgreSQL as the authoritative task lifecycle store.
