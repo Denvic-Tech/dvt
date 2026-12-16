@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from src import enums
 from src.node_dsl import node_typing
@@ -18,6 +18,9 @@ OutputDefinitionKey = str | LiteralOutputDefinitionKey
 
 class InputDefinitionModel(BaseModel):
     """Определение входного поля ноды."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
     attr_name: InputDefinitionKey = Field(description="Имя атрибута в классе Python")
     display_name: str | None = Field(None, description="Отображаемое имя (для UI)", json_schema_extra={"i18n": True})
     type: node_typing.IO | list[node_typing.IO] = Field(description="Строковое представление типа ComfyUI")
@@ -39,7 +42,7 @@ class InputDefinitionModel(BaseModel):
     max_value: int | float | None = Field(None, description="Максимальное значение (для чисел)")
     step: int | float | None = Field(None, description="Шаг (для чисел)")
     round_val: int | float | None = Field(None, description="Округление (для чисел)")
-    schema: dict | None = Field(None, description="Дополнительная схема для виджета")
+    widget_schema: dict | None = Field(None, alias="schema", description="Дополнительная схема для виджета")
     allow_multiple_connections: bool | None = Field(False, description="Разрешить множественные подключения")
     allow_new: bool | None = Field(False, description="Разрешить новые имена колонок (только для \"IO.COLUMN_NAME\"")
     allow_expressions: bool | None = Field(True, description="Разрешены ли вычисляемые значения")
@@ -47,6 +50,10 @@ class InputDefinitionModel(BaseModel):
     force_handle_visible: bool | None = Field(False, description="Всегда показывать handle")
     use_widget: bool | None = Field(None, description="Переопределение использование виджета")
     use_connection: bool | None = Field(None, description="Переопределение использование коннекта")
+
+    @property
+    def schema(self) -> dict | None:
+        return self.widget_schema
 
 
 class OutputDefinitionModel(BaseModel):

@@ -68,7 +68,7 @@ def _normalize_folder_name(name: str) -> str:
     normalized = name.strip()
     if not normalized:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Folder name must not be empty",
         )
     return normalized
@@ -538,7 +538,7 @@ async def search_projects_route_impl(
     normalized_name = name.strip()
     if not normalized_name:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Search name must not be empty",
         )
 

@@ -40,7 +40,7 @@ async def submit_queue_topic_data(
         validated_data = validate_data_against_schema(request.data, topic)
     except ValueError as e:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(e)
         ) from e
 

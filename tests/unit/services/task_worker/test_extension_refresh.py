@@ -33,7 +33,7 @@ def runtime():
     child = Child(10)
     raw = SimpleNamespace(
         _cache={}, _pool=[child], _processes=1, _fileno_to_inq={},
-        terminate_job=Mock(),
+        terminate_job=Mock(), maintain_pool=Mock(),
     )
 
     def shrink(count):
@@ -165,6 +165,19 @@ def test_waits_for_child_reaping_before_import(runtime):
     runtime.refresh.tick()
     runtime.submit.assert_not_called()
     finish_drain(runtime)
+    runtime.submit.assert_called_once()
+
+
+def test_delayed_pool_cleanup_reaps_exited_child_before_deadline(runtime):
+    make_ready(runtime)
+    runtime.refresh.request()
+    runtime.refresh.tick()
+    runtime.now[0] += runtime.refresh.EXIT_TIMEOUT_SEC
+    runtime.refresh.tick()
+    runtime.child.alive = False
+    runtime.raw.maintain_pool.side_effect = runtime.raw._pool.clear
+    runtime.now[0] += runtime.refresh.KILL_TIMEOUT_SEC
+    runtime.refresh.tick()
     runtime.submit.assert_called_once()
 
 

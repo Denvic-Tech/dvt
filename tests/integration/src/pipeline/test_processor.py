@@ -13,6 +13,7 @@ from tests.unit.src.pipeline.templates.df_select_columns import get_select_colum
 from tests.unit.src.pipeline.templates.load_excel import get_load_excel
 from tests.unit.src.pipeline.templates.save_excel import get_save_excel
 
+from core.db.ddl.models import ClickHouseEngineSpec, TableCreateSpec
 from core.metadata import get_df_metadata
 
 from src.node_dsl.core.input_values import NodeInputConstantValue
@@ -30,7 +31,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.docker_required]
 
 PIPELINE_PROCESS_TIMEOUT_SEC = 60
 DEFAULT_PROJECT_SETTINGS = ProjectSettings(
-    store_enabled=True,
+    store_enabled=False,
     ttl_time=10 * 60,
     workers_count=4,
 )
@@ -64,6 +65,11 @@ async def _ensure_table(connection, table_name: str, df: dd.DataFrame) -> None:
         table_name=table_name,
         dataframe_metadata=get_df_metadata(df),
         on_exists="recreate",
+        table_create_spec=TableCreateSpec(
+            clickhouse=ClickHouseEngineSpec(
+                order_by=[df.columns[0]], settings={"allow_nullable_key": 1},
+            ),
+        ),
     )
     await node.process()
 
@@ -118,7 +124,8 @@ async def _run_pipeline_and_get_output(
     output_node_id: str,
 ) -> pd.DataFrame:
     processor = PipelineProcessor(task=_build_task(pipeline, target_nodes))
-    await asyncio.wait_for(processor.process(), timeout=PIPELINE_PROCESS_TIMEOUT_SEC)
+    result = await asyncio.wait_for(processor.process(), timeout=PIPELINE_PROCESS_TIMEOUT_SEC)
+    assert result.success, f"Failed nodes {processor.failed_nodes}: {result.error_message}"
     return _get_node_df(processor, output_node_id)
 
 

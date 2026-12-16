@@ -1,8 +1,13 @@
+from typing import TYPE_CHECKING
+
 import dask.dataframe as dd
 import pytest
 
 from src.node_dsl import BaseNode, DFOutputBaseNode, InputField, NodeFieldsMixin, OutputField
 from src.node_dsl.hooks import on_validation
+
+if TYPE_CHECKING:
+    from collections.abc import Callable as CallbackOnlyImportedForTypeChecking
 
 
 class _InputFieldMixin(NodeFieldsMixin):
@@ -122,3 +127,13 @@ async def test_regular_mixin_validation_hook_still_executes() -> None:
     await node.validate()
 
     assert node.validation_hook_called is True
+
+
+def test_runtime_field_forward_reference_ignores_unrelated_type_checking_annotation():
+    from src.node_dsl.node_meta.base import _resolve_annotations_for_runtime_class
+
+    class RuntimeMixin:
+        callback: "CallbackOnlyImportedForTypeChecking"
+        text: "str" = InputField(default="value")
+
+    assert _resolve_annotations_for_runtime_class(RuntimeMixin) == {"text": str}

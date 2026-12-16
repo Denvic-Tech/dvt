@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.node_dsl.core.input_values.helpers import parse_node_runtime_input_value
 from src.node_dsl.core.input_values.types import (
@@ -35,5 +35,4 @@ class NodeData(BaseModel):
 
         return normalized
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")

@@ -248,12 +248,13 @@ MCP-инструмент `suggest_read_partitioning`.
     `LowCardinality(...)`. Соответствие: `Nullable` целые — pandas `Int*`/`UInt*` той же
     ширины; `Nullable(Float32)` — `float64`; строки — `pd.StringDtype()` с `<NA>`; `Bool` —
     `bool` или `object` при наличии NULL; `Decimal` — объекты `Decimal`; даты и время —
-    `datetime64[ns]`, с timezone колонки или сервера (как `query_df`), без timezone, если она UTC.
+    `datetime64[s]` для дат, исходная точность Arrow (`s`, `ms`, `us`, `ns`) для времени.
+    Часовой пояс выбирает контекст `query_df` с учётом типа колонки и настроек клиента.
   - Любой другой тип (`FixedString`, `UUID`, `Enum*`, `IPv4/IPv6`, `Int128/256`, `UInt128/256`,
     `Array`, `Map`, `Tuple`, `Nested`, `JSON`, `Object`, геотипы, `AggregateFunction`, пустой
     или нераспознанный тип) отправляет весь сегмент через `query_df`.
   - Если результат Arrow нельзя привести без расхождения с `query_df` (невалидный UTF-8,
-    который `query_df` отдаёт hex-строкой, дата вне диапазона `datetime64[ns]`, неожиданный тип
+    который `query_df` отдаёт hex-строкой, дата вне диапазона выбранного типа, неожиданный тип
     Arrow), сегмент перечитывается через `query_df` с предупреждением в логе.
   - `DateTime64` с точностью не 0/3/6/9 `query_df` не читает (`ProgrammingError`), а путь Arrow
     читает.

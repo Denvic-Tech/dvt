@@ -48,6 +48,6 @@ grpcio-health-checking==1.71.2
 grpcio-reflection==1.71.2
 grpcio-tools==1.71.2
 
-clickhouse-connect==0.10.0
+clickhouse-connect==1.14.0
 
 fsspec==2025.9.0

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Dict, List, Any
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.types import Column
 
@@ -29,8 +29,7 @@ class QueueTopicReadSchema(BaseModel):
     name: str = Field(description="Name of the topic")
     columns_schema: list[Column] = Field(description="Data's schema of the topic")
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class QueueTopicUpdateSchema(BaseModel):

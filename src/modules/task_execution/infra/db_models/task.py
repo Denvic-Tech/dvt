@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from pydantic import ConfigDict
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -134,5 +135,4 @@ class TaskRecord(SQLModel, table=True):
         ),
     )
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)

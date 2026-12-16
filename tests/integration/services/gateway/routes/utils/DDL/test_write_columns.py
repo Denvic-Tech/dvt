@@ -13,7 +13,6 @@ from services.gateway.routes.utils.DDL.table import (
 
 from src.schemas.http.create_table import ApplyTableColumnActionsRequest, ResolveWriteColumnsRequest
 
-pytest_plugins = ["tests.integration.fixtures.db_comments"]
 pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio]
 
 
@@ -160,6 +159,9 @@ async def test_typed_create_resolution_does_not_create_table(comments_engine):
     name = "mcp_preview_missing"
     result = await resolve_columns(ResolveWriteColumnsRequest(
         connection_id="test", database_name=engine.url.database, table_name=name,
+        table_create_spec=(
+            {"clickhouse": {"order_by": ["target"]}} if engine.dialect.name == "clickhouse" else None
+        ),
         mode="typed_create", dataframe_metadata={"columns": [
             {"name": "source", "dtype": "INT", "nullable": False},
         ]}, column_mapping=[{"source_name": "source", "target_name": "target"}],

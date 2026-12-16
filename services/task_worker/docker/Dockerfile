@@ -14,9 +14,9 @@ COPY dvt_extension_api /app/dvt_extension_api
 RUN --mount=type=bind,from=dev-builder,source=/usr/local/bin/uv,target=/usr/local/bin/uv \
     --mount=type=cache,target=/root/.cache/uv,id=uv-cache-py3.13-bookworm \
     UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \
-    uv sync --locked --only-group gateway
+    uv sync --locked --only-group task-worker
 
-FROM dvt_base_odbc_image AS gateway
+FROM dvt_base_odbc_image AS production
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpq5 \
@@ -25,21 +25,21 @@ RUN apt-get update \
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONPATH=/app:/app/contracts/src
 
-COPY --from=deps-builder /opt/venv /opt/venv
+RUN groupadd --gid 10001 dvt && useradd --uid 10001 --gid dvt --create-home dvt \
+ && install -d -o dvt -g dvt /app/data /app/logs /app/tmp /app/extensions /app/installation
+
+# The worker installs approved dependencies into its own virtual environment.
+COPY --from=deps-builder --chown=dvt:dvt /opt/venv /opt/venv
 COPY --from=dev-builder /build /build
 COPY --from=dev-builder /app /app
 
-EXPOSE ${GATEWAY_PORT}
-
 COPY services/__init__.py /app/services/__init__.py
-COPY services/gateway /app/services/gateway
-COPY scripts/health/check_gateway_health.py /app/scripts/health/check_gateway_health.py
+COPY services/task_worker /app/services/task_worker
+
+LABEL tech.denvic.task-admission="1"
 COPY locales /app/locales
-COPY .agents/skills /app/.agents/skills
-COPY tests /app/tests
-COPY alembic.ini /app/alembic.ini
-COPY migrations /app/migrations
+ENV SERVICE_NAME=task-worker HOME=/home/dvt
+USER dvt
 
-ENV SERVICE_NAME=gateway
-
-CMD ["sh", "-c", "exec python3 -m uvicorn --host \"${GATEWAY_HOST}\" --port \"${GATEWAY_PORT}\" services.gateway.main:app"]
+# Exec form: the service process must receive SIGTERM itself (no shell in between).
+CMD ["python3", "-m", "services.task_worker.main"]

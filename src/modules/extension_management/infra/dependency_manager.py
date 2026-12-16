@@ -21,7 +21,7 @@ from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.extension_management.infra.errors import stage_error
 from src.modules.extension_management.infra.identity import resolve_record
 from src.modules.extension_management.infra.packages.dependencies import (
-    build_extension_pip_install_command,
+    build_guarded_install_command,
     extension_pip_environment,
 )
 
@@ -236,7 +236,7 @@ class ExtensionDependencyManager:
                 raise RuntimeError("Extension install path is not configured")
             completed = await asyncio.to_thread(
                 subprocess.run,
-                build_extension_pip_install_command(
+                build_guarded_install_command(
                     requirements,
                     install_root=install_root,
                 ),

@@ -2,12 +2,16 @@ from typing import Sequence
 from datetime import datetime, UTC
 
 import sqlalchemy as sa
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql.json import JSONB
 
 from src.modules.pipeline_graph.infra.db_models import GraphNodeRecord
 from src.constants import UNSET
+from src.node_dsl.core.input_values.types import NodeInputValues
 
+
+_INPUTS = TypeAdapter(NodeInputValues)
 
 empty_jsonb = sa.text("'{}'::jsonb")
 
@@ -70,7 +74,18 @@ def build_update_graph_nodes_stmt(
     """
     t = GraphNodeRecord.__table__
 
-    nodes_dict_data = [node.model_dump(exclude_unset=True) for node in nodes]
+    nodes_dict_data = []
+    for node in nodes:
+        # SQLModel table constructors do not validate JSON columns. Preserve
+        # unset fields and avoid changing the session's tracked record.
+        data = node.model_dump(exclude_unset=True, exclude={"input_values"})
+        if "input_values" in node.model_fields_set:
+            values = node.input_values
+            data["input_values"] = (
+                None if values is None
+                else _INPUTS.dump_python(_INPUTS.validate_python(values), by_alias=True)
+            )
+        nodes_dict_data.append(data)
 
     nodes_data = [
         tuple(typed_value_nullable_aware(node_dict, col, dialect) for col in t.c)

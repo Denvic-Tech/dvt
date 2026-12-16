@@ -18,7 +18,6 @@ from src.modules.db_catalog.domain import (
 )
 from src.modules.db_catalog.infra.gateways.sqlalchemy_catalog import SQLAlchemyCatalogSource
 
-pytest_plugins = ["tests.integration.fixtures.db_comments"]
 pytestmark = pytest.mark.docker_required
 
 

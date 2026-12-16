@@ -307,6 +307,36 @@ wheels = [
 ]
 
 [[package]]
+name = "backports-zstd"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8e/e5/241430e573ebe55e03d2d1405b2c9e61a79ced7a0220046f870f25c039b8/backports_zstd-1.9.0.tar.gz", hash = "sha256:18d072683dbfb748642acb90a42a115d67486892828ef39601d1ccd35e7bbe66", size = 1034323, upload-time = "2026-12-13T10:46:04.799Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/f3/b35964f4c4edc25ca737a51e8d22a14e6d4974cf26c17274e8897a7a517e/backports_zstd-1.9.0-cp313-cp313-android_24_arm64_v8a.whl", hash = "sha256:89152e0c96d601fea37c003d7895d5948d074caac74a2628c62d075639aae12e", size = 409614, upload-time = "2026-12-13T10:45:15.432Z" },
+    { url = "https://files.pythonhosted.org/packages/38/56/5b016279eb4b1694381303218de53c7b1c4d469a2d5a5893fe9230a8d3f2/backports_zstd-1.9.0-cp313-cp313-android_24_x86_64.whl", hash = "sha256:bac54cb06378e73b086c29e24f6788d2e10cd56e78dacc96d3c7fb7f052648e9", size = 460607, upload-time = "2026-12-13T10:45:16.532Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/05/6f1b8ad43be936a502c0598937fde1bafb9f9d061da7f87b56eb0e9f43bc/backports_zstd-1.9.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl", hash = "sha256:9a4dfee7476b91484ab88f9cf4a5f5b3936e756da237de2711e92d7920a6b20b", size = 362829, upload-time = "2026-12-13T10:45:18.262Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/7c/64e61b423edaf99d2b13b8eab23a91e880a0f1033e78f91d655dbcd68de4/backports_zstd-1.9.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:4e89146c698dd8cb4907f2309824253addda70f59104a2367381c21d8c7239ef", size = 374074, upload-time = "2026-12-13T10:45:19.324Z" },
+    { url = "https://files.pythonhosted.org/packages/80/d9/0a96a0ce3950eb964389332597a45c9c8c09ee28c0acc50fae4bd373692a/backports_zstd-1.9.0-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl", hash = "sha256:cda2d60849adbc46bf635ba0c00465ee344278452c2a0ed22fa4cecf2c1dce47", size = 440858, upload-time = "2026-12-13T10:45:20.547Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/5e/6a929dcb2b239ff5bf300d2648c8f769b38dd839adeb2c12cd72912b74e3/backports_zstd-1.9.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:b6ebb6b0d9bec7bf8a9ecc369f2779467e38487881792d649436f47aa09bd363", size = 441824, upload-time = "2026-12-13T10:45:21.643Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/db/22ab6b6244c19792def95ec173615a9938606a5f0793455de5dc7de83565/backports_zstd-1.9.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:c0c85868fff1fa41990d96841b97dd1167ca42a49eac914fe03d31a7d6bc1eb5", size = 374868, upload-time = "2026-12-13T10:45:22.747Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/e3/e00f3896359e0fe9323e4a56ccb2cd6b5e8c349cb1395f482301eff73d38/backports_zstd-1.9.0-cp313-cp313-manylinux2010_i686.manylinux_2_12_i686.manylinux_2_28_i686.whl", hash = "sha256:7127d6c40e56554cb8552a705dc17bdc9b419410961d033c88b2db3a5f02a952", size = 509858, upload-time = "2026-12-13T10:45:23.835Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/84/1a9c0033696c0c6ade4b02e35de15921499618382f9ada13ed7ff5bca5ce/backports_zstd-1.9.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ce29c37de074b12122d983260b0eab49c306920e3c55da45bd91500480ee9572", size = 483464, upload-time = "2026-12-13T10:45:25.321Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/90/80d73501c2f2a68955edf66e9652479bfb1480ce24c0a28798ed36b46cdc/backports_zstd-1.9.0-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:ec825d4c9d883b15159c2a5393e1525cee33725894f6ac5bb75530cda4fca6a0", size = 591005, upload-time = "2026-12-13T10:45:26.761Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/f8/90ac6f59e5fb96fddda7a602763eb8ace48e363538c3cec2bd3afb0f4066/backports_zstd-1.9.0-cp313-cp313-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:30640e7d1158e916b98520ec8a8da416094c28d104e9264a919d5445e597b4c6", size = 649778, upload-time = "2026-12-13T10:45:27.984Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/cf/2e18f0f30d8507522544feb0a27e3b4ee45ad5a5ea9dcb1d6d397ee81d3a/backports_zstd-1.9.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5a557737da63ece172a0d7265fda2818d2dfdb4f4764cf4ec996c6657f42da20", size = 496553, upload-time = "2026-12-13T10:45:29.131Z" },
+    { url = "https://files.pythonhosted.org/packages/97/4d/5aa25129401886d19fc88290cd1db0a01161b9914df9941dca0cdcfb48c2/backports_zstd-1.9.0-cp313-cp313-manylinux_2_34_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:7a59b5bd86c9afe41f8d49bde225dd8b0541bb980c7794f346f6dd6d66ed4e6c", size = 573830, upload-time = "2026-12-13T10:45:30.272Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/92/6aeaa701ed856243b44f025006398b464877b2bba07a87d1041307c5a47f/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:3d5c8c29480ab729a59a622b8e0175d6cd19293cafb85a5d1a970c4afb4020e4", size = 489974, upload-time = "2026-12-13T10:45:31.423Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/c4/228b770f2b982651993b81dded783044bba09a5e3a6436eccbe2a6b7c1e7/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:7b31950eee273da72c934a5e4ca068300edfff09c0bc36060c2f3a68b54574f1", size = 513267, upload-time = "2026-12-13T10:45:32.533Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/ad/b228636526ca7f2cb0078fc30c1112d9ac13ae370a27bd29605ef07a272b/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:3d7acedc81adfe45bce9f175ac56366973559a81bf2f225c00666ee34a3c432f", size = 595359, upload-time = "2026-12-13T10:45:33.746Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/fb/525eb1ae06db560d4fefc09ba347e8884fdfbeaf3bf1e9be708e50293650/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:d5793abd1e3bf5c47b488b437bf0e4ea8905193605ec0519f5e41df96f490112", size = 571034, upload-time = "2026-12-13T10:45:35.122Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/c4/fc59325d4397e19bb77ac15a40aec4415684aaa4fe4b534434cd31e97957/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_s390x.whl", hash = "sha256:fa1c1ed9a849cd80ec51aaa6fac0b1c5280b3a0cb39db76bf8d81b616cfac40d", size = 638525, upload-time = "2026-12-13T10:45:36.352Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/5b/67f196778b19535799fd8eb8deeae2196b4fbf276d60cb5c5cc26e0f8464/backports_zstd-1.9.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:dd28eb0c9c93507b379e09282812317e75bc92f56793af3de3dbd72ddf467171", size = 499851, upload-time = "2026-12-13T10:45:37.721Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/07/12a666419d1109bb945617ce74118dd8b46d770fa5b16c755f6a511fff99/backports_zstd-1.9.0-cp313-cp313-win32.whl", hash = "sha256:c7ea932422f9903572ee10588e3b8d930e898a7e41bf3ccc2c8164eff6f88f88", size = 291186, upload-time = "2026-12-13T10:45:39.205Z" },
+    { url = "https://files.pythonhosted.org/packages/39/8f/d357e0e0dd7d63fef124441620d5a3c8fe88c552535ea4f64ed6393ca4f6/backports_zstd-1.9.0-cp313-cp313-win_amd64.whl", hash = "sha256:da8ca536da8c9e6b87d339914708fd815489aa44c6696022e5675d98dadbf65c", size = 321112, upload-time = "2026-12-13T10:45:40.428Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/fe/3bc202ffc38712f4146154611a40e7c028c1c8ccc589c4d9a3798dadb865/backports_zstd-1.9.0-cp313-cp313-win_arm64.whl", hash = "sha256:365ed6745662d83d05c80bbe676d39224130f0e342eaa993f1688d32336c41e7", size = 302095, upload-time = "2026-12-13T10:45:41.577Z" },
+]
+
+[[package]]
 name = "bcrypt"
 version = "4.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -583,25 +613,26 @@ wheels = [
 
 [[package]]
 name = "clickhouse-connect"
-version = "0.10.0"
+version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "backports-zstd" },
     { name = "certifi" },
     { name = "lz4" },
-    { name = "pytz" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "urllib3" },
-    { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/fd/f8bea1157d40f117248dcaa9abdbf68c729513fcf2098ab5cb4aa58768b8/clickhouse_connect-0.10.0.tar.gz", hash = "sha256:a0256328802c6e5580513e197cef7f9ba49a99fc98e9ba410922873427569564", size = 104753, upload-time = "2025-11-14T20:31:00.947Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/e6/3489e3b82f2d74867e19135b8bc72c699371e9985e44825df236e42316e1/clickhouse_connect-1.14.0.tar.gz", hash = "sha256:a613da98e9b174585be22dee0f4c0d4cafb2b0938d2ba93906f0ea6d99f52e31", size = 310319, upload-time = "2026-12-01T19:10:33.547Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/4a/197abf4d74c914cd11aff644c954f754562546a35015de466592a778f388/clickhouse_connect-0.10.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:f927722c5e054cf833a4112cf82d633e37d3b329f01e232754cc2678be268020", size = 273670, upload-time = "2025-11-14T20:30:16.883Z" },
-    { url = "https://files.pythonhosted.org/packages/33/ec/5503e235b9588d178ad7777f0a6c61ede9cdfa1dfae1be08beaf18fe336b/clickhouse_connect-0.10.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:ef58f431e2ef3c2a91a6d5535484186f2f57f50eff791410548b17017563784b", size = 265346, upload-time = "2025-11-14T20:30:18.154Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/83/5bc991215540b9c12c95452783b6b59e074d71391324d2a934c2e25a8afe/clickhouse_connect-0.10.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:40b7cf86d016ae6c6c3af6a7b5786f41c18632bfbc9e58d0c4a21a4c5d50c674", size = 1104945, upload-time = "2025-11-14T20:30:19.35Z" },
-    { url = "https://files.pythonhosted.org/packages/67/74/93442c805f4ed7ad831ef412c7b94c3df492494fa49f30fa77ed8fd8673a/clickhouse_connect-0.10.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:51193dc39f4169b0dd6da13003bbea60527dea92eb2408aecae7f1fb4ad2c5a4", size = 1137413, upload-time = "2025-11-14T20:30:20.932Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/9c/c885d6a726e35e489d874da8a592f0b6b0ac4d5f132e1126466c3143f263/clickhouse_connect-0.10.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:b3e393dd95bcce02307f558f6aee53bf2a1bfc83f13030c9b4e47b2045de293f", size = 1086490, upload-time = "2025-11-14T20:30:22.195Z" },
-    { url = "https://files.pythonhosted.org/packages/d1/a5/0980c9cb8ad13174840abcf31a085f3e5bb4026efb9271e4c757c40110ab/clickhouse_connect-0.10.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:bd6e1870df82dd57a47bc2a2a6f39c57da8aee43cc291a44d04babfdec5986dc", size = 1140722, upload-time = "2025-11-14T20:30:23.446Z" },
-    { url = "https://files.pythonhosted.org/packages/12/6f/716e12a0e9a174dc3e422846a4e2f0ee73bcfc1f47b93bb02cf3d155bf0b/clickhouse_connect-0.10.0-cp313-cp313-win32.whl", hash = "sha256:d69b3f55a3a2f5414db7bed45afcca940e78ce1867cf5cc0c202f7be21cf48e9", size = 242997, upload-time = "2025-11-14T20:30:24.626Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/70/d0148812bec753767be39d528cffa48e7510718fb75fd2cf2b4dfdb24f37/clickhouse_connect-0.10.0-cp313-cp313-win_amd64.whl", hash = "sha256:5fa4f3763d46b90dc28b1f38eba8de83fbf6c9928f071dd66074e7d6de80e21b", size = 261840, upload-time = "2025-11-14T20:30:25.686Z" },
+    { url = "https://files.pythonhosted.org/packages/87/a6/9a87496e22cc2d430475d99581d6cf453a286e3b2bf35131b8dd2a418be9/clickhouse_connect-1.14.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:06543995617325ccf7f31f30f6827ddd7545f88a2e4635a3c5f19dc6482bb408", size = 566998, upload-time = "2026-12-01T19:09:20.817Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/47/13ac211ba312e113c9969c7a7c46f588505c0eedc17002ad3a011604a8f9/clickhouse_connect-1.14.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:ab9ca57d437882723c2ee449cdab876a674618f64cf514ca77fe530e99645b54", size = 564002, upload-time = "2026-12-01T19:09:22.19Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/ed/de3e5c47a011faafde28dffecedc0a5fd244e573d516a639592dd3ba6488/clickhouse_connect-1.14.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a56d3b33b91fce2fcd5b6438c91f1ee6f1811a7f64d331e4412a7da945ee7c68", size = 1724040, upload-time = "2026-12-01T19:09:23.67Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/e5/d9cb7eef3939fc42750e44045fd5272b886305003650d7c0b1b11f0f7a8d/clickhouse_connect-1.14.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e9fcfb9bc7681a9d9ec1ff8d8d95d7787bad6226c7f9770eef51ca40ab9fb2a1", size = 1745455, upload-time = "2026-12-01T19:09:24.994Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/53/a297df86de1e550ef3db9f73617de66172d7760b571177bdd21b4c4538ba/clickhouse_connect-1.14.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:f90b48efd993f437a774cbfb9b7b74b9350b75a20444e780e06e602ab29ae1fd", size = 1697903, upload-time = "2026-12-01T19:09:26.689Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/eb/1b72c40b9d465457d7815ca363d8a2b13f46e30ec419d87b04bf3e4b63d4/clickhouse_connect-1.14.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:6765cb5840df4af081ca9991b0ca209812ba947ac68b0096c81adf96d16b4bdb", size = 1742770, upload-time = "2026-12-01T19:09:28.131Z" },
+    { url = "https://files.pythonhosted.org/packages/32/29/599ab481e7ac924478114c40580fdad3fe6c3044563fe5f30cd2dc88b97a/clickhouse_connect-1.14.0-cp313-cp313-win32.whl", hash = "sha256:ef3955339637c51e27e1de753cf718d56513024b89d4d56ebc8ee5728cd04a3b", size = 508307, upload-time = "2026-12-01T19:09:29.653Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/4b/1abbd6057dad7d54ac875e700b02a7929435d0a88a511ab7773d9574f0da/clickhouse_connect-1.14.0-cp313-cp313-win_amd64.whl", hash = "sha256:78ec43044ad34931372636252801440e7a28362939670bafd3d7d105b7282c3f", size = 531230, upload-time = "2026-12-01T19:09:31.324Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/e1/740a6242e3b26f67279a63508aec3e14111e901c8ab82203e7107b847f14/clickhouse_connect-1.14.0-cp313-cp313-win_arm64.whl", hash = "sha256:303c715e179e2f7cd0e96f90c54b3b26431dba008206c0486609b628360b6e28", size = 521352, upload-time = "2026-12-01T19:09:32.626Z" },
 ]
 
 [[package]]
@@ -885,6 +916,7 @@ dev = [
     { name = "docker" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "freezegun" },
     { name = "fsspec" },
     { name = "grpcio" },
@@ -962,6 +994,7 @@ gateway = [
     { name = "denvic-db-connection" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "fsspec" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -1037,6 +1070,7 @@ nodes = [
     { name = "denvic-db-connection" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "fsspec" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -1210,6 +1244,7 @@ task-benchmarking = [
     { name = "denvic-db-connection" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "fsspec" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -1269,6 +1304,7 @@ task-worker = [
     { name = "denvic-db-connection" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "fsspec" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -1331,6 +1367,7 @@ tester = [
     { name = "docker" },
     { name = "dvt-extension-api" },
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "freezegun" },
     { name = "fsspec" },
     { name = "grpcio" },
@@ -1400,7 +1437,7 @@ asgi = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
 ]
 backend = [
     { name = "aiohttp", specifier = "==3.12.11" },
@@ -1411,7 +1448,7 @@ backend = [
     { name = "blake3", specifier = "==1.0.5" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
@@ -1463,7 +1500,7 @@ dev = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "contracts", editable = "contracts" },
     { name = "cryptography", specifier = "==50.0.1" },
@@ -1472,6 +1509,7 @@ dev = [
     { name = "docker", specifier = "==7.1.0" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "freezegun", specifier = "==1.5.2" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
@@ -1519,11 +1557,11 @@ dev = [
     { name = "sqlglot", specifier = "==28.10.0" },
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
-    { name = "testcontainers", specifier = "==4.14.0" },
+    { name = "testcontainers", specifier = "==4.15.0" },
     { name = "tomli", specifier = "==2.3.0" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
     { name = "websockets", specifier = "==15.0.1" },
 ]
 gateway = [
@@ -1542,13 +1580,14 @@ gateway = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
     { name = "denvic-db-connection", specifier = "==1.3.1" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
     { name = "grpcio-health-checking", specifier = "==1.71.2" },
@@ -1589,7 +1628,7 @@ gateway = [
     { name = "tomli", specifier = "==2.3.0" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
     { name = "websockets", specifier = "==15.0.1" },
 ]
 installation-manager = [
@@ -1600,7 +1639,7 @@ installation-manager = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
 ]
 nodes = [
     { name = "adbc-driver-manager", specifier = "==1.13.0" },
@@ -1617,13 +1656,14 @@ nodes = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
     { name = "denvic-db-connection", specifier = "==1.3.1" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
     { name = "grpcio-health-checking", specifier = "==1.71.2" },
@@ -1674,7 +1714,7 @@ orchestrator = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
@@ -1724,7 +1764,7 @@ project-scheduler = [
     { name = "blake3", specifier = "==1.0.5" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
@@ -1759,7 +1799,7 @@ project-scheduler = [
     { name = "tomli", specifier = "==2.3.0" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
 ]
 proto = [
     { name = "grpcio-tools", specifier = "==1.71.2" },
@@ -1790,13 +1830,14 @@ task-benchmarking = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
     { name = "denvic-db-connection", specifier = "==1.3.1" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
     { name = "grpcio-health-checking", specifier = "==1.71.2" },
@@ -1849,13 +1890,14 @@ task-worker = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
     { name = "denvic-db-connection", specifier = "==1.3.1" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
     { name = "grpcio-health-checking", specifier = "==1.71.2" },
@@ -1910,7 +1952,7 @@ tester = [
     { name = "botocore", specifier = "==1.40.18" },
     { name = "cachetools", specifier = "==6.1.0" },
     { name = "celery", extras = ["redis"], specifier = "==5.6.2" },
-    { name = "clickhouse-connect", specifier = "==0.10.0" },
+    { name = "clickhouse-connect", specifier = "==1.14.0" },
     { name = "clickhouse-sqlalchemy", specifier = "==0.3.2" },
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "dask", extras = ["dataframe"], specifier = "==2026.8.0" },
@@ -1918,6 +1960,7 @@ tester = [
     { name = "docker", specifier = "==7.1.0" },
     { name = "dvt-extension-api", editable = "dvt_extension_api" },
     { name = "fastapi", specifier = "==0.129.2" },
+    { name = "filelock", specifier = "==4.5.0" },
     { name = "freezegun", specifier = "==1.5.2" },
     { name = "fsspec", specifier = "==2025.9.0" },
     { name = "grpcio", specifier = "==1.71.2" },
@@ -1959,11 +2002,11 @@ tester = [
     { name = "sqlglot", specifier = "==28.10.0" },
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
-    { name = "testcontainers", specifier = "==4.14.0" },
+    { name = "testcontainers", specifier = "==4.15.0" },
     { name = "tomli", specifier = "==2.3.0" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
-    { name = "uvicorn", specifier = "==0.34.3" },
+    { name = "uvicorn", specifier = "==0.58.0" },
     { name = "websockets", specifier = "==15.0.1" },
 ]
 
@@ -3582,7 +3625,7 @@ wheels = [
 
 [[package]]
 name = "testcontainers"
-version = "4.14.0"
+version = "4.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docker" },
@@ -3591,9 +3634,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ad/5a/d24f5c7ef787fc152b1e4e4cfb84ef9364dbf165b3c7f7817e2f2583f749/testcontainers-4.14.0.tar.gz", hash = "sha256:3b2d4fa487af23024f00fcaa2d1cf4a5c6ad0c22e638a49799813cb49b3176c7", size = 79885, upload-time = "2026-01-07T23:35:22.825Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/13/2cc466bddf26d0085f30a2b2bd56b7f8708b54a54db833eec97c5c69129b/testcontainers-4.15.0.tar.gz", hash = "sha256:085cde086337632e19002719460b7b80bbab2bdd51bb3ea04f77d0de96504706", size = 95340, upload-time = "2026-07-24T23:08:01.731Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/c4/53efc88d890d7dd38337424a83bbff32007d9d3390a79a4b53bfddaa64e8/testcontainers-4.14.0-py3-none-any.whl", hash = "sha256:64e79b6b1e6d2b9b9e125539d35056caab4be739f7b7158c816d717f3596fa59", size = 125385, upload-time = "2026-01-07T23:35:21.343Z" },
+    { url = "https://files.pythonhosted.org/packages/00/7e/424aac8b355597835deb333e757a0e94b5ccf38ad00f07fe6ed1f4e17c88/testcontainers-4.15.0-py3-none-any.whl", hash = "sha256:8796c14e76604031ad39cf0ed3b8e9806283a1fbf5270965c2b1c594caa31b74", size = 160771, upload-time = "2026-07-24T23:08:00.13Z" },
 ]
 
 [[package]]
@@ -3724,15 +3767,15 @@ wheels = [
 
 [[package]]
 name = "uvicorn"
-version = "0.34.3"
+version = "0.58.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "h11" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/de/ad/713be230bcda622eaa35c28f0d328c3675c371238470abdea52417f17a8e/uvicorn-0.34.3.tar.gz", hash = "sha256:35919a9a979d7a59334b6b10e05d77c1d0d574c50e0fc98b8b1a0f165708b55a", size = 76631, upload-time = "2025-06-01T07:48:17.531Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/8f/89bff6f7703a2663a234374ee3ae9ec6b99815cb4cfbec2b9f78f781b749/uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f", size = 119380, upload-time = "2026-12-16T10:15:27.532Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/0d/8adfeaa62945f90d19ddc461c55f4a50c258af7662d34b6a3d5d1f8646f6/uvicorn-0.34.3-py3-none-any.whl", hash = "sha256:16246631db62bdfbf069b0645177d6e8a77ba950cfedbfd093acef9444e4d885", size = 62431, upload-time = "2025-06-01T07:48:15.664Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/91/6f86d2781c752382f77f9b7f1dbbbaafd5172e9cc7b36a9804f99a0d9007/uvicorn-0.58.0-py3-none-any.whl", hash = "sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e", size = 89603, upload-time = "2026-12-16T10:15:26.102Z" },
 ]
 
 [[package]]

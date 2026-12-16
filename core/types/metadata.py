@@ -34,9 +34,6 @@ class MetadataType(StrEnum):
 class MetadataBase(BaseModel):
     type: MetadataType = Field(..., description="Тип метаданных")
 
-    class Config:
-        discriminator = "type"
-
 
 class SeriesMetadata(MetadataBase):
     type: Literal[MetadataType.SERIES] = MetadataType.SERIES

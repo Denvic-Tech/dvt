@@ -299,7 +299,7 @@ async def test_create_db_connection_without_required_fields(
         json={"name": "Broken connection", "type": "postgres"},
     )
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 @pytest.mark.asyncio
@@ -593,5 +593,5 @@ async def test_create_db_connection_returns_validation_error_from_service(
         json=_build_connection_payload(),
     )
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert "Invalid connection settings." in str(response.json())

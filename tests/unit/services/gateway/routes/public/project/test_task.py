@@ -64,10 +64,13 @@ def mock_project(test_organization):
 
 
 @pytest.fixture
-def mock_orchestrator_client():
-    """Создает mock клиента оркестратора"""
+def mock_orchestrator_client(gateway_client, monkeypatch):
+    from services.gateway.main import app
+
     client = AsyncMock()
-    client.cancel_task = AsyncMock()
+    monkeypatch.setitem(
+        app.dependency_overrides, project_crud.client_deps.get_orchestrator_client, lambda: client
+    )
     return client
 
 
@@ -260,13 +263,8 @@ async def test_cancel_task_success(
         
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["task_id"] == "task-123"
-        # mock_impl.assert_called_once_with(
-        #     project_id="project-123",
-        #     task_id="task-123",
-        #     session=db_session,
-        #     user=mock_user,
-        #     orchestrator=mock_orchestrator_client,
-        # )
+        mock_impl.assert_awaited_once()
+        assert mock_impl.await_args.kwargs["orchestrator"] is mock_orchestrator_client
 
 
 @pytest.mark.asyncio

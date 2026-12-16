@@ -343,6 +343,9 @@ def test_read_v3_table_mode_mssql_supports_extended_system_types(
         )
         assert result["document"].str.contains("<root").all()
         assert result["variant"].tolist() == ["hello", "42"]
+        for column, native in (("node", "hierarchyid"), ("shape", "geometry"), ("point", "geography")):
+            assert plan.output_column_type_repr[column].lower() == native
+            assert ".ToString()" in plan.output_column_select_exprs[column]
         assert result["node"].tolist() == ["/1/", "/2/"]
         assert result["shape"].tolist() == ["POINT (1 2)", "LINESTRING (0 0, 1 1)"]
         assert result["point"].tolist() == ["POINT (30 10)", "POINT (40 20)"]

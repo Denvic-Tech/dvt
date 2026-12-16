@@ -16,7 +16,7 @@ RUN --mount=type=bind,from=dev-builder,source=/usr/local/bin/uv,target=/usr/loca
     UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \
     uv sync --locked --only-group project-scheduler
 
-FROM dvt_base_image AS project_scheduler
+FROM dvt_base_image AS production
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpq5 \
@@ -34,6 +34,7 @@ EXPOSE ${PROJECT_SCHEDULER_PORT}
 COPY services/__init__.py /app/services/__init__.py
 COPY services/project_scheduler /app/services/project_scheduler
 
+LABEL tech.denvic.task-admission="1"
 ENV SERVICE_NAME=project_scheduler
 
 # The shell only expands the variables and is replaced by uvicorn (exec),

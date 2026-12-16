@@ -181,7 +181,9 @@ def orchestrator_container(
     integration_test_settings: IntegrationTestSettings,
 ) -> Generator[DockerContainer, Any, None]:
     with (
-        DockerContainer(integration_test_settings.dvt_image("orchestrator"))
+        DockerContainer(
+            integration_test_settings.dvt_image("orchestrator"), docker_client_kw={"timeout": 300}
+        )
         .with_network(dvt_network)
         .with_network_aliases("orchestrator")
         .with_env("ENVIRONMENT", "prod")
@@ -214,7 +216,9 @@ def task_worker_container(
     integration_test_settings: IntegrationTestSettings,
 ) -> Generator[DockerContainer, Any, None]:
     with (
-        DockerContainer(integration_test_settings.dvt_image("task-worker"))
+        DockerContainer(
+            integration_test_settings.dvt_image("task-worker"), docker_client_kw={"timeout": 300}
+        )
         .with_network(dvt_network)
         .with_network_aliases("task-worker")
         .with_env("ENVIRONMENT", "prod")
@@ -247,11 +251,12 @@ def project_scheduler_container(
     dvt_postgres_container: DockerContainer,
     dvt_valkey_container: DockerContainer,
     orchestrator_container: DockerContainer,
-    gateway_container: DockerContainer,
     integration_test_settings: IntegrationTestSettings,
 ) -> Generator[DockerContainer, Any, None]:
     with (
-        DockerContainer(integration_test_settings.dvt_image("project-scheduler"))
+        DockerContainer(
+            integration_test_settings.dvt_image("project-scheduler"), docker_client_kw={"timeout": 300}
+        )
         .with_network(dvt_network)
         .with_network_aliases("project-scheduler")
         .with_env("ENVIRONMENT", "prod")
@@ -275,12 +280,14 @@ def project_scheduler_container(
         .with_env("FERNET_KEY", integration_test_settings.fernet_key)
         .with_exposed_ports(8000)
     ) as container:
-        wait_port(container, 8000, timeout=180)
+        wait_http(container, 8000, path="/system/status", timeout=180)
         yield container
 
 
 @pytest.fixture(scope="session")
 def gateway_container(
+    project_scheduler_container: DockerContainer,
+    task_worker_container: DockerContainer,
     dvt_network: Network,
     dvt_postgres_container: DockerContainer,
     dvt_valkey_container: DockerContainer,
@@ -288,7 +295,9 @@ def gateway_container(
     integration_test_settings: IntegrationTestSettings,
 ) -> Generator[DockerContainer, Any, None]:
     with (
-        DockerContainer(integration_test_settings.dvt_image("gateway"))
+        DockerContainer(
+            integration_test_settings.dvt_image("gateway"), docker_client_kw={"timeout": 300}
+        )
         .with_network(dvt_network)
         .with_network_aliases("gateway")
         .with_env("ENVIRONMENT", "prod")
@@ -308,6 +317,8 @@ def gateway_container(
         .with_env("GRPC_FORWARD_SERVICE_HOST", "0.0.0.0")
         .with_env("GRPC_FORWARD_SERVICE_PORT", "50561")
         .with_env("GRPC_FORWARD_SERVICE_TOKEN", "forward-secret-token")
+        # No installation manager is part of this four-service fixture.
+        .with_env("INSTALLATION_MANAGER_URL", "")
         .with_env("GATEWAY_ORIGINS", integration_test_settings.gateway_origins)
         .with_env("GATEWAY_COOKIE_SECURE", "false")
         .with_env("LICENSE_CLIENT_TYPE", "dvt")

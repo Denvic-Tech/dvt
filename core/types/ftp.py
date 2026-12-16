@@ -9,9 +9,6 @@ class FTPNodeBase(BaseModel):
     name: str = Field(..., description="Имя узла (название файла или папки)")
     path: str = Field(..., description="Полный путь к узлу")
 
-    class Config:
-        discriminator = "type"
-
 
 class FTPFile(FTPNodeBase):
     """Модель файла на FTP сервере."""

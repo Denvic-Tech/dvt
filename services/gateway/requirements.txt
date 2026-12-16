@@ -1,4 +1,4 @@
-uvicorn==0.34.3
+uvicorn==0.58.0
 fastapi==0.129.2
 
 alembic==1.16.1
@@ -39,6 +39,7 @@ packaging==25.0
 msgpack==1.1.2
 
 pandas==3.0.0
+filelock==4.5.0
 dask[dataframe]==2026.8.0
 
 smbprotocol==1.16.1
@@ -60,7 +61,7 @@ grpcio-health-checking==1.71.2
 grpcio-reflection==1.71.2
 grpcio-tools==1.71.2
 
-clickhouse-connect==0.10.0
+clickhouse-connect==1.14.0
 
 fsspec==2025.9.0
 

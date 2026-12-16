@@ -88,7 +88,6 @@ def test_query_planner_rejects_mssql_batch_scripts_before_db_access() -> None:
         )
 
 
-@pytest.mark.skip("TODO: FIX it")
 def test_query_planner_uses_oracle_result_column_quoting_for_query_columns(monkeypatch) -> None:
     captured_stats: dict[str, str] = {}
     captured_hash: dict[str, str] = {}
@@ -156,12 +155,14 @@ def test_query_planner_uses_oracle_result_column_quoting_for_query_columns(monke
         **STRICT_PARTITIONING_KWARGS,
     )
 
-    assert captured_stats["key_sql"] == '"PERIOD"'
-    assert captured_hash["key_sql"] == '"PERIOD"'
-    assert '"PERIOD"' in captured_hash["hash_sql"]
-    assert plan.select_exprs[:3] == ['"PERIOD"', '"Source"', '"Kontragent"']
+    # Oracle folds a regular unquoted identifier to upper case. Mixed-case
+    # result aliases must remain quoted throughout the plan.
+    assert captured_stats["key_sql"] == "PERIOD"
+    assert captured_hash["key_sql"] == "PERIOD"
+    assert "TO_CHAR(PERIOD)" in captured_hash["hash_sql"]
+    assert plan.select_exprs[:3] == ["PERIOD", '"Source"', '"Kontragent"']
     assert len(plan.select_exprs) == 4
-    assert 'TO_CHAR("PERIOD")' in plan.select_exprs[3]
+    assert "TO_CHAR(PERIOD)" in plan.select_exprs[3]
     assert 'AS "__dvt_partition_bucket"' in plan.select_exprs[3]
     assert plan.partition_key_name == "PERIOD"
     assert plan.partition_key_sql_name == "PERIOD"

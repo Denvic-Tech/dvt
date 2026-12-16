@@ -1,6 +1,6 @@
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from src import enums
 
@@ -19,5 +19,4 @@ class UserReadSchema(BaseModel):
     def normalize_email(cls, v: str) -> str:
         return v.lower().strip()
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
