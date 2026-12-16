@@ -3994,3 +3994,6 @@
 
 ### 2026-12-16 08:20:17
 - Injected the existing orchestrator mock into Gateway cancellation tests and asserted that the route receives it, preventing an unused live gRPC channel during unit-test teardown.
+
+### 2026-12-16 09:47:37
+- Add a validated uv version command for stable and RC releases with dry runs, local tag checks and rollback on failure. Synchronize the DVT entry in uv.lock with 1.25.0rc5.

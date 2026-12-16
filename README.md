@@ -173,6 +173,31 @@ uv run --locked python -m contracts.tools.gen_protos
 The [Development Guide](docs/DEVELOPMENT.ru.md) covers individual service startup, migrations,
 testing, Docker workflows, UI submodule handling, and troubleshooting.
 
+### Change the DVT version
+
+Run `uv run --no-sync python scripts/release/version.py <operation>` from the root of a DVT
+Git checkout. Add `--dry-run` to preview a change. To prepare the next RC during an active
+release cycle, run the following commands.
+
+```shell
+uv run --no-sync python scripts/release/version.py rc --dry-run
+uv run --no-sync python scripts/release/version.py rc
+```
+
+| Starting version | Operation | Result |
+| --- | --- | --- |
+| `1.25.0` | `major`, `minor`, or `patch` | `2.0.0`, `1.26.0`, or `1.25.1` |
+| `1.25.0` | `major --rc`, `minor --rc`, or `patch --rc` | `2.0.0rc1`, `1.26.0rc1`, or `1.25.1rc1` |
+| `1.25.0rc5` | `rc` | `1.25.0rc6` |
+| `1.25.0rc5` | `stable` | `1.25.0` |
+
+Finish an active RC cycle before changing the major, minor, or patch number. The command
+checks local Git tags, so fetch current tags first. It uses `uv version --no-sync` and
+`uv lock --check`, leaves the virtual environment alone, and restores both files if the
+update or check fails. Review and commit `pyproject.toml` and `uv.lock` together. Tagging and
+pushing remain manual. Use `1.25.0-rc6` for the Git tag corresponding to Python version
+`1.25.0rc6`. Stable tags match the Python version exactly.
+
 ## Architecture
 
 DVT separates the public API, orchestration, execution, scheduling, and UI into focused services while keeping PostgreSQL as the authoritative task lifecycle store.
