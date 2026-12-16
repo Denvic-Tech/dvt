@@ -15,7 +15,7 @@ class InstallRequest(BaseModel):
     # Sent by older installer screens; accepted and ignored (the secret is no longer used).
     ai_mcp_internal_secret: str = ""
     external_port: str = "80"
-    task_workers_count: int = Field(default=1, ge=1)
+    task_workers_count: int = Field(default=4, ge=1)
 
 
 class UpdateRequest(BaseModel):

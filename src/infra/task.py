@@ -10,7 +10,7 @@ from src.dto import (
 from src.modules.extension_management.infra.dependency_manager import get_dependency_manager
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.entities import NestedTaskParent
-from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED, TaskAdmissionClosed
+from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed
 from src.modules.task_execution.domain.types import TaskSource
 from src.modules.task_execution.facade import build_task_lifecycle_commands
 from src.modules.task_execution.infra.mappers import task_internal_to_execution
@@ -143,7 +143,7 @@ async def build_pending_task_from_project(
     except TaskAdmissionClosed as exc:
         from src.clients.orchestrator_client import OrchestratorTaskRejected
 
-        raise OrchestratorTaskRejected(status_code=503, detail=TASK_ADMISSION_CLOSED) from exc
+        raise OrchestratorTaskRejected(status_code=503, detail=exc.description) from exc
     return task
 
 

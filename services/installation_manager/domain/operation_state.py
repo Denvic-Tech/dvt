@@ -8,8 +8,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from urllib.parse import urlsplit
 from uuid import UUID
+
+from core.public_origin import public_origin as _public_origin
 
 
 def _validate_digest(value: str) -> None:
@@ -25,35 +26,6 @@ def _validate_uuid(value: UUID) -> None:
 def _validate_port(value: int) -> None:
     if type(value) is not int or not 1 <= value <= 65535:
         raise ValueError("Expected a TCP port between 1 and 65535")
-
-
-def _public_origin(value: str) -> str:
-    if not isinstance(value, str) or any(
-        char.isspace() or ord(char) < 32 or char in "?#\\" for char in value
-    ):
-        raise ValueError("Expected a public HTTP(S) origin")
-    try:
-        url = urlsplit(value)
-        port = url.port
-        if (
-            url.scheme not in ("http", "https")
-            or url.path not in ("", "/")
-            or url.username is not None
-            or not url.hostname
-        ):
-            raise ValueError
-        host = url.hostname
-        if ":" in host:
-            host = f"[{ipaddress.IPv6Address(host).compressed}]"
-        elif not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9.])?", host):
-            raise ValueError
-        if port is not None:
-            _validate_port(port)
-    except ValueError:
-        raise ValueError("Expected a public HTTP(S) origin") from None
-    origin = f"{url.scheme}://{host}"
-    default_port = 443 if url.scheme == "https" else 80
-    return f"{origin}:{port}" if port is not None and port != default_port else origin
 
 
 @dataclass(frozen=True)

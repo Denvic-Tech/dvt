@@ -38,6 +38,7 @@ class TaskExecution:
     termination_detail: TerminationDetail | None = None
     # Peak working memory of the whole worker container while the task ran.
     memory_peak_bytes: int | None = None
+    deadline_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

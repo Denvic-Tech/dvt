@@ -251,7 +251,10 @@ class OrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServicer):
                         config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC,
                     )
                     and _is_online_worker_status(worker.status)
-                    and _worker_available_slots(worker) < max(int(worker.max_concurrent), 0)
+                    and (
+                        worker.is_busy if getattr(worker, "availability_reported", False)
+                        else _worker_available_slots(worker) < max(int(worker.max_concurrent), 0)
+                    )
                 ),
                 available_slots=_worker_available_slots(worker),
             )

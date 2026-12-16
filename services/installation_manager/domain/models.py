@@ -55,7 +55,7 @@ class InstallConfig:
     code_hash_salt: str = ""
     ai_mcp_enabled: bool = False
     external_port: str = "80"
-    task_workers_count: int = 1
+    task_workers_count: int = 4
     project_name: str = "dvt"
     lib_dir_host: str = "/var/lib/dvt"
 

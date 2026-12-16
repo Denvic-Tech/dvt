@@ -30,7 +30,7 @@ from .routes import (
 )
 from .routes.agent_skills import router as agent_skills_router
 from .routes.agents import router as agents_router
-from .routes.installation import update
+from .routes.installation import settings as deployment_settings, update
 from .routes.master_forms import router as master_forms_router
 from .routes.mcp_tokens import router as mcp_tokens_router
 
@@ -43,6 +43,7 @@ router.include_router(system.router)
 router.include_router(queue.router)
 router.include_router(queue_topic.router)
 router.include_router(update.router)
+router.include_router(deployment_settings.router)
 router.include_router(nodes.router)
 router.include_router(logs.router)
 router.include_router(organization.router)

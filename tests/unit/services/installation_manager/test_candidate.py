@@ -982,3 +982,22 @@ def test_manager_background_tasks_survive_failures_and_stop_with_the_app(
         assert starts == [1]
         assert passes[1] is None and passes[2].reason == "busy"
         assert (host_files["state"], host_files["reason"]) == ("waiting", "busy")
+
+
+def test_deployment_settings_mutations_are_scoped_to_enrolled_gateway(candidate, monkeypatch):
+    config, store, _ = candidate
+    client = TestClient(create_app(config, store, None), base_url=ORIGIN)
+    url = "/api/operator/deployment-settings"
+    actor = {"Idempotency-Key": str(uuid4()), "X-DVT-Actor": str(uuid4())}
+    gateway = {**actor, "Authorization": f"Bearer {CandidateAuth(config).gateway_token}"}
+    payload = {"revision": "source", "workers": {"count": 2}}
+    assert client.get(url).status_code == 401
+    assert client.post(f"{url}/apply", json=payload, headers={**actor, **MACHINE}).status_code == 401
+    assert client.post(f"{url}/apply", json=payload, headers={**gateway, **CSRF}).status_code == 401
+    op = uuid4()
+    assert client.post(f"{url}/{op}/confirm", json={}, headers=MACHINE).status_code == 403
+    assert client.post(f"{url}/{op}/rollback", json={}, headers=MACHINE).status_code == 409
+    # Authenticated requests with extra Compose or recycling controls are rejected at the boundary.
+    payload["workers"]["CELERY_WORKER_MAX_TASKS_PER_CHILD"] = 4
+    assert client.post(f"{url}/apply", json=payload, headers=gateway).status_code == 422
+    assert not store.deployment_pending()

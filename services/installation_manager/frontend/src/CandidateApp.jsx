@@ -5,6 +5,7 @@ import {
 } from './candidateApi.js'
 import CandidateOperation, { failureMessage, terminalStages } from './CandidateOperation.jsx'
 import CandidateReleaseForm from './CandidateReleaseForm.jsx'
+import { EmergencyRollback, RestoreNetwork } from './DeploymentRecovery.jsx'
 import { WizardHeader } from './Wizard.jsx'
 
 const operations = '/operator/operations'
@@ -253,12 +254,19 @@ export default function CandidateApp() {
         </form>
       )}
 
+      {paired && settings?.pending_settings && (
+        <EmergencyRollback key={settings.pending_settings.id} operation={settings.pending_settings}
+          disabled={disabled} run={run} />
+      )}
+      {progress && visibleOperation.actions?.includes('restore_start') && (
+        <RestoreNetwork key={visibleOperation.id} operationId={visibleOperation.id} disabled={disabled} />
+      )}
       {progress && <CandidateOperation key={visibleOperation.id ?? 'pending'} operation={visibleOperation}
         disabled={disabled} act={act} settings={settings} openSetup={openSetup} onBack={back} />}
       {docking && <div className="operator-actions">
         <button className="btn" onClick={() => show(activeOperation)}>Открыть активную операцию</button>
       </div>}
-      {paired && settings && !progress && !activeOperation && !settings.setup_required && (
+      {paired && settings && !settings.pending_settings && !progress && !activeOperation && !settings.setup_required && (
         <CandidateReleaseForm settings={settings} disabled={disabled} draft={draft} onSubmit={submit} />
       )}
     </main>

@@ -25,8 +25,10 @@ from core.operator_contract import (
     PairingCode,
     UpdateRequest,
 )
+from core.settings_contract import SettingsOperation
 
 from .application import host_takeover
+from .application.deployment_settings import DeploymentSettings
 from .application.first_install import (
     INTENT,
     MAX_INTENT_BYTES,
@@ -39,6 +41,7 @@ from .application.offline_bundles import _configuration
 from .application.online_operations import initial_settings, is_online
 from .application.recovery import Action, last_failure
 from .catalog_api import initial_release, select_release
+from .deployment_api import deployment_router
 from .domain.operation_state import (
     ArtifactKind,
     OperationConflict,
@@ -88,6 +91,7 @@ class InstallerStatus(BaseModel):
     setup_operation_id: UUID | None
     ui_version: str
     host_files: HostFilesStatus | None = None
+    pending_settings: SettingsOperation | None = None
 
 
 def _conflict(operation_id: UUID) -> HTTPException:
@@ -164,6 +168,18 @@ def _plan(store, operation) -> OperationPlan | None:
 
 
 def operator_router(config, store, auth, snapshot, start, diagnostics, static_dir) -> APIRouter:
+    deployment = DeploymentSettings(config, store)
+
+    async def resume_settings():
+        while True:
+            try:
+                await asyncio.to_thread(deployment.advance)
+            except OwnershipConflict:
+                pass
+            except Exception:
+                logging.getLogger(__name__).warning("Could not resume the settings journal")
+            await asyncio.sleep(2)
+
     async def finish_first_install():
         while True:
             try:
@@ -219,6 +235,7 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
         if not config.get("wizard_temporary"):
             if (control / INTENT).is_file():
                 tasks.append(asyncio.create_task(finish_first_install()))
+            tasks.append(asyncio.create_task(resume_settings()))
             tasks.append(asyncio.create_task(keep_host_files()))
             tasks.append(asyncio.create_task(resume_at_start()))
         try:
@@ -231,6 +248,8 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                     await task
 
     router = APIRouter(prefix="/api/operator", lifespan=lifespan)
+    if not config.get("wizard_temporary"):
+        router.include_router(deployment_router(deployment, auth))
     directory = Path(config["data"])
     control = directory / CONTROL
     # The last host-file take-over or check; computed only by its own callers.
@@ -334,6 +353,7 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
             installed=applied is not None and operation is not None and operation.stage.terminal,
             setup_required=requires_setup,
             setup_operation_id=operation.id if requires_setup else None,
+            pending_settings=pending.operation if (pending := deployment.pending()) else None,
             ui_version=version,
             host_files=HostFilesStatus.of(host_files["status"]) if host_files["status"] else None,
         )
@@ -406,6 +426,8 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                 elif active := store.active():
                     raise _conflict(store.route_root(active.id))
                 else:
+                    if store.deployment_pending():
+                        raise HTTPException(409, "Finish the active settings operation first")
                     if isinstance(payload, UpdateRequest):
                         _settle_previous_switch()
                     selected, source = select_release(config, store, payload)

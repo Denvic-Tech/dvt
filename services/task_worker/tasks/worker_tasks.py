@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+import sqlalchemy as sa
+from celery.exceptions import Retry
 from pydantic import ValidationError
 
 from services.task_worker.celery_app import (
@@ -37,7 +39,9 @@ from src.modules.app_settings.public import helpers as app_settings_helpers
 from src.modules.extension_management.infra.dependency_manager import (
     ExtensionDependencyManager,
 )
+from src.modules.task_execution.domain.types import TaskTerminationReason
 from src.modules.task_execution.facade import build_task_execution_facade
+from src.modules.task_execution.infra.admission import task_admission_state
 from src.node_dsl import ExecutionSettings
 from src.schemas.internal import TaskInternal
 
@@ -179,22 +183,39 @@ def _handle_task_payload(task: TaskInternal) -> None:
             context=context,
         )
 
-    async def _prepare_task() -> bool:
+    async def _prepare_task():
         with logger.contextualize(**context):
-            return await execution.claim_task.execute(
+            # A reused child (or a solo worker) must see edits from another process.
+            await app_settings_helpers.invalidate_settings_cache()
+            try:
+                settings = await app_settings_helpers.get_app_settings()
+            except Exception:
+                # Claim an unreadable configuration before reporting a failure.
+                # Otherwise an acknowledged message would leave its row QUEUED.
+                if not await execution.claim_task.execute(task_id=task.task_id, worker_id=worker_id):
+                    return None
+                report_claimed(task.task_id)
+                raise
+            if not await execution.claim_task.execute(
                 task_id=task.task_id,
                 worker_id=worker_id,
-            )
+                max_duration_sec=settings.runtime.max_task_duration_sec,
+            ):
+                return None
+            return settings.runtime
 
     async def _current_cancellation_reason() -> str | None:
         return await execution.cancellation.get_stop_reason(task_id=task.task_id)
 
     with logger.contextualize(**context):
         try:
-            if not _run_in_loop(_prepare_task()):
+            runtime = _run_in_loop(_prepare_task())
+            if runtime is None:
                 log.info(f"Skipping non-claimable task ID={task.task_id}")
                 return
 
+            limit = runtime.max_task_duration_sec
+            deadline = time.monotonic() + limit if limit is not None else None
             report_claimed(task.task_id)
 
             # Claim first so runtime/readiness failures have an authoritative
@@ -206,10 +227,16 @@ def _handle_task_payload(task: TaskInternal) -> None:
 
             async def _run_task():
                 with logger.contextualize(**context):
-                    app_settings = await app_settings_helpers.get_app_settings()
-                    execution_settings = ExecutionSettings.from_app_runtime_settings(
-                        app_settings.runtime
-                    )
+                    execution_settings = ExecutionSettings.from_app_runtime_settings(runtime)
+
+                    async def _timeout_reason() -> str | None:
+                        row = await execution.request_stop.execute(
+                            task_id=task.task_id, reason=TaskTerminationReason.TASK_TIMEOUT
+                        )
+                        return row.termination_reason if row is not None else None
+
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return None, await _timeout_reason()
                     if not await execution.mark_task_running.execute(
                         task_id=task.task_id,
                         worker_id=worker_id,
@@ -220,9 +247,15 @@ def _handle_task_payload(task: TaskInternal) -> None:
                     cancellation_reason: dict[str, str | None] = {"value": None}
 
                     async def _watch_cancellation() -> None:
-                        cancellation_reason["value"] = await execution.cancellation.wait_for_stop(
-                            task_id=task.task_id
-                        )
+                        remaining = deadline - time.monotonic() if deadline is not None else None
+                        try:
+                            async with asyncio.timeout(remaining):
+                                reason = await execution.cancellation.wait_for_stop(
+                                    task_id=task.task_id
+                                )
+                        except TimeoutError:
+                            reason = await _timeout_reason()
+                        cancellation_reason["value"] = reason
                         stop_event.set()
 
                     telemetry_task = asyncio.create_task(
@@ -241,6 +274,12 @@ def _handle_task_payload(task: TaskInternal) -> None:
                             execution_settings=execution_settings,
                         )
                         result = await processor.process()
+                        # Synchronous node work can prevent the watcher from running.
+                        if (
+                            cancellation_reason["value"] is None
+                            and deadline is not None and time.monotonic() >= deadline
+                        ):
+                            return result, await _timeout_reason()
                         # A STOP the watcher has not seen yet is read by the final write.
                         return result, cancellation_reason["value"]
                     finally:
@@ -301,10 +340,25 @@ def handle_task(task_payload: TaskInternal | dict) -> None:
         report_finished(handle_task.request.id)
 
 
+async def _install_while_admitted(extension_name: str):
+    # INSTALLING covers queued work. A delayed duplicate or an installation whose
+    # shared status another worker has settled can also be in flight. Hold the
+    # shared advisory lock until pip finishes. The manager only tries its exclusive
+    # counterpart, so it can poll or cancel without waiting on a long installation.
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            sa.text("SELECT pg_advisory_xact_lock_shared(hashtext('dvt.worker.extension_install'))")
+        )
+        if (await task_admission_state(session)).worker_frozen:
+            return None
+        return await ExtensionDependencyManager().install_dependencies(extension_name)
+
+
 @celery_app.task(
     name="task_worker.install_extension_deps",
     queue=config.CELERY.CELERY_DEPS_QUEUE,
     Request=SupervisedRequest,
+    max_retries=None,
 )
 def install_extension_deps(payload: dict) -> None:
     """Install dependencies for one extension in the one-slot worker container."""
@@ -319,12 +373,15 @@ def install_extension_deps(payload: dict) -> None:
         return
 
     try:
-        dependency_manager = ExtensionDependencyManager()
-        result = _run_with_new_loop(dependency_manager.install_dependencies(extension_name))
+        result = _run_with_new_loop(_install_while_admitted(extension_name))
+        if result is None:
+            raise install_extension_deps.retry(countdown=5)
         if result.success:
             log.info(f"Extension dependencies installed count={result.dependencies_count}")
         else:
             log.error(f"Extension dependencies installation failed error={result.error_message}")
+    except Retry:
+        raise
     except Exception:
         log.exception("Failed to install extension dependencies")
         raise

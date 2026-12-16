@@ -14,7 +14,7 @@ const EMPTY = {
   ai_mcp_enabled: false,
   ai_mcp_internal_secret: '',
   external_port: '80',
-  task_workers_count: 1,
+  task_workers_count: 4,
 }
 
 function Field({ label, hint, children }) {
@@ -105,7 +105,7 @@ export default function InstallForm({ initialConfig, onStarted }) {
       await startInstall({
         ...form,
         public_urls: form.public_urls.map((u) => u.trim()).filter(Boolean),
-        task_workers_count: Number(form.task_workers_count) || 1,
+        task_workers_count: Number(form.task_workers_count) || 4,
       })
       onStarted()
     } catch (err) {
@@ -151,6 +151,7 @@ export default function InstallForm({ initialConfig, onStarted }) {
               className="input"
               type="number"
               min="1"
+              required
               value={form.task_workers_count}
               onChange={(e) => set('task_workers_count')(e.target.value)}
             />

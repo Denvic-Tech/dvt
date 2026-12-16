@@ -12,7 +12,7 @@ from services.gateway.routes.app_settings.routes import crud as crud_module
 from src.db import get_async_session
 from src.modules.app_settings import DVTApplicationSettings
 from src.modules.app_settings.domain.entities import SettingChange
-from src.modules.user.infra.fastapi.dependencies import get_user_admin_access_only
+from src.modules.user.infra.fastapi.dependencies import get_user_superadmin_access_only
 
 
 def make_settings(overrides: dict[str, object] | None = None):
@@ -45,7 +45,7 @@ async def client(fake_session):
 
     app.include_router(app_settings_router, prefix="/api")
     app.dependency_overrides[get_async_session] = override_get_async_session
-    app.dependency_overrides[get_user_admin_access_only] = lambda: None
+    app.dependency_overrides[get_user_superadmin_access_only] = lambda: None
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

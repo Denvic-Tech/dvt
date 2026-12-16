@@ -131,9 +131,8 @@ class _OutcomeWriter:
         # SUCCESS is intentionally rejected from CANCEL_REQUESTED. Re-read
         # PostgreSQL so a STOP racing with finalization becomes CANCELLED.
         late_reason = await self._stop_reason()
-        if late_reason is not None and await self._cancelled(late_reason) is FinalWrite.WRITTEN:
-            self._log.info(f"Task ID={self._task_id} cancelled during success finalization")
-            return FinalWrite.WRITTEN
+        if late_reason is not None:
+            return await self._terminated(late_reason)
         self._log.warning(f"Task ID={self._task_id} terminal SUCCESS transition was rejected")
         return FinalWrite.NOT_WRITABLE
 

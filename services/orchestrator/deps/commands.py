@@ -14,7 +14,11 @@ from src import enums
 from src.exception_registry import TaskNotFoundException
 from src.logger import logger
 from src.modules.task_execution.domain.entities import NestedTaskParent
-from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED, TaskAdmissionClosed
+from src.modules.task_execution.domain.exceptions import (
+    TASK_ADMISSION_CLOSED,
+    WORKER_DRAIN,
+    TaskAdmissionClosed,
+)
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
@@ -67,8 +71,8 @@ async def accept_task_enqueue(
                 task, nested_parent=nested_parent,
             )
         execution = enqueue_result.execution
-    except TaskAdmissionClosed:
-        return TaskEnqueueDecision(False, task.task_id, False, TASK_ADMISSION_CLOSED)
+    except TaskAdmissionClosed as exc:
+        return TaskEnqueueDecision(False, task.task_id, False, exc.description)
     except IntegrityError as exc:
         log.warning("IntegrityError on durable enqueue", error=str(exc))
         return TaskEnqueueDecision(False, task.task_id, False, str(exc))
@@ -156,7 +160,7 @@ async def handle_nested_task_enqueue(command: NestedTaskEnqueueCommand) -> None:
     if not decision.accepted:
         if reservation_created:
             await execution.release_nested_wait.execute(parent_task_id=command.parent_task_id)
-        if decision.error == TASK_ADMISSION_CLOSED:
+        if decision.error in {TASK_ADMISSION_CLOSED, WORKER_DRAIN}:
             # A stale/unprepared command cannot become runnable. Acknowledge it after
             # recording the rejection, rather than replaying it after maintenance.
             await execution.fail_pending_execution.execute(

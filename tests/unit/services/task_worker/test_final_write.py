@@ -151,6 +151,19 @@ def test_rejected_success_rereads_the_stop_reason_and_becomes_cancelled(events):
     events.success.assert_not_awaited()
 
 
+def test_timeout_committed_during_success_write_reports_error(events):
+    facade = _Facade(stop_reasons=(None, TaskTerminationReason.TASK_TIMEOUT), finalize=(False, True))
+
+    result, _ = _persist(facade, TaskOutcome(OUTCOME_SUCCESS))
+
+    assert result is FinalWrite.WRITTEN
+    assert facade.calls[-1] == (
+        "finalize", {"status": "ERROR", "message": "Task terminated: TASK_TIMEOUT"}
+    )
+    events.error.assert_awaited_once()
+    events.canceled.assert_not_awaited()
+
+
 def test_rejected_success_without_a_stop_reason_is_not_writable(events):
     facade = _Facade(finalize=(False,))
 

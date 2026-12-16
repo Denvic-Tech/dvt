@@ -123,8 +123,28 @@ async def test_reconciler_retries_failed_task_and_finishes_on_success(
     finally:
         await admission(closed=False)
 
-    await manager.start_scheduled_run(project.id)
-    await manager.start_scheduled_run(project.id)
+    # Unlike maintenance, a worker drain must record the occurrence but defer
+    # its first attempt. The usual no-overlap rule still applies.
+    async with session_factory.begin() as session:
+        await session.execute(sa.text(
+            "UPDATE task_admission_control SET worker_operation_id=:operation WHERE singleton=1"
+        ), {"operation": operation_id})
+    try:
+        await manager.start_scheduled_run(project.id)
+        await manager.start_scheduled_run(project.id)
+        await manager.reconcile_once()
+        async with session_factory() as session:
+            pending = (await session.scalars(sa.select(ProjectScheduleRunRecord).where(
+                ProjectScheduleRunRecord.schedule_id == schedule.id
+            ))).one()
+            assert pending.status == ProjectScheduleRunStatus.PENDING
+            assert pending.attempt_number == 0
+        assert enqueue_calls == []
+    finally:
+        async with session_factory.begin() as session:
+            await session.execute(sa.text(
+                "UPDATE task_admission_control SET worker_operation_id=NULL WHERE singleton=1"
+            ))
     await manager.reconcile_once()
 
     async with session_factory() as session:

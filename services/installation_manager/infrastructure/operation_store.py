@@ -205,6 +205,12 @@ class OperationStore:
                 position INTEGER NOT NULL, step_id TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
                 PRIMARY KEY(root_id, position)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS deployment_changes (
+                id TEXT PRIMARY KEY, key_hash TEXT UNIQUE NOT NULL,
+                snapshot TEXT NOT NULL, finished_at TEXT
+            )""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_deployment_change
+                ON deployment_changes((1)) WHERE finished_at IS NULL""")
             db.execute("""CREATE TABLE IF NOT EXISTS operator_log (
                 cursor INTEGER PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES operations(id),
                 at TEXT NOT NULL, message TEXT NOT NULL
@@ -398,6 +404,76 @@ class OperationStore:
             raise ValueError("Expected a bounded opaque idempotency key")
         return hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
 
+    def deployment_lock(self):
+        return executor_lock(self._lock)
+
+    def deployment_pending(self) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT snapshot FROM deployment_changes WHERE finished_at IS NULL"
+            ).fetchone()
+            return row[0] if row else None
+
+    def deployment_replay(self, key: UUID) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT snapshot FROM deployment_changes WHERE key_hash=?",
+                (self._key_hash(str(key)),),
+            ).fetchone()
+            return row[0] if row else None
+
+    def deployment_history(self) -> list[str]:
+        with self._connect() as db:
+            return [row[0] for row in db.execute(
+                "SELECT snapshot FROM deployment_changes WHERE finished_at IS NOT NULL "
+                "ORDER BY rowid DESC LIMIT 100"
+            )]
+
+    def admit_deployment(self, operation_id: UUID, key: UUID, snapshot: str) -> None:
+        with self._connect(write=True) as db:
+            active = self._active(db) or db.execute(
+                "SELECT id FROM deployment_changes WHERE finished_at IS NULL"
+            ).fetchone()
+            if active:
+                raise OperationConflict(UUID(active["id"]))
+            db.execute(
+                "INSERT INTO deployment_changes (id,key_hash,snapshot) VALUES(?,?,?)",
+                (str(operation_id), self._key_hash(str(key)), snapshot),
+            )
+
+    def checkpoint_deployment(
+        self, operation_id: UUID, snapshot: str, *, finished: bool = False,
+        public_url: str | None = None,
+    ) -> None:
+        with self._connect(write=True) as db:
+            if not db.execute(
+                "UPDATE deployment_changes SET snapshot=?,finished_at=? "
+                "WHERE id=? AND finished_at IS NULL",
+                (snapshot, datetime.now(UTC).isoformat() if finished else None, str(operation_id)),
+            ).rowcount:
+                raise OwnershipConflict("The settings operation is no longer active")
+            if public_url is not None:
+                identity = replace(self._identity(db), public_url=public_url)
+                metadata = json.loads(_encode(identity))
+                metadata.pop("instance_id")
+                db.execute(
+                    "UPDATE identity SET metadata=? WHERE singleton=1", (json.dumps(metadata),)
+                )
+
+    def update_restore_origin(self, operation_id: UUID, public_url: str) -> None:
+        """Publish the verified direct URL only at the last, frozen restoration checkpoint."""
+        with self._connect(write=True) as db:
+            row = self._active(db)
+            if (
+                row is None or row["id"] != str(operation_id)
+                or _decode_operation(row).stage is not OperationStage.RESUMING
+            ):
+                raise OwnershipConflict("Recovery is not finalizing")
+            identity = replace(self._identity(db), public_url=public_url)
+            metadata = json.loads(_encode(identity))
+            metadata.pop("instance_id")
+            db.execute("UPDATE identity SET metadata=? WHERE singleton=1", (json.dumps(metadata),))
+
     def by_idempotency_key(self, key: str) -> Operation | None:
         with self._connect() as db:
             row = db.execute(
@@ -433,7 +509,9 @@ class OperationStore:
                 ):
                     raise OperationConflict(UUID(existing["id"]))
                 return _decode_operation(existing)
-            active = self._active(db)
+            active = self._active(db) or db.execute(
+                "SELECT id FROM deployment_changes WHERE finished_at IS NULL"
+            ).fetchone()
             if active is not None:
                 raise OperationConflict(UUID(active["id"]))
 

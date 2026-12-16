@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AppSettingDefinitionSchema(BaseModel):
@@ -28,6 +28,9 @@ class AppSettingDefinitionSchema(BaseModel):
     setup_label: str | None = None
     setup_type: str
     superadmin_only: bool
+    section: str = "general"
+    unit: str | None = None
+    keywords: list[str] = Field(default_factory=list)
 
 
 class AppSettingHistoryItemSchema(BaseModel):

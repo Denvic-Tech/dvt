@@ -15,6 +15,7 @@ import yaml
 from ..domain.operation_state import (
     FailureReason,
     InstanceIdentity,
+    OperationKind,
     OperationRequest,
     ReleasePin,
     _public_origin,
@@ -160,7 +161,8 @@ def effective_config(
         else saved_enabled or bool(saved_profiles)
     )
     try:
-        workers = request.task_workers_count or int(environment.get("DVT_TASK_WORKERS_COUNT", "1"))
+        fallback = "4" if request.kind is OperationKind.INSTALL else "1"
+        workers = request.task_workers_count or int(environment.get("DVT_TASK_WORKERS_COUNT", fallback))
         app_port = request.app_port or int(environment.get("DVT_EXTERNAL_PORT", "80"))
         if workers < 1 or not 1 <= app_port <= 65535:
             raise ValueError
@@ -305,10 +307,9 @@ def _check_binding_collisions(services: dict[str, Service]) -> None:
             continue
         if (
             left.address == right.address
-            or "::" in (left.address, right.address)
             or (
-                "0.0.0.0" in (left.address, right.address)
-                and not any(":" in binding.address for binding in (left, right))
+                ipaddress.ip_address(left.address).version == ipaddress.ip_address(right.address).version
+                and {left.address, right.address}.intersection({"0.0.0.0", "::"})
             )
         ):
             raise compose_error("Two Compose bindings compete for the same host port")
@@ -576,7 +577,19 @@ def compare_project(
                 "A running service image differs from the independently established source"
             )
         source_references[name] = expected_image
-        source.setdefault(name, []).append(_source_service(container))
+        service = _source_service(container)
+        if name == "proxy" and name in target and service.bindings != target[name].bindings:
+            # Legacy Docker input omits host_ip. Match both wildcard families only when
+            # Docker actually publishes them, never infer extra exposure from an empty IP.
+            actual = (container["NetworkSettings"].get("Ports") or {}).get("80/tcp")
+            if actual and len(service.bindings) == 1 and all(
+                not row["HostIp"] for row in container["HostConfig"]["PortBindings"].get("80/tcp", [])
+            ) and container["HostConfig"]["PortBindings"].get("80/tcp"):
+                service = replace(service, bindings=_bindings([
+                    {"host_ip": row["HostIp"], "published": row["HostPort"], "target": 80}
+                    for row in actual
+                ]))
+        source.setdefault(name, []).append(service)
     if observed is not None and set(source) != set(observed.images):
         raise incompatible("The expected running service set is incomplete or changed")
     if require_bootstrap_manager and "installation_manager" not in source_references:

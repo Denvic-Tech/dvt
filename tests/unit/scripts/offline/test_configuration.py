@@ -87,6 +87,7 @@ def test_update_keeps_data_identity_settings_and_legacy_signing_secrets(tmp_path
 def test_repeat_install_does_not_rotate_persisted_keys(tmp_path):
     offline.prepare_configuration(tmp_path, mode="install", version="1.22.0", host_dir="/dvt")
     before = domain.parse_env_file((tmp_path / ".env").read_text(encoding="utf-8"))
+    assert before["DVT_TASK_WORKERS_COUNT"] == "4"
     identity = (tmp_path / "installation/instance_id").read_text()
     offline.prepare_configuration(tmp_path, mode="install", version="1.23.0", host_dir="/dvt")
     after = domain.parse_env_file((tmp_path / ".env").read_text(encoding="utf-8"))

@@ -24,6 +24,7 @@ class TaskSource(StrEnum):
 class TaskTerminationReason(StrEnum):
     USER_STOP = "USER_STOP"
     USER_HARD_STOP = "USER_HARD_STOP"
+    TASK_TIMEOUT = "TASK_TIMEOUT"
     OOM_GUARD = "OOM_GUARD"
     WORKER_LOST = "WORKER_LOST"
     NESTED_WAIT_CAPACITY_LOST = "NESTED_WAIT_CAPACITY_LOST"
@@ -66,6 +67,7 @@ CANCELLABLE_ACTIVE_STATUSES = frozenset({
     TaskExecutionStatus.CANCEL_REQUESTED,
 })
 RECONCILIATION_TERMINATION_REASONS = frozenset({
+    TaskTerminationReason.TASK_TIMEOUT,
     TaskTerminationReason.USER_STOP,
     TaskTerminationReason.USER_HARD_STOP,
     TaskTerminationReason.OOM_GUARD,

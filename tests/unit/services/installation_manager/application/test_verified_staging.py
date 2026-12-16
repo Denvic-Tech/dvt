@@ -601,15 +601,59 @@ def test_local_manager_oci_index_from_preparation_to_database_start(
         assert failure.checkpoint.reason is FailureReason.INVALID_PACKAGE
 
 
-def test_signed_staging_accepts_worker_count_above_manifest_limit(setup):
+def test_signed_update_preserves_confirmed_proxy_and_worker_settings(setup, monkeypatch):
+    service, _, _, pin = setup
+    saved = {
+        "version": 1,
+        "revision": str(uuid4()),
+        "config": {
+            "network": {
+                "bindings": [
+                    {"address": "127.0.0.1", "port": APP_PORT},
+                    {"address": "::1", "port": APP_PORT},
+                ],
+                "public_urls": ["http://example.test"],
+            },
+            "workers": {"count": 2, "memory_mib": 128, "cpu_limit": 0.5},
+        },
+    }
+    monkeypatch.setattr(verified_staging, "committed_settings", lambda _: saved)
+    config_id = save_config(service.store, {
+        "DVT_PUBLIC_URL": "http://example.test", "DVT_EXTERNAL_PORT": str(APP_PORT),
+        "DVT_TASK_WORKERS_COUNT": "2", "DVT_AI_MCP_ENABLED": "true",
+        "DVT_AI_MCP_INTERNAL_SECRET": TEST_SECRET, "COMPOSE_PROFILES": "ai-mcp",
+        "CELERY_WORKER_MAX_TASKS_PER_CHILD": "7",
+    })
+    runtime = set(CORE) - {"migrate"}
+    proxy = _container("proxy")
+    proxy["HostConfig"]["PortBindings"]["80/tcp"].append({
+        "HostIp": "::1", "HostPort": str(APP_PORT),
+    })
+    service.docker.running = [proxy, _container("task-worker")] + [
+        _container(name) for name in sorted(runtime - {"proxy"})
+    ]
+    applied = ReleasePin("old", digest_of(b"older manifest"))
+    observed = ObservedRelease(
+        version="1.23.0", revision="0068", pin=applied, images=dict.fromkeys(runtime, SOURCE_IMAGE)
+    )
+    operation = _admit(service, config_id, pin, OperationKind.UPDATE)
+    prepared = service.prepare(operation.id, MANIFEST_URL, observed=observed, applied=applied)
+    plan = json.loads((prepared.compose_path.parent / "plan.json").read_bytes())
+    assert plan["deployment_settings"] == saved
+    assert prepared.environment["DVT_TASK_WORKERS_COUNT"] == "2"
+    assert prepared.environment["CELERY_WORKER_MAX_TASKS_PER_CHILD"] == "7"
+
+
+@pytest.mark.parametrize(("requested", "effective"), [(None, 4), (1, 1), (2, 2), (65, 65)])
+def test_signed_staging_worker_count(setup, requested, effective):
     service, config_id, _, pin = setup
-    request = OperationRequest(OperationKind.INSTALL, pin, config_id=config_id, task_workers_count=65)
+    request = OperationRequest(OperationKind.INSTALL, pin, config_id=config_id, task_workers_count=requested)
     operation = service.store.admit(request, idempotency_key=str(uuid4()))
     service.docker.running = [_container("installation_manager")]
 
     result = service.prepare(operation.id, MANIFEST_URL, bootstrap_image=SOURCE_IMAGE)
 
-    assert result.environment["DVT_TASK_WORKERS_COUNT"] == "65"
+    assert result.environment["DVT_TASK_WORKERS_COUNT"] == str(effective)
     assert service.store.get(operation.id).stage is OperationStage.PREPARED
 
 

@@ -25,6 +25,7 @@ from sqlmodel import Session, SQLModel, select
 
 from src.enums import DVTDefaultRoles, ExtensionDepsStatus
 from src.models import OrganizationRecord
+from src.modules.app_settings.infra.db_models import AppSettingValueRecord
 from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.types import TaskExecutionStatus
@@ -776,7 +777,9 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         for suffix in ("a", "b", "c"):
             task_id = f"recycled-{suffix}-{uuid4().hex[:6]}"
             _dispatch_sleep(task_id, seconds=1)
-            assert _wait_task_status(engine=test_engine, task_id=task_id) == TaskExecutionStatus.SUCCESS
+            status = _wait_task_status(engine=test_engine, task_id=task_id)
+            with Session(test_engine) as session:
+                assert status == TaskExecutionStatus.SUCCESS, session.get(TaskRecord, task_id).message
             recycled_pids.append(_wait_pid(task_id))
         assert len(set(recycled_pids)) == len(recycled_pids)
         assert not list(Path(worker_tmp).rglob("*.partd"))
@@ -857,6 +860,29 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         assert _wait_task_status(engine=test_engine, task_id=first) == TaskExecutionStatus.SUCCESS
         assert _wait_task_status(engine=test_engine, task_id=second) == TaskExecutionStatus.SUCCESS
 
+        # Changing the policy must not extend a task's captured deadline or
+        # apply it to the next child after the limit has been cleared.
+        timeout_id = f"timeout-{uuid4().hex[:6]}"
+        key = "runtime.max_task_duration_sec"
+        with Session(test_engine) as session:
+            session.add(AppSettingValueRecord(key=key, value="1"))
+            session.commit()
+        _dispatch_sleep(timeout_id, seconds=3, two_nodes=True)
+        running = _wait_task_in_status(
+            engine=test_engine, task_id=timeout_id, expected=TaskExecutionStatus.RUNNING,
+        )
+        assert (running.deadline_at - running.started_at).total_seconds() == 1
+        with Session(test_engine) as session:
+            session.delete(session.exec(
+                select(AppSettingValueRecord).where(AppSettingValueRecord.key == key)
+            ).one())
+            session.commit()
+        assert _wait_task_status(engine=test_engine, task_id=timeout_id) == TaskExecutionStatus.ERROR
+        with Session(test_engine) as session:
+            row = session.get(TaskRecord, timeout_id)
+            assert row.termination_reason == "TASK_TIMEOUT"
+            assert row.message == "Task terminated: TASK_TIMEOUT"
+
         # Cooperative STOP: current node completes, next node must never start.
         stopped_id = f"cooperative-stop-{uuid4().hex[:6]}"
         stop_log_offset = os.path.getsize(worker_log_path)
@@ -865,6 +891,7 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         time.sleep(0.3)
         with Session(test_engine) as session:
             row = session.exec(select(TaskRecord).where(TaskRecord.task_id == stopped_id)).one()
+            assert row.deadline_at is None
             row.status = TaskExecutionStatus.CANCEL_REQUESTED
             row.termination_reason = "USER_STOP"
             session.add(row)

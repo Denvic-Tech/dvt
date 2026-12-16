@@ -6,14 +6,14 @@ from httpx import ASGITransport, AsyncClient
 
 from services.gateway.routes.app_settings.main_router import router as app_settings_router
 
-from src.modules.user.infra.fastapi.dependencies import get_user_admin_access_only
+from src.modules.user.infra.fastapi.dependencies import get_user_superadmin_access_only
 
 
 @pytest.fixture
 async def client():
     app = FastAPI()
     app.include_router(app_settings_router, prefix="/api")
-    app.dependency_overrides[get_user_admin_access_only] = lambda: None
+    app.dependency_overrides[get_user_superadmin_access_only] = lambda: None
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

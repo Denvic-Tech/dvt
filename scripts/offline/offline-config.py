@@ -53,7 +53,8 @@ def prepare_configuration(
         ),
         external_port=external_port or existing.get("DVT_EXTERNAL_PORT") or "80",
         task_workers_count=(
-            workers if workers is not None else int(existing.get("DVT_TASK_WORKERS_COUNT") or "1")
+            workers if workers is not None
+            else int(existing.get("DVT_TASK_WORKERS_COUNT") or ("1" if existing else "4"))
         ),
     )
     if cfg.task_workers_count < 1 or not 1 <= int(cfg.external_port) <= 65535:

@@ -189,7 +189,11 @@ async def test_reconcile_cancel_requested_marks_error_for_oom_guard(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_user_stop_escalates_then_finishes_cancelled_without_worker_lost(monkeypatch):
+@pytest.mark.parametrize(("reason", "status"), [
+    (TaskTerminationReason.USER_STOP, TaskExecutionStatus.CANCELLED),
+    (TaskTerminationReason.TASK_TIMEOUT, TaskExecutionStatus.ERROR),
+])
+async def test_cooperative_stop_escalates_with_original_reason(monkeypatch, reason, status):
     registry = TaskExecutionRegistry()
     scheduler = _FakeScheduler()
     supervisor = TaskExecutionSupervisor(
@@ -203,7 +207,7 @@ async def test_user_stop_escalates_then_finishes_cancelled_without_worker_lost(m
         project_id="project-1",
         mode=PipelineExecutionMode.FULL,
         assigned_worker_id="worker-1",
-        termination_reason=TaskTerminationReason.USER_STOP.value,
+        termination_reason=reason,
         updated_at=datetime.now(tz=UTC) - timedelta(seconds=30),
     )
 
@@ -218,8 +222,39 @@ async def test_user_stop_escalates_then_finishes_cancelled_without_worker_lost(m
 
     assert scheduler.terminate_calls == ["task-stop"]
     _, kwargs = finalize_mock.await_args
-    assert kwargs["status"] == TaskExecutionStatus.CANCELLED
-    assert kwargs["termination_reason"] == TaskTerminationReason.USER_STOP.value
+    assert kwargs["status"] == status
+    assert kwargs["termination_reason"] == reason
+
+
+@pytest.mark.asyncio
+async def test_restart_enforces_persisted_deadlines_before_first_telemetry(monkeypatch):
+    scheduler = _FakeScheduler()
+    scheduler.request_task_stop = AsyncMock()
+    supervisor = TaskExecutionSupervisor(
+        registry=TaskExecutionRegistry(), scheduler=scheduler,
+        heartbeat_health=lambda: HeartbeatListenerHealth(None, None),
+    )
+    now = datetime.now(UTC)
+    active = [
+        SimpleNamespace(task_id=name, assigned_worker_id=name, deadline_at=deadline)
+        for name, deadline in [
+            ("expired", now - timedelta(seconds=1)),
+            ("running", now + timedelta(seconds=60)),
+            ("unlimited", None),
+        ]
+    ]
+    facade = SimpleNamespace(
+        list_worker_owned_active=SimpleNamespace(execute=AsyncMock(return_value=active))
+    )
+    monkeypatch.setattr(
+        "services.orchestrator.execution_supervisor.build_task_execution_facade",
+        lambda **_kwargs: facade,
+    )
+    await supervisor._reconcile_stale_executions()
+    scheduler.request_task_stop.assert_awaited_once_with(
+        task_id="expired", reason=TaskTerminationReason.TASK_TIMEOUT
+    )
+    assert scheduler.terminate_calls == []
 
 
 @pytest.mark.asyncio
@@ -322,6 +357,7 @@ async def test_stale_telemetry_alone_does_not_infer_child_loss_without_worker_lo
         mode=PipelineExecutionMode.FULL.value,
         status=TaskExecutionStatus.RUNNING.value,
         assigned_worker_id="worker-live",
+        deadline_at=None,
         termination_reason=None,
     )
     finalize = AsyncMock(return_value=task)
@@ -366,6 +402,7 @@ async def test_worker_dies_after_claim_before_first_telemetry(monkeypatch):
         mode=PipelineExecutionMode.FULL.value,
         status=TaskExecutionStatus.STARTED.value,
         assigned_worker_id="worker-dead",
+        deadline_at=None,
         termination_reason=None,
     )
     finalize = AsyncMock(return_value=task)
@@ -413,6 +450,7 @@ async def test_orchestrator_restart_empty_registry_recovers_running_dead_worker(
         mode=PipelineExecutionMode.FULL.value,
         status=TaskExecutionStatus.RUNNING.value,
         assigned_worker_id="worker-missing",
+        deadline_at=None,
         termination_reason=None,
     )
     finalize = AsyncMock(return_value=task)
@@ -580,6 +618,7 @@ async def test_worker_loss_is_not_declared_while_heartbeat_listener_is_not_heari
         mode=PipelineExecutionMode.FULL.value,
         status=TaskExecutionStatus.RUNNING.value,
         assigned_worker_id="worker-silent",
+        deadline_at=None,
         termination_reason=None,
     )
     finalize = AsyncMock(return_value=task)
@@ -617,7 +656,7 @@ async def test_alive_worker_is_still_marked_busy_while_listener_is_not_hearing(m
         scheduler=scheduler,
         heartbeat_health=lambda: HeartbeatListenerHealth(None, None),
     )
-    task = SimpleNamespace(task_id="task-live", assigned_worker_id="worker-live")
+    task = SimpleNamespace(task_id="task-live", assigned_worker_id="worker-live", deadline_at=None)
     facade = SimpleNamespace(
         list_worker_owned_active=SimpleNamespace(execute=AsyncMock(return_value=(task,))),
         finalize_reconciled=SimpleNamespace(execute=AsyncMock()),
