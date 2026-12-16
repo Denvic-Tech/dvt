@@ -1007,6 +1007,46 @@ async def test_pipeline_processor_executes_only_target_subgraph_in_metadata_mode
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [PipelineExecutionMode.FULL, PipelineExecutionMode.METADATA_ONLY])
+async def test_inactive_expression_is_ignored_by_execution_and_cache_keys(monkeypatch, mode):
+    from unittest.mock import AsyncMock
+
+    _register_nodes(SimpleInputNode)
+    # A disabled input keeps its expression in the graph and uses the node default.
+    monkeypatch.setattr(SimpleInputNode, "runtime_inputs", staticmethod(lambda inputs: {}), raising=False)
+    inactive = NodeInputConstantValue(
+        value={"__dvt_type": "expr", "value": "1 / 0", "expression_kind": "single"},
+    )
+    task = TaskInternal(
+        project_id="project",
+        task_id="task",
+        user_id="user",
+        pipeline={
+            "source": NodeData(name="SimpleInputNode", inputs={"value_in": inactive}),
+            "changed": NodeData(name="SimpleInputNode", inputs={}),
+        },
+        metadata_changed_node_ids=["changed"],
+        mode=mode,
+        project_settings=ProjectSettings(store_enabled=False, ttl_time=600, workers_count=1),
+        project_variables=ProjectVariables(variables={}),
+        license_type="000",
+    )
+    store = AsyncMock()
+    store.get.return_value = None
+    processor = PipelineProcessor(task=task, metadata_store=store, metadata_index_store=AsyncMock())
+    result = await processor.process()
+
+    assert result.success, result.error_message
+    assert processor.nodes_outputs["source"]["value_out"].value == "Processed: test"
+    assert task.pipeline["source"].inputs["value_in"] == inactive
+    if mode == PipelineExecutionMode.METADATA_ONLY:
+        active_key = create_node_inputs_fingerprint(
+            node_class=SimpleInputNode, parent_hashes={}, constant_inputs={},
+        )
+        store.get.assert_any_await(active_key)
+
+
+@pytest.mark.asyncio
 async def test_pipeline_processor_resolves_project_variable_constant_inputs():
     from src.nodes.testing.simple_input import SimpleInputNode
 

@@ -14,6 +14,7 @@ from src.node_dsl.core.input_values import (
     NodeInputConstantValue,
     NodeInputExpressionValue,
     NodeInputLinkValue,
+    NodeRuntimeInputValues,
     iter_node_input_link_values,
     parse_node_input_value,
     resolve_node_input_value,
@@ -281,6 +282,15 @@ def collect_variable_source_node_ids(
     return source_node_ids
 
 
+def select_runtime_inputs(
+        node_class: type | None,
+        inputs: NodeRuntimeInputValues,
+) -> NodeRuntimeInputValues:
+    """Use the same active inputs for argument resolution and cache fingerprints."""
+    selector = getattr(node_class, "runtime_inputs", None)
+    return inputs if selector is None else selector(inputs)
+
+
 def build_node_kwargs(
         node_id: str,
         node_def: "NodeDefinition",
@@ -293,9 +303,9 @@ def build_node_kwargs(
     """
     Подготавливает входные данные для узла, используя информацию о выходах других узлов.
     """
-    input_selector = getattr(node_class, "runtime_inputs", None)
-    if input_selector is not None:
-        node_data = node_data.model_copy(update={"inputs": input_selector(node_data.inputs)})
+    inputs = select_runtime_inputs(node_class, node_data.inputs)
+    if inputs is not node_data.inputs:
+        node_data = node_data.model_copy(update={"inputs": inputs})
     node_kwargs: dict[str, Any] = {}
     deferred_sql_templates: list[tuple[str, NodeInputExpressionValue, Any]] = []
     allow_unresolved = execution_mode == PipelineExecutionMode.METADATA_ONLY
