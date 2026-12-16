@@ -300,6 +300,22 @@ def test_filter_treats_empty_string_token_as_literal_empty_string() -> None:
     assert result["name"].tolist() == ["A", "C"]
 
 
+def test_empty_string_comparison_preserves_row_ids_with_sparse_arrow_nulls() -> None:
+    # Each partition has a sparse null bitmap, as on a joined OData string column.
+    values = ["A", "", None, "", "B", ""] * 2
+    df = pd.DataFrame(
+        {"row_id": range(len(values)), "sku": pd.Series(values, dtype="string[pyarrow]")}
+    )
+    node = _build_node(
+        df,
+        _condition(_column("sku"), "==", _literal(EMPTY_STRING_VALUE)),
+    )
+    node.process()
+
+    assert node.output.compute()["row_id"].tolist() == [1, 3, 5, 7, 9, 11]
+    assert node.inverted_output.compute()["row_id"].tolist() == [0, 2, 4, 6, 8, 10]
+
+
 def test_filter_treats_empty_string_token_inside_isin_list() -> None:
     df = pd.DataFrame(
         {
