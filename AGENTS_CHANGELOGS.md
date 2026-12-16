@@ -3982,3 +3982,6 @@
 ### 2026-12-14 10:29:00
 - Add superadmin Gateway operations and a recoverable Installation Manager workflow for changing proxy bindings and worker count, CPU and memory limits. Verify the installed revision, wait for active work when needed and roll back unconfirmed access after 120 seconds.
 - Carry confirmed settings through signed upgrades and backup recovery. Require explicit remapping for missing host IPs. Default new installations to four workers and retain environment-only process recycling. Document the operator flow and update the DVT UI submodule.
+
+### 2026-12-16 05:08:38
+- Replace the fixed MCP tool count with registry and backward compatibility checks, and verify that revoking an active token blocks the next request.
