@@ -104,7 +104,7 @@ async def test_create_db_connection_without_required_fields(
         "/api/public/db-connections",
         json={"properties": {"host": "localhost"}},
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 @pytest.mark.asyncio

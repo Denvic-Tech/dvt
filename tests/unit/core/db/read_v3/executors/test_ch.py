@@ -3,11 +3,13 @@ from __future__ import annotations
 import threading
 from decimal import Decimal
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pyarrow as pa
 import pytest
 import sqlalchemy as sa
+from clickhouse_connect.driver.query import QueryContext
 
 from core.db.read_v3.errors import ReadV3ExecutionError
 from core.db.read_v3.executors import ch as ch_executor
@@ -28,21 +30,24 @@ from core.db.read_v3.models import (
 )
 from core.db.read_v3.resolver import resolve_executor
 
-_UTC_CLIENT = SimpleNamespace(
-    server_tz=SimpleNamespace(zone="UTC"), apply_server_timezone=True, utc_tz_aware=False
-)
-_MOSCOW_CLIENT = SimpleNamespace(
-    server_tz=SimpleNamespace(zone="Europe/Moscow"), apply_server_timezone=True, utc_tz_aware=False
-)
+
+def _client_timezone(name):
+    return SimpleNamespace(
+        create_query_context=lambda **kwargs: QueryContext(
+            server_tz=ZoneInfo(name), apply_server_tz=True, **kwargs
+        )
+    )
+
+
+_UTC_CLIENT = _client_timezone("UTC")
+_MOSCOW_CLIENT = _client_timezone("Europe/Moscow")
 
 
 class _FakeClient:
     def __init__(self, arrow_table: pa.Table | None = None, df: pd.DataFrame | None = None):
         self.arrow_table = arrow_table
         self.df = df
-        self.server_tz = SimpleNamespace(zone="UTC")
-        self.apply_server_timezone = True
-        self.utc_tz_aware = False
+        self.create_query_context = _UTC_CLIENT.create_query_context
         self.calls: list[tuple[str, str]] = []
         self.closed = False
 
@@ -264,11 +269,11 @@ def test_arrow_table_converts_to_query_df_dtypes_and_values() -> None:
         "n_b": "object",
         "s": "string",
         "lc_s": "string",
-        "d": "datetime64[ns]",
-        "d32": "datetime64[ns]",
-        "dt": "datetime64[ns]",
-        "dt_tokyo": "datetime64[ns, Asia/Tokyo]",
-        "dt64_msk": "datetime64[ns, Europe/Moscow]",
+        "d": "datetime64[s]",
+        "d32": "datetime64[s]",
+        "dt": "datetime64[s]",
+        "dt_tokyo": "datetime64[s, Asia/Tokyo]",
+        "dt64_msk": "datetime64[ms, Europe/Moscow]",
         "dec": "object",
         "__dvt_partition_bucket": "uint8",
     }
@@ -303,7 +308,7 @@ def test_datetime_without_column_timezone_uses_client_server_timezone() -> None:
 
     moscow = _arrow_table_to_pandas(table, spec, _MOSCOW_CLIENT)["dt"]
 
-    assert str(moscow.dtype) == "datetime64[ns, Europe/Moscow]"
+    assert str(moscow.dtype) == "datetime64[s, Europe/Moscow]"
     assert moscow.tolist() == [pd.Timestamp("1970-01-01 03:00:00", tz="Europe/Moscow")]
 
 

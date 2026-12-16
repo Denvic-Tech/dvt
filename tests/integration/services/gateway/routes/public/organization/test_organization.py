@@ -51,11 +51,11 @@ async def created_admin_user(auth_client: httpx.AsyncClient) -> Generator[dict, 
         "organization_id": org_id,
     }
 
-    create_response = await auth_client.post("/api/admin/users", json=admin_data)
+    create_response = await auth_client.post("/api/public/admin/users", json=admin_data)
     assert create_response.status_code == 200, f"Failed to create admin: {create_response.text}"
 
     # Получаем созданного админа
-    users_response = await auth_client.get("/api/admin/users")
+    users_response = await auth_client.get("/api/public/admin/users")
     users = users_response.json()
     created_admin = next(u for u in users if u["email"] == admin_data["email"])
 
@@ -65,60 +65,32 @@ async def created_admin_user(auth_client: httpx.AsyncClient) -> Generator[dict, 
     }
 
     # Удаляем админа
-    await auth_client.delete(f"/api/admin/users/{created_admin['id']}")
+    await auth_client.delete(f"/api/public/admin/users/{created_admin['id']}")
 
 
 @pytest.fixture
 async def admin_auth_client(
         gateway_live_base_url: str,
-        auth_client: httpx.AsyncClient,
+        created_admin_user: dict,
 ) -> Generator[httpx.AsyncClient, Any, None]:
     """Создает HTTP клиент с авторизацией обычного админа."""
-    # Создаем админа через суперадминский клиент
-    org_response = await auth_client.get("/api/public/organizations")
-    orgs = org_response.json()
-    org_id = orgs[0]["id"]
-
-    admin_email = f"admin_{uuid4().hex[:8]}@example.com"
-    admin_password = "AdminPassword123"
-
-    admin_data = {
-        "email": admin_email,
-        "user_name": f"admin_{uuid4().hex[:8]}",
-        "password": admin_password,
-        "role": DVTDefaultRoles.ADMIN.value,
-        "organization_id": org_id,
-    }
-
-    create_response = await auth_client.post("/api/admin/users", json=admin_data)
-    assert create_response.status_code == 200
-
-    # Получаем ID админа для последующего удаления
-    users_response = await auth_client.get("/api/admin/users")
-    users = users_response.json()
-    created_admin = next(u for u in users if u["email"] == admin_email)
-    admin_id = created_admin["id"]
-
-    # Создаем клиент для админа
     async with httpx.AsyncClient(base_url=gateway_live_base_url, timeout=30.0) as client:
-        login_data = {
+        login = await client.post("/api/auth/sign-in", json={
             "auth_provider": "email",
-            "email": admin_email,
-            "password": admin_password,
-        }
-
-        response = await client.post("/api/auth/sign-in", json=login_data)
-        assert response.status_code == 200, f"Admin login failed: {response.text}"
-
-        client.cookies.update(response.cookies)
-        response_data = response.json()
-        if "access_token" in response_data:
-            client.headers["Authorization"] = f"Bearer {response_data['access_token']}"
-
+            "email": created_admin_user["email"],
+            "password": created_admin_user["password"],
+        })
+        login.raise_for_status()
+        response = await client.post("/api/auth/api-tokens", json={
+            "name": "organization-access-test",
+            "expires_at": None,
+            "whitelisted_ip_addresses": None,
+            "description": "Integration test",
+        })
+        response.raise_for_status()
+        client.headers["X-API-Key"] = response.json()["data"]["token"]
+        assert (await client.get("/api/public/organizations")).status_code == 200
         yield client
-
-    # Удаляем админа
-    await auth_client.delete(f"/api/admin/users/{admin_id}")
 
 
 class TestOrganizationRoutes:
@@ -299,7 +271,6 @@ class TestOrganizationRoutesAccessControl:
             response = await gateway_live_unauthenticated_client.get(url)
             assert response.status_code in [401, 403]
 
-    @pytest.mark.skip("Может создать организацию")
     async def test_admin_cannot_create_organization(
             self,
             admin_auth_client: httpx.AsyncClient,
@@ -311,7 +282,7 @@ class TestOrganizationRoutesAccessControl:
         }
 
         response = await admin_auth_client.post("/api/public/organizations", json=org_data)
-        assert response.status_code in [401, 403]
+        assert response.status_code == 403
 
 
 class TestOrganizationRoutesEdgeCases:
@@ -335,19 +306,31 @@ class TestOrganizationRoutesEdgeCases:
 
         await auth_client.delete(f"/api/public/organizations/{data['id']}")
 
-    @pytest.mark.skip(reason="Бэкенд не валидирует пустое имя (возвращает 200)")
+    @pytest.mark.parametrize("name", ["", "   "])
     async def test_create_organization_empty_name(
             self,
+            name: str,
             auth_client: httpx.AsyncClient,
     ):
         """Тест создания организации с пустым именем (должен быть 422)."""
         org_data = {
-            "name": "",
+            "name": name,
             "is_active": True,
         }
 
         response = await auth_client.post("/api/public/organizations", json=org_data)
         assert response.status_code == 422
+
+    async def test_update_organization_trims_and_rejects_blank_names(
+        self, auth_client: httpx.AsyncClient, created_organization: dict,
+    ):
+        url = f"/api/public/organizations/{created_organization['id']}"
+        for name in ("", "   ", None):
+            response = await auth_client.patch(url, json={"name": name})
+            assert response.status_code == 422
+        response = await auth_client.patch(url, json={"name": "  Renamed  "})
+        assert response.status_code == 200
+        assert response.json()["name"] == "Renamed"
 
     async def test_update_organization_partial_data(
             self,

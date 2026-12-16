@@ -14,7 +14,7 @@ from services.gateway.lifespan import carry_over_ai_mcp_switch
 from src.enums import DVTDefaultRoles
 from src.modules.app_settings.public import helpers
 from src.modules.user.infra.db_models import UserRecord
-from src.modules.user.infra.fastapi.dependencies import get_user_admin_access_only
+from src.modules.user.infra.fastapi.dependencies import usrak_get_user_access_only
 
 import config
 
@@ -76,7 +76,7 @@ async def test_a_superadmin_flips_a_guarded_route_through_the_settings_api(
         return settings.ai_mcp
 
     monkeypatch.setattr(ai_mcp_deps, "read_ai_mcp_settings", read_through_the_test_session)
-    gateway_app.dependency_overrides[get_user_admin_access_only] = lambda: superadmin
+    gateway_app.dependency_overrides[usrak_get_user_access_only] = lambda: superadmin
     tokens = f"{router_prefix}/mcp-tokens"
     switch = f"{router_prefix}/app-settings/ai_mcp.enabled"
     try:
@@ -90,4 +90,4 @@ async def test_a_superadmin_flips_a_guarded_route_through_the_settings_api(
         assert (await gateway_client.post(switch, json=False)).status_code == 201
         assert (await gateway_client.get(tokens)).status_code == 503
     finally:
-        gateway_app.dependency_overrides.pop(get_user_admin_access_only, None)
+        gateway_app.dependency_overrides.pop(usrak_get_user_access_only, None)

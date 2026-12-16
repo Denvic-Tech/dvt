@@ -91,6 +91,10 @@ class InstallationManagerClient:
         return response
 
     async def get_current_job_summary(self) -> UpdateJobSummary:
+        # An explicitly empty manager URL opts out of polling in installations
+        # without that service. Keep normal scheduler and worker readiness checks.
+        if not self._base_url and not self._operator_journal:
+            raise InstallationManagerNoJob
         response = await self.request(
             "GET",
             "/api/operator/update-summary" if self._operator_journal else "/api/jobs/current/summary",

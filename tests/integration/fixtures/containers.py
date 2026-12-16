@@ -5,18 +5,19 @@ from typing import Any, Generator
 from uuid import uuid4
 
 import pytest
-from testcontainers.clickhouse import ClickHouseContainer
+from testcontainers.community.clickhouse import ClickHouseContainer
+from testcontainers.community.kafka import KafkaContainer
+from testcontainers.community.minio import MinioContainer
+from testcontainers.community.mongodb import MongoDbContainer
+from testcontainers.community.mssql import SqlServerContainer
+from testcontainers.community.mysql import MySqlContainer
+from testcontainers.community.oracle import OracleDbContainer
+from testcontainers.community.postgres import PostgresContainer
+from testcontainers.community.redis import RedisContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.image import DockerImage
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 from testcontainers.core.waiting_utils import WaitStrategy, WaitStrategyTarget
-from testcontainers.kafka import KafkaContainer
-from testcontainers.minio import MinioContainer
-from testcontainers.mongodb import MongoDbContainer
-from testcontainers.mssql import SqlServerContainer
-from testcontainers.mysql import MySqlContainer
-from testcontainers.oracle import OracleDbContainer
-from testcontainers.postgres import PostgresContainer
-from testcontainers.redis import RedisContainer
 
 CONTAINERS_TIMEOUT = 300
 _MINIO_IMAGE = "ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z"
@@ -184,12 +185,20 @@ def ftp_container() -> Generator[DockerContainer, Any, None]:
             yield ftp
 
 
+class _OracleContainer(OracleDbContainer):
+    # The community helper still calls the deprecated wait_for_logs predicate.
+    def _connect(self) -> None:
+        LogMessageWaitStrategy("DATABASE IS READY TO USE!").with_startup_timeout(
+            CONTAINERS_TIMEOUT
+        ).wait_until_ready(self)
+
+
 @pytest.fixture(scope="session")
 def oracle_container() -> Generator[OracleDbContainer, Any, None]:
     """
     Oracle test container
     """
-    with OracleDbContainer(
+    with _OracleContainer(
             "gvenzl/oracle-free:23-slim-faststart",
             docker_client_kw={"timeout": CONTAINERS_TIMEOUT}
     ) as oracle:

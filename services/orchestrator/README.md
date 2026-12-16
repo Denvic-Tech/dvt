@@ -66,12 +66,8 @@ uv run --no-sync python -m scripts.services.run_orchestrator
 
 ## Docker
 
-В директории сервиса есть Dockerfiles:
-
-- `services/orchestrator/docker/dev.Dockerfile`
-- `services/orchestrator/docker/prod.Dockerfile`
-
-Оба запускают gRPC сервер и используют переменные
+Файл `services/orchestrator/docker/Dockerfile` содержит этапы `development` и
+`production`. Оба запускают gRPC-сервер и используют переменные
 `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT`.
 
 ## Связанные сервисы

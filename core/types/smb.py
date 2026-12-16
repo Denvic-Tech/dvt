@@ -11,9 +11,6 @@ class SMBNodeBase(BaseModel):
     name: str = Field(..., description="Имя узла (название файла или папки)")
     path: str = Field(..., description="Полный путь к узлу внутри SMB share")
 
-    class Config:
-        discriminator = "type"
-
 
 class SMBFile(SMBNodeBase):
     """Модель файла на SMB share."""

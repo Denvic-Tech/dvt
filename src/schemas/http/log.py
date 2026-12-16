@@ -1,7 +1,7 @@
 from typing import Optional
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LogEntrySchema(BaseModel):
@@ -19,8 +19,7 @@ class LogEntrySchema(BaseModel):
     function: Optional[str] = Field(None, description="Функция")
     line: Optional[int] = Field(None, description="Номер строки")
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LogEntriesPageSchema(BaseModel):

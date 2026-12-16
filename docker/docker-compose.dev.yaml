@@ -19,7 +19,7 @@ services:
     volumes:
       - ${PG_DATA_VOLUME_PATH:-pg-data}:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\"" ]
+      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\"" ]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -71,11 +71,11 @@ services:
 
   orchestrator:
     <<: *default-logging
-    image: dvt/orchestrator-dev:latest
+    image: dvt/orchestrator-dev:${DVT_BUILD_TAG:-latest}
     init: true
     build:
       context: .
-      dockerfile: services/orchestrator/docker/dev.Dockerfile
+      dockerfile: services/orchestrator/docker/Dockerfile
       additional_contexts:
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
@@ -114,14 +114,14 @@ services:
 
   task-worker:
     <<: *default-logging
-    image: dvt/task-worker-dev:latest
+    image: dvt/task-worker-dev:${DVT_BUILD_TAG:-latest}
     deploy:
       replicas: ${DVT_TASK_WORKERS_COUNT:-4}
     init: true
     stop_grace_period: 90s
     build:
       context: .
-      dockerfile: services/task_worker/docker/dev.Dockerfile
+      dockerfile: services/task_worker/docker/Dockerfile
       additional_contexts:
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_odbc_image: "service:base-odbc"
@@ -173,11 +173,11 @@ services:
 
   project-scheduler:
     <<: *default-logging
-    image: dvt/project-scheduler-dev:latest
+    image: dvt/project-scheduler-dev:${DVT_BUILD_TAG:-latest}
     init: true
     build:
       context: .
-      dockerfile: services/project_scheduler/docker/dev.Dockerfile
+      dockerfile: services/project_scheduler/docker/Dockerfile
       additional_contexts:
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
@@ -228,7 +228,7 @@ services:
       UPDATE_SERVICE_TARGET_SERVICES: orchestrator;task-worker;project-scheduler;gateway;ui;proxy
       UPDATE_SERVICE_MODE: build
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-visual_transformer}
-      CONTAINER_REGISTRY_URL: ${CONTAINER_REGISTRY_URL}
+      CONTAINER_REGISTRY_URL: ${CONTAINER_REGISTRY_URL:-}
       DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
       DOCKER_BUILDKIT: 1
       COMPOSE_DOCKER_CLI_BUILD: 1
@@ -249,7 +249,7 @@ services:
 
   migrate:
     <<: *default-logging
-    image: dvt/gateway-dev:latest
+    image: dvt/gateway-dev:${DVT_BUILD_TAG:-latest}
     pull_policy: never
     command: [ "python3", "-m", "services.gateway.migrate" ]
     env_file: .env
@@ -271,10 +271,10 @@ services:
 
   gateway:
     <<: *default-logging
-    image: dvt/gateway-dev:latest
+    image: dvt/gateway-dev:${DVT_BUILD_TAG:-latest}
     build:
       context: .
-      dockerfile: services/gateway/docker/dev.Dockerfile
+      dockerfile: services/gateway/docker/Dockerfile
       additional_contexts:
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_odbc_image: "service:base-odbc"
@@ -320,12 +320,12 @@ services:
       PROJECT_SCHEDULER_HOST: ${PROJECT_SCHEDULER_HOST:-project-scheduler}
       PROJECT_SCHEDULER_PORT: ${PROJECT_SCHEDULER_PORT:-8000}
 
-      EXTENSIONS_DISTRIBUTOR_URL: ${DVT_EXTENSIONS_DISTRIBUTOR_URL}
+      EXTENSIONS_DISTRIBUTOR_URL: ${DVT_EXTENSIONS_DISTRIBUTOR_URL:-https://dvt.distribution.denvic.tech}
       EXTENSIONS_DATA_DIR: ./extensions
 
       DVT_ENABLE_AI_ANALYSIS: ${DVT_ENABLE_AI_ANALYSIS:-false}
-      DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL}
-      DVT_AI_SERVICE_API_KEY: ${DVT_AI_SERVICE_API_KEY}
+      DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL:-}
+      DVT_AI_SERVICE_API_KEY: ${DVT_AI_SERVICE_API_KEY:-}
       # Only the initial value of the runtime setting ai_mcp.enabled, used once when never stored.
       DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
       DVT_AI_MCP_SKILLS_FETCH_URL: ${DVT_AI_MCP_SKILLS_FETCH_URL:-}

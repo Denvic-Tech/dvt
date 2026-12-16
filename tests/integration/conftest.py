@@ -12,6 +12,8 @@ if sys.platform == "win32":
 
 apply_integration_test_env()
 
+# Import the shared fixtures once before individual modules import their constants.
+pytest.register_assert_rewrite("tests.integration.fixtures.db_comments")
 from .fixtures.app import (  # noqa: E402
     auth_app,  # noqa: F403
     gateway_app,  # noqa: F403
@@ -48,6 +50,11 @@ from .fixtures.db import (  # noqa: E402
     test_db_url,  # noqa: F403
     test_dvt_db_engine,  # noqa: F403
     test_dvt_db_session,  # noqa: F403
+)
+from .fixtures.db_comments import (  # noqa: E402
+    commented_table,  # noqa: F401
+    comments_engine,  # noqa: F401
+    mariadb_comments_container,  # noqa: F401
 )
 from .fixtures.db_connection_clients import (  # noqa: E402
     clickhouse_http_test_engine,  # noqa: F403

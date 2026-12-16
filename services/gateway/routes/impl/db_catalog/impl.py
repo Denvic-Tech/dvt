@@ -80,7 +80,7 @@ def _map_error(exc: Exception) -> HTTPException:  # noqa: PLR0911
             detail="DB table preview exceeds the response size limit.",
         )
     if isinstance(exc, (CatalogUnsupportedError, CatalogRequestValidationError)):
-        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
     if isinstance(exc, CatalogSourceTimeoutError):
         return HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="DB catalog request timed out."

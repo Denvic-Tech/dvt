@@ -39,7 +39,7 @@ from core.db.read_v3.models import ValueKind
             datetime(2024, 3, 5, 6, 7, 8, 123456),
             id="datetime64_ns",
         ),
-        pytest.param(np.datetime64("NaT"), None, id="datetime64_nat"),
+        pytest.param(np.datetime64("NaT", "ns"), None, id="datetime64_nat"),
     ],
 )
 def test_render_literal_renders_numpy_scalars_like_python_values(

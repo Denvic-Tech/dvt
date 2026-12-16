@@ -26,7 +26,7 @@ from src.modules.extension_management.infra.packages.artifact import (
 )
 from src.modules.extension_management.infra.packages.deletion_queue import add_pending_deletion
 from src.modules.extension_management.infra.packages.dependencies import (
-    build_extension_pip_install_command,
+    build_guarded_install_command,
     extension_pip_environment,
 )
 from src.modules.extension_management.infra.runtime.loader import load_manifest
@@ -195,7 +195,7 @@ class ExtensionsInstallManager:
             "Installing extension dependencies from '{}' into the current Python environment",
             pyproject_path,
         )
-        command = build_extension_pip_install_command(
+        command = build_guarded_install_command(
             requirements,
             install_root=install_root,
             offline_only=offline_only,

@@ -3988,3 +3988,9 @@
 
 ### 2026-12-16 05:29:06
 - Bump DVT to 1.25.0rc4 and synchronize uv.lock so the Installation Manager build passes the locked dependency check.
+
+### 2026-12-16 08:15:48
+- Aligned the four backend images and tester on uv.lock, isolated Docker integration jobs and added JUnit, progress, inventory and cleanup checks. Guarded dependency installation against conflicting pins and Python module collisions. Fixed MCP and organization access fixtures, name validation and SDK fields, worker startup and pool recycling, ClickHouse Arrow conversion, SQL Server reflection and integration diagnostics.
+
+### 2026-12-16 08:20:17
+- Injected the existing orchestrator mock into Gateway cancellation tests and asserted that the route receives it, preventing an unused live gRPC channel during unit-test teardown.

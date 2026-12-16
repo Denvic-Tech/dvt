@@ -11,6 +11,7 @@ from core.db.read_v3.datetime_precision import (
     normalize_datetime_precision,
 )
 from core.db.read_v3.dialects import resolve_dialect
+from core.db.read_v3.dialects.mssql import register_clr_types
 from core.db.read_v3.errors import ReadV3ConfigError, ReadV3PlanningError
 from core.db.read_v3.executors.sql import SQLReadExecutor
 from core.db.read_v3.grouping.spec import GroupingSpec, GroupingSpecError
@@ -209,6 +210,8 @@ class TableReadPlanner:
             )
 
         dialect = resolve_dialect(engine)
+        if dialect.name == "mssql":
+            register_clr_types(engine.dialect)
         inspector = inspect(engine)
         columns_info = inspector.get_columns(table_name, schema=schema)
         if not columns_info:

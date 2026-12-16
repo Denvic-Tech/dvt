@@ -90,6 +90,7 @@ class ExtensionRuntimeRefresh:
         self.clock = clock
         self.may_resume = may_resume
         self.phase = "idle"
+        self.phase_started = self.clock()
         self.deadline: float | None = None
         self.failure: str | None = None
         self._raw_pool = None
@@ -118,7 +119,8 @@ class ExtensionRuntimeRefresh:
 
     def _set_phase(self, phase: str, timeout: float | None = None) -> None:
         self.phase = phase
-        self.deadline = None if timeout is None else self.clock() + timeout
+        self.phase_started = self.clock()
+        self.deadline = None if timeout is None else self.phase_started + timeout
 
     def _schedule(self) -> None:
         self.consumer.timer.call_after(self.POLL_SEC, self.tick, ())
@@ -201,15 +203,28 @@ class ExtensionRuntimeRefresh:
         if raw._processes != 0:
             self._fail("pool grew before runtime reload")
             return
+        if any(child not in self._retiring_children for child in raw._pool):
+            self._fail("unexpected replacement child while draining")
+            return
+        # A process can exit between hub callbacks. Celery's periodic maintenance
+        # runs every five seconds, longer than the probe's kill deadline. Let
+        # billiard reap it and remove its descriptors before checking the deadline.
+        if raw._pool and all(not child.is_alive() for child in raw._pool):
+            raw.maintain_pool()
         if raw._pool:
             if not self._expired():
                 return
-            if self.phase == "killing":
-                self._fail("idle child did not exit after SIGKILL")
-                return
             children = tuple(raw._pool)
-            if any(child not in self._retiring_children for child in children):
-                self._fail("unexpected replacement child while draining")
+            if self.phase == "killing":
+                state = [
+                    (c.pid, c.is_alive(), getattr(c, "exitcode", None), c in raw._pool)
+                    for c in self._retiring_children
+                ]
+                self._fail(
+                    f"idle child still in pool after SIGKILL, phase={self.phase}, "
+                    f"elapsed={self.clock() - self.phase_started:.3f}s, "
+                    f"children(pid, alive, exitcode, in_pool)={state}"
+                )
                 return
             # No request remains and no task queues are subscribed. Only
             # the children already selected by shrink may be terminated.

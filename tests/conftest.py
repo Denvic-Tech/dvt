@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import tempfile
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Generator
 from uuid import uuid4
@@ -17,6 +19,10 @@ from .fixtures.df import (
 )
 
 import pytest
+
+# Explicitly bind the SQLite fixtures' ISO representation on Python 3.12+.
+sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
+sqlite3.register_adapter(date, lambda value: value.isoformat())
 
 _PYTEST_TMP_ROOT = Path(__file__).resolve().parents[1] / "tmp" / "pytest"
 _PYTEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)

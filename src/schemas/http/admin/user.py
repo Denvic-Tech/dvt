@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from src.enums import DVTDefaultRoles
 
@@ -35,8 +35,7 @@ class AdminUserReadSchema(BaseModel):
     def normalize_email(cls, v: str) -> str:
         return v.lower().strip()
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminUserUpdateSchema(BaseModel):

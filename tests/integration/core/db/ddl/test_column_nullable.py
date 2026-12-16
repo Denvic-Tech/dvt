@@ -10,7 +10,6 @@ from core.db.ddl.column_comments import execute_ddl_sql, mysql_column_definition
 from core.db.ddl.models import TableColumnAction
 from core.metadata.db_metadata import load_db_table_metadata
 
-pytest_plugins = ["tests.integration.fixtures.db_comments"]
 pytestmark = pytest.mark.docker_required
 
 
