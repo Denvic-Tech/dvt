@@ -26,10 +26,12 @@ from services.gateway.mcp_server.server import (
     transport_allowlists,
 )
 from services.gateway.routes.internal.ai_mcp.errors import AIMCPHTTPError
+from services.gateway.routes.internal.ai_mcp.router.registry import TOOLS
 
 import config
 
-EXPECTED_TOOLS = {
+# Public compatibility baseline. New tools may ship before joining this set.
+REQUIRED_TOOLS = {
     "create_project",
     "list_project_schedules",
     "get_project_schedule",
@@ -80,9 +82,14 @@ EXPECTED_TOOLS = {
 }
 
 
-def test_mcp_contract_exposes_supported_tools_with_annotations() -> None:
+@pytest.mark.asyncio
+async def test_mcp_preserves_required_tools() -> None:
+    exposed = {tool.name for tool in await mcp.list_tools()}
+    assert exposed >= REQUIRED_TOOLS
+
+
+def test_mcp_tool_annotations() -> None:
     tools = mcp._tool_manager.list_tools()
-    assert {tool.name for tool in tools} == EXPECTED_TOOLS
     by_name = {tool.name: tool for tool in tools}
     assert by_name["list_projects"].annotations.read_only_hint is True
     assert by_name["apply_graph_changes"].annotations.destructive_hint is True
@@ -120,11 +127,12 @@ def test_instructions_fit_the_client_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mcp_protocol_lists_all_tools() -> None:
+async def test_mcp_protocol_lists_each_backend_tool_once() -> None:
     async with Client(mcp) as client:
         result = await client.list_tools()
-    assert {tool.name for tool in result.tools} == EXPECTED_TOOLS
     by_name = {tool.name: tool for tool in result.tools}
+    assert set(by_name) == set(TOOLS)
+    assert len(by_name) == len(result.tools)
     assert "mode" not in by_name["set_project_schedule"].input_schema["properties"]
     patch_schema = by_name["update_project_schedule"].input_schema
     assert "mode" not in patch_schema["$defs"]["SchedulePatch"]["properties"]

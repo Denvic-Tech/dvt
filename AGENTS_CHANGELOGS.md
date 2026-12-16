@@ -3974,3 +3974,6 @@
 
 ### 2026-12-14 08:17:23
 - Rebased dev-master-forms onto origin/dev at ea6f97e and updated the DVT version in uv.lock to 1.25.0rc2 without changing dependency versions.
+
+### 2026-12-16 05:08:38
+- Replace the fixed MCP tool count with registry and backward compatibility checks, and verify that revoking an active token blocks the next request.

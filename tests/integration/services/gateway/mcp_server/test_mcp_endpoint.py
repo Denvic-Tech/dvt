@@ -24,6 +24,7 @@ from services.gateway.mcp_server.mount import McpEndpoint, McpServerHolder
 
 from src.models import OrganizationRecord, UsersTokenRecord
 from src.modules.ai_mcp_access import CreateMCPToken, MCPAccessScope, RevokeMCPToken
+from src.modules.ai_mcp_access.domain.policies import parse_token_id
 from src.modules.ai_mcp_access.domain.types import ResourceScopeMode
 from src.modules.ai_mcp_access.domain.value_objects import ResourceScope
 from src.modules.ai_mcp_access.infra import SQLAlchemyMCPTokenRepository
@@ -47,7 +48,6 @@ pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio(loop_scope="sessi
 BASE_URL = "http://localhost:8000"
 SWITCH = "ai_mcp.enabled"
 MARKER = "mcp-endpoint-integration-test"
-EXPECTED_TOOL_COUNT = 45
 INITIALIZE = {
     "protocolVersion": LATEST_HANDSHAKE_VERSION,
     "capabilities": {},
@@ -169,16 +169,12 @@ async def set_switch(sessions, enabled: bool) -> None:
     await settings_helpers.invalidate_settings_cache()
 
 
-async def issue_token(
-    sessions, user_id: str, *, expires_at: int | None = None, revoked: bool = False
-) -> str:
+async def issue_token(sessions, user_id: str, *, expires_at: int | None = None) -> str:
     async with sessions() as session:
         repository = SQLAlchemyMCPTokenRepository(session)
         created = await CreateMCPToken(repository).execute(
             user_id=user_id, name="integration", access_scope=FULL_SCOPE, expires_at=expires_at
         )
-        if revoked:
-            await RevokeMCPToken(repository).execute(token_id=created.token.id, user_id=user_id)
         await session.commit()
     return created.raw_token
 
@@ -244,7 +240,6 @@ async def test_tokens_are_checked_against_the_database(mcp, sessions, owner):
     await set_switch(sessions, True)
     token = await issue_token(sessions, owner)
     expired = await issue_token(sessions, owner, expires_at=int(time.time()) - 60)
-    revoked = await issue_token(sessions, owner, revoked=True)
     wrong_secret = f"{token.rsplit('.', 1)[0]}.{'x' * 43}"
 
     for bearer, code in (
@@ -252,7 +247,6 @@ async def test_tokens_are_checked_against_the_database(mcp, sessions, owner):
         ("not-a-token", "AUTH_INVALID"),
         (wrong_secret, "AUTH_INVALID"),
         (expired, "TOKEN_EXPIRED"),
-        (revoked, "TOKEN_REVOKED"),
     ):
         response = await rpc(mcp.client, "initialize", INITIALIZE, token=bearer)
         assert (response.status_code, error_code(response)) == (401, code)
@@ -262,7 +256,17 @@ async def test_tokens_are_checked_against_the_database(mcp, sessions, owner):
     assert initialized.json()["result"]["protocolVersion"] == LATEST_HANDSHAKE_VERSION
     listed = await rpc(mcp.client, "tools/list", {}, token=token)
     assert listed.status_code == 200, listed.text
-    assert len(listed.json()["result"]["tools"]) == EXPECTED_TOOL_COUNT
+    tools = listed.json()["result"]["tools"]
+    assert isinstance(tools, list)
+    assert tools
+
+    async with sessions.begin() as session:
+        repository = SQLAlchemyMCPTokenRepository(session)
+        await RevokeMCPToken(repository).execute(token_id=parse_token_id(token), user_id=owner)
+
+    for method, params in (("tools/list", {}), ("initialize", INITIALIZE)):
+        denied = await rpc(mcp.client, method, params, token=token)
+        assert (denied.status_code, error_code(denied)) == (401, "TOKEN_REVOKED")
 
 
 async def test_create_project_is_committed(mcp, sessions, owner):
