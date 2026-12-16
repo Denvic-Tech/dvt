@@ -7,6 +7,18 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_release_tools_are_excluded_from_all_image_dependency_groups():
+    packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    dvt = next(package for package in packages if package["name"] == "dvt")
+    # uv expands included groups in the lock, so this also catches transitive group changes.
+    groups = {
+        group
+        for group, dependencies in dvt["dev-dependencies"].items()
+        if any(dep["name"] == "dvt-release-tools" for dep in dependencies)
+    }
+    assert groups == {"dev"}
+
+
 def test_dev_lock_satisfies_legacy_runtime_requirements():
     """Production images and offline installs still consume these requirements files."""
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))

@@ -2,7 +2,7 @@ import subprocess
 from unittest.mock import Mock
 
 import pytest
-from scripts.release import version
+from scripts.release.cli import dvt_bump as version
 
 
 @pytest.fixture

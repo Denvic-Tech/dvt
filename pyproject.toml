@@ -138,6 +138,7 @@ dev = [
     { include-group = "proto" },
     { include-group = "tester" },
     "contracts",
+    "dvt-release-tools",
     "grpcio-status==1.71.2",
     "pre-commit==4.4.0",
     "python-dotenv==1.2.3",
@@ -150,6 +151,7 @@ package = false
 [tool.uv.sources]
 contracts = { path = "contracts", editable = true }
 dvt-extension-api = { path = "dvt_extension_api", editable = true }
+dvt-release-tools = { path = "scripts/release/cli", editable = true }
 
 [tool.dvt.release]
 manifest_ttl_days = 180
