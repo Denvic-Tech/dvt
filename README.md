@@ -183,7 +183,7 @@ Run these commands from the DVT repository root to preview and apply the next RC
 
 ```shell
 git fetch --tags
-uv run bump rc --dry-run
+uv run --no-sync bump rc --dry-run
 uv run bump rc
 ```
 
@@ -205,9 +205,23 @@ a preview. After setup, use `uv run --no-sync bump rc --dry-run` to skip this in
 The original `python scripts/release/version.py` entry point also works without installing
 the command.
 
-Review and commit `pyproject.toml` and `uv.lock` together. Create the Git tag and push
-manually. Python version `1.25.0rc6` corresponds to tag `1.25.0-rc6`. Stable tags match
-the Python version exactly.
+After validation, `bump` suggests a commit such as `UPD version 1.25.0rc5 -> 1.25.0rc6`.
+In a terminal, press Enter to leave the changes uncommitted or type `y` to commit only
+`pyproject.toml` and `uv.lock`. Other staged changes stay staged.
+
+| Command | Commit behavior |
+| --- | --- |
+| `uv run bump rc` | Ask in a terminal. Skip the prompt in CI or with redirected input or output. |
+| `uv run bump rc --commit` | Commit without prompting, including in CI. |
+| `uv run bump rc --no-commit` | Leave the changes for manual review. |
+
+If either file already has staged or unstaged changes, the default skips the offer.
+`--commit` stops before the bump in that case. A dry run never commits. If either file
+changes during confirmation or a Git hook rejects the commit, review the changes and
+commit manually. Running another bump would advance the version again.
+
+Create the Git tag and push manually. Python version `1.25.0rc6` corresponds to tag
+`1.25.0-rc6`. Stable tags match the Python version exactly.
 
 Signed packaging and the install and update tests use the `release-tools` dependency group
 from the tagged commit. It combines the installation manager's runtime with the backend's
