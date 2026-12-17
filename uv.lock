@@ -1049,6 +1049,9 @@ installation-manager = [
     { name = "starlette" },
     { name = "uvicorn" },
 ]
+migrations = [
+    { name = "alembic" },
+]
 nodes = [
     { name = "adbc-driver-manager" },
     { name = "adbc-driver-postgresql" },
@@ -1212,6 +1215,17 @@ project-scheduler = [
 proto = [
     { name = "grpcio-tools" },
     { name = "mypy-protobuf" },
+]
+release-tools = [
+    { name = "alembic" },
+    { name = "cryptography" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 storage = [
     { name = "aiobotocore" },
@@ -1643,6 +1657,7 @@ installation-manager = [
     { name = "starlette", specifier = "==0.52.1" },
     { name = "uvicorn", specifier = "==0.58.0" },
 ]
+migrations = [{ name = "alembic", specifier = "==1.16.1" }]
 nodes = [
     { name = "adbc-driver-manager", specifier = "==1.13.0" },
     { name = "adbc-driver-postgresql", specifier = "==1.13.0" },
@@ -1806,6 +1821,17 @@ project-scheduler = [
 proto = [
     { name = "grpcio-tools", specifier = "==1.71.2" },
     { name = "mypy-protobuf", specifier = "==3.6.0" },
+]
+release-tools = [
+    { name = "alembic", specifier = "==1.16.1" },
+    { name = "cryptography", specifier = "==50.0.1" },
+    { name = "fastapi", specifier = "==0.129.2" },
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "packaging", specifier = "==25.0" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "starlette", specifier = "==0.52.1" },
+    { name = "uvicorn", specifier = "==0.58.0" },
 ]
 storage = [
     { name = "aiobotocore", specifier = "==2.24.2" },

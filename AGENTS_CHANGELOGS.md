@@ -4000,3 +4000,6 @@
 
 ### 2026-12-16 12:37:45
 - Expose the validated version command as uv run bump through editable, development-only release tools. Keep the original script working, include the package metadata in locked Docker builds and document setup and upgrades on Linux and Windows.
+
+### 2026-12-17 01:33:55
+- Added a locked release-tools group for signed packaging and installer checks. Shared the Alembic pin with the backend and kept it out of the installation manager runtime. Updated the lockfile, dependency tests and release documentation.

@@ -25,12 +25,15 @@ asgi = [
     { include-group = "application" },
     "uvicorn==0.58.0",
 ]
+migrations = [
+    "alembic==1.16.1",
+]
 backend = [
     { include-group = "application" },
+    { include-group = "migrations" },
     "aiokafka==0.12.0",
     "aiohttp==3.12.11",
     "aiosqlite==0.20.0",
-    "alembic==1.16.1",
     "billiard==4.3.2",
     "blake3==1.0.5",
     "cachetools==6.1.0",
@@ -115,6 +118,10 @@ task-benchmarking = [
 ]
 installation-manager = [
     { include-group = "asgi" },
+]
+release-tools = [
+    { include-group = "installation-manager" },
+    { include-group = "migrations" },
 ]
 tester = [
     { include-group = "gateway" },
