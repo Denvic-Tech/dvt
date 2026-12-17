@@ -1,4 +1,7 @@
+import os
+import shutil
 import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -105,3 +108,152 @@ def test_bump_checks_lock_and_restores_both_files_on_failure(checkout, monkeypat
         assert version.main(["rc"]) == 0
         assert version.project_version(checkout) == "1.25.0rc6"
         assert lock.read_bytes() == b"new lock"
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+
+@pytest.fixture
+def release_repo(checkout, monkeypatch):
+    if not shutil.which("git") or not shutil.which("uv"):
+        pytest.skip("The commit flow needs Git and uv")
+    # Never inherit a developer's index or hooks when pytest runs from a Git hook.
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_PYTHON", sys.executable)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    git(checkout, "init", "-q")
+    git(checkout, "config", "user.name", "DVT test")
+    git(checkout, "config", "user.email", "test@example.invalid")
+    git(checkout, "config", "core.autocrlf", "false")
+    project = checkout / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "DVT"\nversion = "1.25.0rc5"\nrequires-python = ">=3.13"\n'
+        "[tool.uv]\npackage = false\n"
+    )
+    (checkout / "uv.lock").unlink()
+    subprocess.run(["uv", "lock"], cwd=checkout, check=True)
+    (checkout / "other.txt").write_text("original\n")
+    git(checkout, "add", "pyproject.toml", "uv.lock", "other.txt")
+    git(checkout, "commit", "-qm", "Initial")
+    return checkout
+
+
+@pytest.mark.parametrize("args", [[], ["--commit"]])
+def test_commit_uses_only_bump_files_and_keeps_unrelated_index(release_repo, monkeypatch, args):
+    other = release_repo / "other.txt"
+    other.write_text("staged\n")
+    git(release_repo, "add", "other.txt")
+    other.write_text("unstaged\n")
+    prompt = Mock(return_value=" Yes ")
+    monkeypatch.setattr("builtins.input", prompt)
+    if args:
+        monkeypatch.setenv("CI", "true")
+    assert version.main(["rc", *args]) == 0
+    assert prompt.call_count == (0 if args else 1)
+    assert git(release_repo, "log", "-1", "--format=%s") == "UPD version 1.25.0rc5 -> 1.25.0rc6"
+    assert git(release_repo, "diff", "--name-only", "HEAD~", "HEAD").splitlines() == [
+        "pyproject.toml",
+        "uv.lock",
+    ]
+    assert git(release_repo, "show", ":other.txt") == "staged"
+    assert other.read_text() == "unstaged\n"
+    assert git(release_repo, "status", "--porcelain") == "MM other.txt"
+    assert git(release_repo, "tag") == ""
+
+
+@pytest.mark.parametrize("answer", ["", "n", EOFError, KeyboardInterrupt])
+def test_declined_prompt_keeps_bump_uncommitted(release_repo, monkeypatch, answer):
+    prompt = Mock(return_value=answer) if isinstance(answer, str) else Mock(side_effect=answer)
+    monkeypatch.setattr("builtins.input", prompt)
+    assert version.main(["stable"]) == 0
+    assert "[y/N]" in prompt.call_args.args[0]
+    assert git(release_repo, "log", "-1", "--format=%s") == "Initial"
+    assert version.project_version(release_repo) == "1.25.0"
+    assert not git(release_repo, "diff", "--cached", "--name-only")
+
+
+@pytest.mark.parametrize("mode", ["--no-commit", "ci", "stdin", "stdout", "preview"])
+def test_non_prompt_modes(release_repo, monkeypatch, mode):
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("Unexpected prompt"))
+    args = ["rc"]
+    if mode == "ci":
+        monkeypatch.setenv("CI", "true")
+    elif mode in {"stdin", "stdout"}:
+        monkeypatch.setattr(getattr(sys, mode), "isatty", lambda: False)
+    elif mode == "preview":
+        args.extend(["--dry-run", "--commit"])
+    else:
+        args.append(mode)
+    assert version.main(args) == 0
+    assert git(release_repo, "log", "-1", "--format=%s") == "Initial"
+    assert version.project_version(release_repo) == (
+        "1.25.0rc5" if mode == "preview" else "1.25.0rc6"
+    )
+
+
+@pytest.mark.parametrize(("file", "staged"), [("pyproject.toml", True), ("uv.lock", False)])
+def test_existing_edits_prevent_committing(release_repo, monkeypatch, capsys, file, staged):
+    monkeypatch.setattr(version, "can_prompt", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("Unexpected prompt"))
+    path = release_repo / file
+    path.write_bytes(path.read_bytes() + b"# local edits\n")
+    if staged:
+        git(release_repo, "add", file)
+    before = path.read_bytes()
+    assert version.main(["rc", "--commit"]) == 1
+    assert "already has changes" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert version.project_version(release_repo) == "1.25.0rc5"
+    assert version.main(["rc"]) == 0
+    assert "Skipping the commit prompt" in capsys.readouterr().out
+    assert version.project_version(release_repo) == "1.25.0rc6"
+    assert git(release_repo, "log", "-1", "--format=%s") == "Initial"
+
+
+@pytest.mark.parametrize("change", ["worktree", "index", "head"])
+def test_edit_during_confirmation_cancels_commit(release_repo, monkeypatch, change):
+    path = release_repo / "pyproject.toml"
+
+    def confirm(_):
+        if change == "worktree":
+            path.write_bytes(path.read_bytes() + b"# concurrent edit\n")
+        elif change == "index":
+            git(release_repo, "add", "uv.lock")
+        else:
+            git(release_repo, "commit", "--allow-empty", "-qm", "Concurrent commit")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert version.main(["rc"]) == 1
+    if change == "worktree":
+        assert path.read_bytes().endswith(b"# concurrent edit\n")
+    if change == "index":
+        assert git(release_repo, "diff", "--cached", "--name-only") == "uv.lock"
+    expected = "Concurrent commit" if change == "head" else "Initial"
+    assert git(release_repo, "log", "-1", "--format=%s") == expected
+
+
+def test_rejected_commit_hook_keeps_validated_bump(release_repo):
+    hook = release_repo / ".git/hooks/commit-msg"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert version.main(["rc", "--commit"]) == 1
+    assert git(release_repo, "log", "-1", "--format=%s") == "Initial"
+    assert version.project_version(release_repo) == "1.25.0rc6"
+    assert not git(release_repo, "diff", "--cached", "--name-only")
+    subprocess.run(["uv", "lock", "--check"], cwd=release_repo, check=True)
+
+
+def test_commit_flags_conflict():
+    with pytest.raises(SystemExit) as exc:
+        version.main(["rc", "--commit", "--no-commit"])
+    assert exc.value.code == 2

@@ -4003,3 +4003,6 @@
 
 ### 2026-12-17 01:33:55
 - Added a locked release-tools group for signed packaging and installer checks. Shared the Alembic pin with the backend and kept it out of the installation manager runtime. Updated the lockfile, dependency tests and release documentation.
+
+### 2026-12-17 03:55:39
+- Offer a local version-only commit after a successful bump, defaulting to No. Add --commit and --no-commit, preserve unrelated staged edits, and stop the commit if the version files or HEAD change during confirmation.
