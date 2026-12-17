@@ -209,6 +209,11 @@ Review and commit `pyproject.toml` and `uv.lock` together. Create the Git tag an
 manually. Python version `1.25.0rc6` corresponds to tag `1.25.0-rc6`. Stable tags match
 the Python version exactly.
 
+Signed packaging and the install and update tests use the `release-tools` dependency group
+from the tagged commit. It combines the installation manager's runtime with the backend's
+Alembic pin. CI runs `uv sync --locked --only-group release-tools` in a temporary image,
+so Alembic stays out of the shipped installation manager.
+
 ## Architecture
 
 DVT separates the public API, orchestration, execution, scheduling, and UI into focused services while keeping PostgreSQL as the authoritative task lifecycle store.
