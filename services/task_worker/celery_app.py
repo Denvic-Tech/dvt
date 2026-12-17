@@ -1,15 +1,15 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import redis
-from billiard.exceptions import WorkerLostError
 from celery import current_task
 from celery.signals import (
-    task_failure,
     worker_before_create_process,
     worker_init,
     worker_process_init,
@@ -25,15 +25,29 @@ from core.db.connect import close_clickhouse_pool_managers
 
 from services.task_worker.deps import get_extension_manager
 from services.task_worker.deps.pipeline_callbacks import close_redis_clients
-from services.task_worker.execution_slot import mark_execution_slot_idle
 from services.task_worker.extension_refresh import (
     ExtensionRuntimeRefresh,
     consumer_is_ready,
+    exit_unusable_idle_worker,
     pool_snapshot,
     resume_task_queues,
 )
 from services.task_worker.heartbeat import HeartbeatSender
 from services.task_worker.helpers import get_async_runner, get_worker_id
+from services.task_worker.memory_probe import MemoryProbe
+from services.task_worker.memory_sampler import PeakBlock, open_peak_block
+from services.task_worker.supervisor import (
+    DatabaseLostExecutionPorts,
+    close_when_settled,
+    configure_memory_probe,
+    exit_process,
+    is_closing,
+    open_execution_channel,
+    start_memory_sampler,
+    start_supervisor,
+    stop_memory_sampler,
+    stop_supervisor,
+)
 
 from src.db import AsyncSessionLocal, async_engine, engine
 from src.enums import ExtensionDepsStatus
@@ -49,9 +63,13 @@ from src.logger._multiprocessing.mp_parent_listener import start_mp_log_listener
 from src.modules.extension_management.domain.value_objects import ExtensionManifest
 from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.extension_management.infra.dependency_bootstrap import (
-    ensure_extension_deps_installed,
+    install_local_extension_deps,
+    local_dependency_failures,
+    replace_local_dependency_failures,
 )
-from src.modules.task_execution.domain.types import TaskTerminationReason
+from src.modules.extension_management.infra.dependency_manager import (
+    ExtensionDependencyManager,
+)
 from src.runtime.async_runtime import shared_ws_forward
 from src.utils.waiting import wait_for_alembic_migrations, wait_for_db
 
@@ -110,11 +128,16 @@ _child_uses_local_sinks: bool = False
 _child_ws_init_attempted: bool = False
 _extension_runtime_initialized: bool = False
 _extension_runtime_generation: tuple[tuple[str, ...], ...] | None = None
+# What a task process prepared and reported to this warm parent:
+# (extension generation, local dependency failures as name -> error).
+_extension_child_report: tuple[tuple[tuple[str, ...], ...] | None, dict[str, str]] | None = None
 _mp_log_queue: Any | None = None
 _mp_log_listener_thread: object | None = None
 _mp_log_stop_event: Any | None = None
 _CHILD_LOG_SINK_INIT_TIMEOUT_SEC = 3.0
 _extension_parent_refresh: ExtensionRuntimeRefresh | None = None
+_peak_block: PeakBlock | None = None
+_OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
 _worker_consumer: Any | None = None
 
 
@@ -361,15 +384,25 @@ async def _shutdown_log_sinks() -> None:
     _child_ws_init_attempted = False
 
 
-async def _read_extension_runtime_generation(
-    *,
-    required_extension_names: set[str] | None = None,
-) -> tuple[tuple[str, ...], ...]:
+async def _load_extension_records() -> list[ExtensionRecord]:
     async with AsyncSessionLocal() as session:
-        records = list((await session.execute(select(ExtensionRecord))).scalars().all())
+        return list((await session.execute(select(ExtensionRecord))).scalars().all())
 
+
+def _required_extension_records(
+    records: list[ExtensionRecord],
+    required_extension_names: set[str] | None,
+    *,
+    allow_installing: bool = False,
+) -> list[ExtensionRecord]:
+    """Return the records a task requires, or raise if one of them cannot be used.
+
+    ``allow_installing`` leaves an ``INSTALLING`` extension to the caller, which installs its
+    dependencies locally and checks the status again.
+    """
     from src.modules.extension_management.infra.identity import resolve_record
 
+    required: list[ExtensionRecord] = []
     for name in sorted(required_extension_names or ()):
         record = resolve_record(records, name)
         if record is None:
@@ -378,7 +411,9 @@ async def _read_extension_runtime_generation(
             raise RuntimeError(f"Required extension '{name}' is not installed")
         if not record.is_enabled:
             raise RuntimeError(f"Required extension '{name}' is disabled")
-        if record.deps_status != ExtensionDepsStatus.READY:
+        if record.deps_status != ExtensionDepsStatus.READY and not (
+            allow_installing and record.deps_status == ExtensionDepsStatus.INSTALLING
+        ):
             raise RuntimeError(
                 f"Required extension '{name}' dependencies are not READY: {record.deps_status.value}"
             )
@@ -386,7 +421,11 @@ async def _read_extension_runtime_generation(
             raise RuntimeError(
                 f"Required extension '{name}' is unavailable: {record.error_message}"
             )
+        required.append(record)
+    return required
 
+
+def _extension_generation(records: list[ExtensionRecord]) -> tuple[tuple[str, ...], ...]:
     return tuple(
         sorted(
             (
@@ -418,31 +457,46 @@ async def _read_extension_runtime_generation(
     )
 
 
+async def _read_extension_runtime_generation(
+    *,
+    required_extension_names: set[str] | None = None,
+) -> tuple[tuple[str, ...], ...]:
+    records = await _load_extension_records()
+    _required_extension_records(records, required_extension_names)
+    return _extension_generation(records)
+
+
+def _require_database_schema() -> None:
+    """Fail closed: never consume tasks without the database or on a foreign schema revision."""
+    try:
+        with Session(engine) as session:
+            wait_for_db(session)
+            wait_for_alembic_migrations(
+                session,
+                release_path=config.PROJECT.RELEASE_FILE,
+                timeout=config.POSTGRES.MIGRATION_WAIT_TIMEOUT_SEC,
+            )
+    except Exception as exc:
+        # Celery only logs an ordinary exception raised by a signal receiver and then starts
+        # consuming. SystemExit is not swallowed: the process ends with a non-zero exit code
+        # and the container restart policy makes the failure visible.
+        logger.critical(f"Task worker cannot start: the database schema is not ready: {exc}")
+        raise SystemExit(1) from exc
+
+
 async def _initialize_extension_runtime_before_pool() -> None:
     """Load extension nodes before task execution; parent preload is fork-inheritable."""
-    global _extension_runtime_initialized, _extension_runtime_generation
     if _extension_runtime_initialized:
         return
-    with Session(engine) as session:
-        wait_for_db(session)
-        wait_for_alembic_migrations(
-            session,
-            release_path=config.PROJECT.RELEASE_FILE,
-            timeout=config.POSTGRES.MIGRATION_WAIT_TIMEOUT_SEC,
-        )
 
     try:
-        await ensure_extension_deps_installed(raise_on_failure=True, publish_status=False)
-
-        logger.debug("Task worker startup: syncing installed extensions before pool init")
-        async with AsyncSessionLocal() as session:
-            manager = await get_extension_manager(session=session)
-            try:
-                await manager.sync_installed_extensions()
-            finally:
-                await manager.close()
-        _extension_runtime_generation = await _read_extension_runtime_generation()
-        _extension_runtime_initialized = True
+        logger.debug("Task worker startup: preparing extensions before pool init")
+        await _ensure_extension_runtime_for_task_process_async()
+        if await _read_extension_runtime_generation() != _extension_runtime_generation:
+            # The synchronization above changed the stored rows itself (a manifest read for
+            # the first time) or an installation arrived meanwhile. Prepare that state too,
+            # or the first task would take it for a new generation and ask for a refresh.
+            await _ensure_extension_runtime_for_task_process_async()
         logger.debug("Task worker startup: extension runtime initialized before pool init")
     finally:
         # asyncio.run() closes its loop after this coroutine. Do not leave pooled
@@ -455,34 +509,98 @@ async def _ensure_extension_runtime_for_task_process_async(
     required_extension_names: set[str] | None = None,
     install_dependencies: bool = True,
 ) -> bool:
-    """Synchronize this process only when the authoritative extension generation changes."""
+    """Synchronize this process only when the authoritative extension generation changes.
+
+    Dependencies are installed per extension. An extension that cannot be installed in this
+    container is remembered and left out of this process's node runtime; it fails only a
+    task that requires it, and it is tried again when such a task arrives.
+    """
     global _extension_runtime_initialized, _extension_runtime_generation
+    global _extension_child_report
 
-    current_generation = await _read_extension_runtime_generation(
-        required_extension_names=required_extension_names
+    records = await _load_extension_records()
+    required = _required_extension_records(
+        records, required_extension_names, allow_installing=install_dependencies,
     )
-    if _extension_runtime_initialized and current_generation == _extension_runtime_generation:
-        return False
+    current_generation = _extension_generation(records)
+    installable = {
+        record.name: record for record in records if record.is_installed and record.is_enabled
+    }
+    previous_failures = local_dependency_failures()
+    attempt_failures: dict[str, str] = {}
 
-    # A READY status may have been produced by another homogeneous worker.
-    # A task child owns the local dependency execution barrier before importing
-    # the shared-volume runtime. Parent refreshes are requested only after a child
-    # has already crossed that barrier, so they can skip pip work safely.
     if install_dependencies:
-        await ensure_extension_deps_installed(raise_on_failure=True, publish_status=False)
-    async with AsyncSessionLocal() as session:
-        manager = await get_extension_manager(session=session)
-        try:
-            await manager.sync_installed_extensions()
-        finally:
-            await manager.close()
+        # A READY status may have been produced by another homogeneous worker.
+        # A task child owns the local dependency execution barrier before importing
+        # the shared-volume runtime.
+        known_entries = (
+            {entry[0]: entry for entry in _extension_runtime_generation or ()}
+            if _extension_runtime_initialized else {}
+        )
+        to_install = {
+            entry[0] for entry in current_generation
+            if entry[0] in installable and known_entries.get(entry[0]) != entry
+        } | {
+            record.name for record in required
+            if record.name in previous_failures
+            or record.deps_status == ExtensionDepsStatus.INSTALLING
+        }
+        attempt_failures = await install_local_extension_deps(to_install)
+        for name in sorted(to_install):
+            record = installable[name]
+            if record.deps_status == ExtensionDepsStatus.INSTALLING:
+                # The installation task may have been lost or not run yet: this worker's
+                # result settles the shared status, as that task would have done.
+                await ExtensionDependencyManager().settle_installing_status(
+                    name,
+                    installed_at=record.installed_at,
+                    error_message=attempt_failures.get(name),
+                )
+        failures = local_dependency_failures()
+    elif _extension_child_report is not None:
+        # Parent refreshes are requested only after a child has already crossed the
+        # barrier, so they skip pip work and take the child's result: its local failures
+        # and the generation it prepared. This refresh runs after the child's task, and
+        # an installation that arrived meanwhile was not prepared in this container, so
+        # the generation read above must not be acknowledged for it.
+        reported_generation, failures = _extension_child_report
+        _extension_child_report = None
+        if reported_generation is not None:
+            current_generation = reported_generation
+    else:
+        failures = previous_failures
 
-    # Revalidate readiness, but do not acknowledge a newer installation that may
-    # have arrived while this process was preparing the observed generation.
-    await _read_extension_runtime_generation(required_extension_names=required_extension_names)
-    _extension_runtime_generation = current_generation
-    _extension_runtime_initialized = True
-    return True
+    failures = {name: error for name, error in failures.items() if name in installable}
+    changed = not (
+        _extension_runtime_initialized
+        and current_generation == _extension_runtime_generation
+        and failures.keys() == previous_failures.keys()
+    )
+    replace_local_dependency_failures(failures)
+    if changed:
+        async with AsyncSessionLocal() as session:
+            manager = await get_extension_manager(session=session)
+            try:
+                await manager.sync_installed_extensions()
+            finally:
+                await manager.close()
+        # Do not acknowledge a newer installation that may have arrived while this
+        # process was preparing the observed generation.
+        _extension_runtime_generation = current_generation
+        _extension_runtime_initialized = True
+
+    for record in required:
+        if record.name in attempt_failures:
+            raise RuntimeError(
+                f"Required extension '{record.name}' dependencies could not be installed "
+                f"on this worker: {attempt_failures[record.name]}"
+            )
+    if changed or any(
+        record.deps_status == ExtensionDepsStatus.INSTALLING for record in required
+    ):
+        # Revalidate readiness after the local work.
+        await _read_extension_runtime_generation(required_extension_names=required_extension_names)
+    return changed
 
 
 def request_parent_extension_runtime_refresh() -> None:
@@ -496,6 +614,10 @@ def request_parent_extension_runtime_refresh() -> None:
             return
         celery_app.control.broadcast(
             "dvt_refresh_extension_runtime", destination=[hostname], reply=False,
+            arguments={
+                "local_failures": local_dependency_failures(),
+                "generation": _extension_runtime_generation,
+            },
         )
     except Exception as exc:
         # The current child has already reloaded its own runtime, so failure to
@@ -506,13 +628,25 @@ def request_parent_extension_runtime_refresh() -> None:
 def ensure_extension_runtime_for_task_process(
     required_extension_names: set[str] | None = None,
 ) -> None:
-    changed = get_async_runner().run(
-        _ensure_extension_runtime_for_task_process_async(
-            required_extension_names=required_extension_names
+    def state() -> tuple:
+        return (
+            _extension_runtime_initialized,
+            _extension_runtime_generation,
+            frozenset(local_dependency_failures()),
         )
-    )
-    if changed:
-        request_parent_extension_runtime_refresh()
+
+    before = state()
+    try:
+        get_async_runner().run(
+            _ensure_extension_runtime_for_task_process_async(
+                required_extension_names=required_extension_names
+            )
+        )
+    finally:
+        # Also when this task must fail: the warm parent learns what this process prepared,
+        # so the next task does not repeat the same local work.
+        if state() != before:
+            request_parent_extension_runtime_refresh()
 
 
 def _extension_queue_names() -> tuple[str, str]:
@@ -521,6 +655,12 @@ def _extension_queue_names() -> tuple[str, str]:
 
 def _resume_extension_refresh_queues(consumer) -> None:
     resume_task_queues(consumer, _extension_queue_names())
+
+
+def _exit_after_refresh_failure(reason: str) -> None:
+    """Exit at once unless the supervisor still owes a final write; then it exits later."""
+    if not close_when_settled(f"extension runtime refresh failed: {reason}"):
+        exit_unusable_idle_worker(reason)
 
 
 def _get_extension_parent_refresh(consumer) -> ExtensionRuntimeRefresh:
@@ -533,11 +673,16 @@ def _get_extension_parent_refresh(consumer) -> ExtensionRuntimeRefresh:
                 _ensure_extension_runtime_for_task_process_async(install_dependencies=False)
             ),
             on_refreshed=lambda: logger.info("Task worker warm extension runtime refreshed"),
+            on_failure=_exit_after_refresh_failure,
+            # A worker closing after an unclean death takes no task again.
+            may_resume=lambda: not is_closing(),
         )
     return _extension_parent_refresh
 
 
 def _execution_consumer_is_ready() -> bool:
+    if is_closing():
+        return False
     if _extension_parent_refresh is not None and _extension_parent_refresh.in_progress:
         return False
     return consumer_is_ready(
@@ -546,10 +691,19 @@ def _execution_consumer_is_ready() -> bool:
 
 
 @control_command(name="dvt_refresh_extension_runtime")
-def _refresh_extension_runtime_control(state, **_kwargs):
+def _refresh_extension_runtime_control(state, local_failures=None, generation=None, **_kwargs):
     """Drain the prefork pool, refresh the warm parent, then resume one execution slot."""
+    global _extension_child_report  # noqa: PLW0603 - Parent process runtime binding.
     if not _is_prefork_pool() or not _is_main_process():
         return {"ok": "extension runtime refresh is not required for this pool"}
+    if is_closing():
+        return {"ok": "worker is closing after an unclean execution process death"}
+    if local_failures is not None:
+        _extension_child_report = (
+            # The message transport turns the tuples into lists.
+            None if generation is None else tuple(tuple(entry) for entry in generation),
+            dict(local_failures),
+        )
     if not _get_extension_parent_refresh(state.consumer).request():
         return {"ok": "extension runtime refresh is already scheduled"}
     return {"ok": "extension runtime refresh scheduled after current task drain"}
@@ -566,6 +720,8 @@ def _inspect_extension_runtime(state, **_kwargs):
             and state.consumer.task_consumer.consuming_from(name)
         ],
         "refresh": None,
+        # Names only: the installation errors stay in this worker's log.
+        "extension_dependency_failures": sorted(local_dependency_failures()),
     }
     if _is_prefork_pool():
         refresh = _extension_parent_refresh
@@ -628,19 +784,106 @@ def _prepare_log_bridge_before_child_fork(**_kwargs) -> None:
 
 @worker_init.connect
 def _init_extension_runtime_before_pool(**_kwargs) -> None:
+    if _is_prefork_pool() and _is_main_process():
+        # Before the pool exists: every execution process inherits the channel by fork.
+        open_execution_channel()
+        _open_peak_block()
     try:
+        _require_database_schema()
+        # A failure stays non-fatal here: Celery logs it, and the per-task readiness
+        # barrier prepares the extension runtime again before a task may run.
         asyncio.run(_initialize_extension_runtime_before_pool())
     finally:
         # The synchronous health-check pool must not be inherited either.
         engine.dispose()
 
 
+def _open_peak_block() -> None:
+    global _peak_block  # noqa: PLW0603 - MainProcess runtime binding.
+    try:
+        _peak_block = open_peak_block()
+    except Exception as exc:
+        # The peak is diagnostic: the worker runs without it.
+        logger.warning(f"Task memory peaks are not shared with execution processes: {exc!r}")
+
+
+def _start_memory_sampling() -> None:
+    """Prefork MainProcess. Diagnostic: a failure is logged and the worker runs on."""
+    try:
+        probe = MemoryProbe()
+        configure_memory_probe(probe)
+        logger.info(f"Task worker memory probe: {probe.describe()}")
+        start_memory_sampler(_peak_block)
+    except Exception as exc:
+        logger.warning(f"Task memory sampling is not available: {exc!r}")
+
+
+def _prefer_as_oom_victim() -> None:
+    """Execution process: the kernel's OOM killer takes it before any other process."""
+    try:
+        Path(_OOM_SCORE_ADJ_PATH).write_text("1000", encoding="ascii")
+    except OSError as exc:
+        logger.warning(f"Could not raise the execution process oom_score_adj: {exc!r}")
+
+
+def _stop_taking_tasks() -> None:
+    """Runs on the hub thread when the worker closes; raises the first error at the end."""
+    consumer = _worker_consumer
+    if consumer is None:
+        return
+    names = _extension_queue_names()
+    errors: list[Exception] = []
+    # Deselect every queue first, so that a reconnect never consumes from one again.
+    try:
+        consumer.app.amqp.queues.deselect(names)
+    except Exception as exc:
+        errors.append(exc)
+    for name in names:
+        try:
+            consumer.cancel_task_queue(name)
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[0]
+
+
 @worker_ready.connect
 def _init_worker_main(sender=None, **_kwargs) -> None:
     global _worker_consumer  # noqa: PLW0603 - Worker ready signal.
     _worker_consumer = sender
+    if _is_prefork_pool():
+        try:
+            start_supervisor(
+                DatabaseLostExecutionPorts(celery_app=celery_app),
+                stop_taking_tasks=_stop_taking_tasks,
+            )
+        except Exception as exc:
+            # Celery only logs an exception raised here. Without the supervisor no finished
+            # task is reported and no final state can be handed over: let the restart
+            # policy try again.
+            exit_process(f"the task worker supervisor cannot start: {exc!r}")
+        _start_memory_sampling()
     runner = get_async_runner()
     runner.run(_startup())
+
+
+def _drop_inherited_queued_log_handlers() -> None:
+    """Remove loguru handlers whose queue and writer thread belong to the MainProcess.
+
+    A process killed while it writes to such a queue leaves the queue's lock held for every
+    process that shares it. The execution process logs through the bridge sink instead,
+    added when its task starts. In a process that does not own the handler, loguru's
+    ``remove`` neither writes to the queue nor joins the writer thread.
+    """
+    pid = os.getpid()
+    # loguru has no public view of handler ownership.
+    for handler_id, handler in tuple(logger._core.handlers.items()):
+        if getattr(handler, "_enqueue", False) and handler._owner_process_pid != pid:
+            logger.remove(handler_id)
+            if handler_id == logger_db_sink.DB_SINK_HANDLER_ID:
+                # The sink object belongs to the MainProcess as well.
+                logger_db_sink.DB_SINK_HANDLER_ID = None
+                logger_db_sink.DB_SINK = None
 
 
 @worker_process_init.connect
@@ -651,6 +894,9 @@ def _init_worker_child(**_kwargs) -> None:
     ValueError: not enough values to unpack (expected 3, got 0)
     in celery.app.trace.fast_trace_task.
     """
+    _drop_inherited_queued_log_handlers()
+    if sys.platform.startswith("linux") and _is_prefork_pool() and not _is_main_process():
+        _prefer_as_oom_victim()
     engine.dispose()
 
     # Так как dispose() у AsyncEngine возвращает корутину,
@@ -696,59 +942,6 @@ def _init_worker_child(**_kwargs) -> None:
     # Child must become "UP" quickly; sink init is done lazily inside task execution.
 
 
-async def _finalize_worker_lost_execution(task_id: str) -> None:
-    from src.modules.task_execution.facade import build_task_execution_facade
-
-    execution = build_task_execution_facade(celery_app=celery_app)
-    finalized = await execution.finalize_reconciled.execute(
-        task_id=task_id,
-        termination_reason=TaskTerminationReason.WORKER_LOST,
-        message="Celery execution child exited unexpectedly",
-    )
-    if finalized is None:
-        logger.info(
-            "WorkerLostError did not change authoritative task lifecycle",
-            task_id=task_id,
-        )
-        return
-    logger.error(
-        "Finalized task after unexpected Celery execution child loss",
-        task_id=task_id,
-        status=finalized.status,
-        termination_reason=finalized.termination_reason,
-    )
-
-
-@task_failure.connect
-def _handle_execution_child_failure(
-    *,
-    sender=None,
-    task_id: str | None = None,
-    exception: BaseException | None = None,
-    **_kwargs,
-) -> None:
-    """Handle prefork child loss in MainProcess without enabling Celery redelivery."""
-    if not _is_main_process():
-        return
-    if getattr(sender, "name", None) != "task_worker.handle_task":
-        return
-    if task_id is None or not isinstance(exception, WorkerLostError):
-        return
-
-    # SIGTERM-based STOP/HARD_STOP revocation is reported by Celery as Terminated
-    # and does not enter this signal branch. If a system kill races with an
-    # existing PostgreSQL termination reason, task_execution precedence remains
-    # authoritative in finalize_reconciled.
-    mark_execution_slot_idle(task_id=task_id)
-    try:
-        get_async_runner().run(_finalize_worker_lost_execution(task_id))
-    except Exception:
-        logger.exception(
-            "Failed to persist WORKER_LOST after Celery execution child loss",
-            task_id=task_id,
-        )
-
-
 @worker_process_shutdown.connect
 def _shutdown_worker_child(**_kwargs) -> None:
     runner = get_async_runner()
@@ -763,6 +956,8 @@ def _shutdown_worker_child(**_kwargs) -> None:
 
 @worker_shutdown.connect
 def _shutdown_worker_main(**_kwargs) -> None:
+    stop_memory_sampler()
+    stop_supervisor()
     runner = get_async_runner()
     runner.run(_shutdown())
     runner.stop()

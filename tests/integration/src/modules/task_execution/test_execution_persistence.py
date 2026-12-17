@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -18,13 +19,17 @@ from sqlmodel import Session
 from usrak.core.security import hash_password
 
 from services.installation_manager.infrastructure.maintenance_database import (
+    blocking_tasks_sql,
     close_sql,
     drain_sql,
+    pause_workers_sql,
     reopen_sql,
+    resume_workers_sql,
 )
 from services.orchestrator import task_finalizer
 from services.orchestrator.execution_registry import TaskExecutionRegistry
 from services.orchestrator.execution_supervisor import TaskExecutionSupervisor
+from services.orchestrator.listeners import HeartbeatListenerHealth
 
 from src import enums
 from src.models.organization import OrganizationRecord
@@ -34,12 +39,15 @@ from src.modules.task_execution.domain.entities import (
     NestedWaitReservation,
     TaskExecution,
 )
-from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed
+from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed, WorkerDrainInProgress
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
     TaskSource,
     TaskTerminationReason,
+    TerminationMechanism,
+    TerminationScope,
 )
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.modules.task_execution.flow.use_cases import (
     FailPendingExecutionUseCase,
     FinalizeReconciledExecutionUseCase,
@@ -48,14 +56,13 @@ from src.modules.task_execution.flow.use_cases import (
     RequestStopUseCase,
     ReserveNestedWaitUseCase,
 )
-from src.modules.task_execution.infra.db_models import TaskRecord
+from src.modules.task_execution.infra.db_models import TaskDispatchOutboxRecord, TaskRecord
+from src.modules.task_execution.infra.gateways.broker_facts import ValkeyBrokerFacts
 from src.modules.task_execution.infra.gateways.cancellation import ValkeyTaskCancellationGateway
 from src.modules.task_execution.infra.gateways.nested_wait import RedisNestedWaitReservationGateway
 from src.modules.task_execution.infra.repositories import SQLTaskExecutionRepository
 from src.modules.user.infra.db_models import UserRecord
 from src.pipeline.execution_mode import PipelineExecutionMode
-
-import config
 
 pytestmark = pytest.mark.docker_required
 
@@ -226,6 +233,114 @@ async def test_duplicate_delivery_has_single_atomic_claim(repository, execution_
     )
 
     assert sorted([first, second]) == [False, True]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rearms_only_lost_dispatches_of_claimable_tasks(
+    repository,
+    execution_identity,
+    test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    now = datetime.now(tz=UTC)
+    cutoff = now - timedelta(minutes=30)
+    old = now - timedelta(hours=1)
+    rows = {
+        "lost": (TaskExecutionStatus.QUEUED, old),
+        "fresh": (TaskExecutionStatus.QUEUED, now - timedelta(minutes=1)),
+        "started": (TaskExecutionStatus.STARTED, old),
+        "finished": (TaskExecutionStatus.SUCCESS, old),
+    }
+    task_ids = {name: f"rearm-{name}-{uuid4().hex}" for name in rows}
+    with Session(test_db_engine) as session:
+        for name, (status, _published_at) in rows.items():
+            session.add(
+                TaskRecord(
+                    task_id=task_ids[name],
+                    mode=PipelineExecutionMode.FULL,
+                    status=status,
+                    source=TaskSource.API,
+                    user_id=user_id,
+                    organization_id=org_id,
+                    project_id=project_id,
+                )
+            )
+        session.flush()
+        for name, (_status, published_at) in rows.items():
+            session.add(
+                TaskDispatchOutboxRecord(
+                    task_id=task_ids[name],
+                    payload={"task_id": task_ids[name]},
+                    status="PUBLISHED",
+                    published_at=published_at,
+                    attempts=2,
+                )
+            )
+        session.commit()
+
+    assert await repo.rearm_dispatches_published_before(
+        cutoff=cutoff, queued_since=now - timedelta(days=1), limit=100,
+    ) == 1
+
+    pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
+    assert task_ids["lost"] in pending_ids
+    assert pending_ids.isdisjoint({task_ids["fresh"], task_ids["started"], task_ids["finished"]})
+    with Session(test_db_engine) as session:
+        outbox = {
+            row.task_id: row
+            for row in session.exec(
+                sa.select(TaskDispatchOutboxRecord).where(
+                    TaskDispatchOutboxRecord.task_id.in_(tuple(task_ids.values()))
+                )
+            ).scalars()
+        }
+    lost = outbox[task_ids["lost"]]
+    assert (lost.status, lost.published_at, lost.attempts) == ("PENDING", None, 2)
+    assert lost.last_error
+    assert {outbox[task_ids[name]].status for name in ("fresh", "started", "finished")} == {
+        "PUBLISHED"
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_broker_facts_sum_all_kombu_priority_lists(redis_container):
+    from celery import Celery
+
+    queue = f"tasks.facts-{uuid4().hex}"
+    app = Celery("broker-facts-test", broker=_redis_url(redis_container))
+    try:
+        app.send_task("noop", queue=queue)
+        app.send_task("noop", queue=queue, priority=5)
+        app.send_task("noop", queue=queue, priority=9)
+    finally:
+        app.close()
+
+    snapshot = await ValkeyBrokerFacts(
+        redis_url=_redis_url(redis_container),
+        task_queue=queue,
+    ).snapshot()
+
+    assert snapshot.task_queue_depth == 3
+    now = datetime.now(tz=UTC)
+    assert snapshot.started_at is not None
+    assert now - timedelta(hours=1) < snapshot.started_at <= now
+    empty = await ValkeyBrokerFacts(
+        redis_url=_redis_url(redis_container),
+        task_queue=f"tasks.empty-{uuid4().hex}",
+    ).snapshot()
+    assert empty.task_queue_depth == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_broker_facts_are_unknown_when_valkey_is_unreachable():
+    snapshot = await ValkeyBrokerFacts(
+        redis_url=_unavailable_redis_url(),
+        task_queue="tasks.worker",
+        timeout_sec=0.5,
+    ).snapshot()
+
+    assert (snapshot.started_at, snapshot.task_queue_depth) == (None, None)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -412,6 +527,12 @@ async def test_postgres_termination_precedence_upgrades_stop_to_oom_error(
     assert row.termination_reason == TaskTerminationReason.OOM_GUARD
 
 
+def _hearing_listener_health() -> HeartbeatListenerHealth:
+    """A listener that has been hearing long enough for heartbeat absence to count."""
+    now = time.time()
+    return HeartbeatListenerHealth(hearing_since=now - 3600, last_traffic_at=now - 1)
+
+
 class _SupervisorWorker:
     def __init__(self, *, alive: bool) -> None:
         self.alive = alive
@@ -474,6 +595,7 @@ async def test_postgres_active_claim_without_telemetry_reconciles_worker_lost(
     supervisor = TaskExecutionSupervisor(
         registry=TaskExecutionRegistry(),
         scheduler=_SupervisorScheduler(_SupervisorWorker(alive=False)),
+        heartbeat_health=_hearing_listener_health,
     )
 
     await supervisor._reconcile_stale_executions()
@@ -517,8 +639,8 @@ async def test_postgres_running_recovers_after_orchestrator_restart_with_empty_r
     supervisor = TaskExecutionSupervisor(
         registry=TaskExecutionRegistry(),
         scheduler=_SupervisorScheduler(None),
+        heartbeat_health=_hearing_listener_health,
     )
-    supervisor._started_at -= config.ORCHESTRATOR.ORCHESTRATOR_HEARTBEAT_TIMEOUT_SEC + 1
 
     await supervisor._reconcile_stale_executions()
 
@@ -819,6 +941,144 @@ async def _wait_for_postgres_lock(factory, event: str) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("manual_first", [False, True])
+async def test_timeout_excludes_queue_time_and_preserves_first_stop_across_escalation(
+    repository, execution_identity, manual_first,
+):
+    repo, factory = repository
+    org_id, user_id, project_id = execution_identity
+    task_id = uuid4().hex
+    task = replace(
+        _execution(task_id=task_id, org_id=org_id, user_id=user_id, project_id=project_id),
+        queued_at=datetime.now(UTC) - timedelta(hours=4),
+    )
+    await repo.enqueue_with_dispatch(task, {})
+    assert await repo.claim(task_id=task_id, worker_id="worker-1", max_duration_sec=60)
+    async with factory.begin() as session:
+        record = await session.get(TaskRecord, task_id)
+        assert record.deadline_at == record.started_at + timedelta(seconds=60)
+    timeout = TaskTerminationReason.TASK_TIMEOUT
+    manual = TaskTerminationReason.USER_STOP
+    early = await repo.request_stop(task_id=task_id, reason=timeout, hard=False)
+    assert early.status == TaskExecutionStatus.STARTED
+    assert early.termination_reason is None
+    async with factory.begin() as session:
+        record = await session.get(TaskRecord, task_id)
+        record.deadline_at = datetime.now(UTC) - timedelta(seconds=1)
+    # A restarted process sees the immutable deadline. No live settings read.
+    repo = SQLTaskExecutionRepository(factory)
+    first, second = (manual, timeout) if manual_first else (timeout, manual)
+    requested = await repo.request_stop(task_id=task_id, reason=first, hard=False)
+    assert requested.status == TaskExecutionStatus.CANCEL_REQUESTED
+    duplicate = await repo.request_stop(task_id=task_id, reason=second, hard=False)
+    assert duplicate.termination_reason == first
+    assert duplicate.updated_at == requested.updated_at
+    result = await repo.finalize_reconciled(
+        task_id=task_id, termination_reason=TaskTerminationReason.WORKER_LOST,
+        message="Worker lost", expected_worker_id="worker-1",
+    )
+    assert result.termination_reason == first
+    assert result.status == (TaskExecutionStatus.CANCELLED if manual_first else TaskExecutionStatus.ERROR)
+    if not manual_first:
+        assert result.message == "Task terminated: TASK_TIMEOUT"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_worker_drain_preserves_prepared_roots_nested_work_and_extension_installs(
+    repository, execution_identity, test_db_engine,
+):
+    repo, factory = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"root-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    blocked = replace(parent, task_id=f"blocked-{uuid4().hex}")
+    child = replace(
+        parent, task_id=f"child-{uuid4().hex}", source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.create_pending(parent)
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, close_sql(uuid4())) == ""
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.create_pending(blocked)
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.enqueue_with_dispatch(blocked, {})
+        await repo.enqueue_with_dispatch(parent, {})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(child)
+        await repo.enqueue_with_dispatch(child, {})
+        assert await repo.claim(task_id=child.task_id, worker_id="worker-2")
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        # Cancelling a wait leaves both executions alone. Another operation can retry.
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        operation = uuid4()
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(uuid4())) == ""
+        assert await repo.finalize(
+            task_id=child.task_id, worker_id="worker-2", status=TaskExecutionStatus.SUCCESS,
+        )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert await repo.finalize(
+            task_id=parent.task_id, worker_id="worker-1", status=TaskExecutionStatus.SUCCESS,
+        )
+        async with factory.begin() as session:
+            await session.execute(sa.text(
+                "SELECT pg_advisory_xact_lock_shared(hashtext('dvt.worker.extension_install'))"
+            ))
+            assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "frozen"
+        with pytest.raises(WorkerDrainInProgress):
+            await repo.enqueue_with_dispatch(child, {})
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        await repo.create_pending(blocked)
+    finally:
+        _maintenance_sql(test_db_engine, resume_workers_sql(operation))
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_worker_drain_preserves_stale_unadmitted_root_and_settles_orphan_child(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _ = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    root = replace(parent, task_id=f"unadmitted-{uuid4().hex}")
+    child = replace(
+        parent, task_id=f"child-{uuid4().hex}", source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.enqueue_with_dispatch(parent, {})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(root)
+        await repo.create_pending(child)
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE tasks SET updated_at=CURRENT_TIMESTAMP - INTERVAL '5 minutes' "
+                "WHERE task_id IN (%s, %s)", (root.task_id, child.task_id),
+            )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "waiting"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.PENDING
+        assert await repo.finalize(
+            task_id=parent.task_id, worker_id="worker-1", status=TaskExecutionStatus.SUCCESS,
+        )
+        assert _maintenance_sql(test_db_engine, pause_workers_sql(operation)) == "frozen"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.ERROR
+        assert (await repo.get(task_id=root.task_id)).status == TaskExecutionStatus.PENDING
+        assert _maintenance_sql(test_db_engine, resume_workers_sql(operation)) == "open"
+        result = await repo.enqueue_with_dispatch(root, {})
+        assert result.execution.status == TaskExecutionStatus.QUEUED
+    finally:
+        _maintenance_sql(test_db_engine, resume_workers_sql(operation))
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_maintenance_close_serializes_with_real_durable_enqueue(
     repository, execution_identity, test_db_engine,
 ):
@@ -921,6 +1181,72 @@ async def test_maintenance_drains_persisted_children_and_worker_loss(
         _reset_maintenance_gate(test_db_engine)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_maintenance_fails_unadmitted_child_of_finished_parent_after_grace(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    operation = uuid4()
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    child = replace(
+        parent,
+        task_id=f"child-{uuid4().hex}",
+        source=TaskSource.NODE,
+        nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+    )
+    try:
+        await repo.enqueue_with_dispatch(parent, {"valid": True})
+        assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+        await repo.create_pending(child)
+        # The parent was stopped while the child's enqueue command never reached admission.
+        assert await repo.finalize(
+            task_id=parent.task_id,
+            worker_id="worker-1",
+            status=TaskExecutionStatus.CANCELLED,
+            termination_reason=TaskTerminationReason.USER_STOP,
+        )
+        assert _maintenance_sql(test_db_engine, close_sql(operation)) == str(operation)
+
+        # A freshly prepared child may still be admitted, so maintenance keeps waiting.
+        assert _maintenance_sql(test_db_engine, drain_sql(operation)) != "frozen"
+        assert (await repo.get(task_id=child.task_id)).status == TaskExecutionStatus.PENDING
+        # The operator of a timed-out drain is told which task it waits for.
+        blocking = _maintenance_sql(test_db_engine, blocking_tasks_sql()).splitlines()
+        child_line = next(line for line in blocking if line.startswith(child.task_id))
+        assert "PENDING" in child_line
+        assert f"project={project_id}" in child_line
+        assert not any(line.startswith(parent.task_id) for line in blocking)
+
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP - INTERVAL '5 minutes' "
+                "WHERE task_id = %s",
+                (child.task_id,),
+            )
+        # The same holds for a child whose parent row is gone (its project was deleted).
+        orphan = replace(child, task_id=f"orphan-{uuid4().hex}")
+        with test_db_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO tasks (task_id, user_id, organization_id, project_id, mode, "
+                "force_exec, source, status, queued_at, updated_at, prepared_by_parent_id, "
+                "maintenance_worker_lost) "
+                "SELECT %s, user_id, organization_id, project_id, mode, force_exec, source, "
+                "'PENDING', queued_at, CURRENT_TIMESTAMP - INTERVAL '5 minutes', %s, false "
+                "FROM tasks WHERE task_id = %s",
+                (orphan.task_id, f"deleted-{uuid4().hex}", child.task_id),
+            )
+        assert _maintenance_sql(test_db_engine, drain_sql(operation)) == "frozen"
+        for task_id in (child.task_id, orphan.task_id):
+            expired = await repo.get(task_id=task_id)
+            assert expired.status == TaskExecutionStatus.ERROR
+            assert expired.termination_reason is None
+    finally:
+        _reset_maintenance_gate(test_db_engine)
+
+
 def test_admission_migration_cycle_keeps_closed_gate_and_previous_layout(test_db_engine):
     migration = import_module("migrations.versions.0070_add_task_admission_control")
     operation = uuid4()
@@ -954,3 +1280,392 @@ def test_admission_migration_cycle_keeps_closed_gate_and_previous_layout(test_db
             "SELECT maintenance_worker_lost, prepared_by_parent_id FROM tasks"
         ).all() == [(False, None), (False, None)]
         connection.exec_driver_sql(f'DROP SCHEMA "{fixture_schema}" CASCADE')
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_unadmitted_children_lists_only_old_prepared_children_without_a_dispatch(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    parent = _execution(
+        task_id=f"parent-{uuid4().hex}", org_id=org_id, user_id=user_id, project_id=project_id,
+    )
+    await repo.enqueue_with_dispatch(parent, {"valid": True})
+    assert await repo.claim(task_id=parent.task_id, worker_id="worker-1")
+
+    def _child(name: str) -> TaskExecution:
+        return replace(
+            parent,
+            task_id=f"{name}-{uuid4().hex}",
+            source=TaskSource.NODE,
+            nested_parent=NestedTaskParent(parent.task_id, "worker-1"),
+        )
+
+    lost, fresh, admitted = _child("lost"), _child("fresh"), _child("admitted")
+    for child in (lost, fresh, admitted):
+        await repo.create_pending(child)
+    # Its command arrived: the child is queued with a dispatch.
+    await repo.enqueue_with_dispatch(admitted, {"valid": True})
+    with test_db_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP - INTERVAL '10 minutes' "
+            "WHERE task_id IN (%s, %s)",
+            (lost.task_id, admitted.task_id),
+        )
+
+    older_than = datetime.now(tz=UTC) - timedelta(minutes=2)
+    listed = {task.task_id for task in await repo.list_unadmitted_children(older_than=older_than)}
+
+    assert lost.task_id in listed
+    assert fresh.task_id not in listed
+    assert admitted.task_id not in listed
+    # The root parent itself is never a candidate.
+    assert parent.task_id not in listed
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_lost_dispatch_of_a_task_queued_too_long_ago_is_failed_not_resent(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    org_id, user_id, project_id = execution_identity
+    now = datetime.now(tz=UTC)
+    cutoff = now - timedelta(minutes=30)
+    oldest_runnable = now - timedelta(hours=6)
+    published_at = now - timedelta(hours=1)
+    queued_at = {"stale": now - timedelta(days=3), "recent": now - timedelta(hours=2)}
+    task_ids = {name: f"expire-{name}-{uuid4().hex}" for name in queued_at}
+    with Session(test_db_engine) as session:
+        for name, when in queued_at.items():
+            session.add(
+                TaskRecord(
+                    task_id=task_ids[name],
+                    mode=PipelineExecutionMode.FULL,
+                    status=TaskExecutionStatus.QUEUED,
+                    source=TaskSource.API,
+                    user_id=user_id,
+                    organization_id=org_id,
+                    project_id=project_id,
+                    queued_at=when,
+                )
+            )
+        session.flush()
+        for name in queued_at:
+            session.add(
+                TaskDispatchOutboxRecord(
+                    task_id=task_ids[name],
+                    payload={"task_id": task_ids[name]},
+                    status="PUBLISHED",
+                    published_at=published_at,
+                )
+            )
+        session.commit()
+
+    expired = await repo.expire_dispatches_published_before(
+        cutoff=cutoff, queued_before=oldest_runnable, message="too old", limit=100,
+    )
+    rearmed = await repo.rearm_dispatches_published_before(
+        cutoff=cutoff, queued_since=oldest_runnable, limit=100,
+    )
+
+    assert task_ids["stale"] in {task.task_id for task in expired}
+    assert task_ids["recent"] not in {task.task_id for task in expired}
+    assert rearmed >= 1
+    stale = await repo.get(task_id=task_ids["stale"])
+    assert (stale.status, stale.message) == (TaskExecutionStatus.ERROR, "too old")
+    # A worker that still holds the old message can no longer claim the failed task.
+    assert await repo.claim(task_id=task_ids["stale"], worker_id="worker-1") is False
+    assert (await repo.get(task_id=task_ids["recent"])).status == TaskExecutionStatus.QUEUED
+    pending_ids = {item.task_id for item in await repo.pending_dispatches(limit=1000)}
+    assert task_ids["recent"] in pending_ids
+    assert task_ids["stale"] not in pending_ids
+
+
+async def _running_execution(repo, execution_identity, *, prefix: str, worker_id: str) -> str:
+    org_id, user_id, project_id = execution_identity
+    task_id = f"{prefix}-{uuid4().hex}"
+    await repo.enqueue_with_dispatch(
+        _execution(task_id=task_id, org_id=org_id, user_id=user_id, project_id=project_id),
+        {"task_id": task_id},
+    )
+    assert await repo.claim(task_id=task_id, worker_id=worker_id)
+    assert await repo.mark_running(task_id=task_id, worker_id=worker_id)
+    return task_id
+
+
+def _task_row(test_db_engine, task_id: str) -> TaskRecord:
+    with Session(test_db_engine) as session:
+        return session.exec(
+            sa.select(TaskRecord).where(TaskRecord.task_id == task_id)
+        ).scalar_one()
+
+
+_KERNEL_DETAIL = TerminationDetail(
+    mechanism=TerminationMechanism.KERNEL,
+    scope=TerminationScope.CONTAINER,
+    memory_bytes=2_000_000_000,
+    memory_limit_bytes=4_294_967_296,
+)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finalize_stores_memory_peak_only_with_the_terminal_write(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="peak", worker_id="worker-a",
+    )
+    peak = 5 * 1024**3  # Beyond 32-bit range on purpose.
+
+    assert await repo.finalize(
+        task_id=task_id,
+        worker_id="worker-a",
+        status=TaskExecutionStatus.SUCCESS,
+        memory_peak_bytes=peak,
+    )
+    # A refused second write leaves the stored peak alone.
+    assert not await repo.finalize(
+        task_id=task_id,
+        worker_id="worker-a",
+        status=TaskExecutionStatus.ERROR,
+        memory_peak_bytes=1,
+    )
+
+    row = _task_row(test_db_engine, task_id)
+    assert (row.status, row.memory_peak_bytes) == (TaskExecutionStatus.SUCCESS, peak)
+    assert row.termination_detail is None
+    # SQL NULL, not the JSON literal null, so that ``IS NULL`` finds rows without a detail.
+    with test_db_engine.connect() as connection:
+        detail_is_sql_null = connection.execute(
+            sa.text("SELECT termination_detail IS NULL FROM tasks WHERE task_id = :task_id"),
+            {"task_id": task_id},
+        ).scalar_one()
+    assert detail_is_sql_null is True
+    assert (await repo.get(task_id=task_id)).memory_peak_bytes == peak
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_oom_guard_finalizes_running_row_with_detail_and_peak(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="kernel-oom", worker_id="worker-a",
+    )
+
+    finalized = await FinalizeReconciledExecutionUseCase(repo).execute(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.OOM_GUARD,
+        message="killed by the kernel",
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=3_000_000_000,
+        expected_worker_id="worker-a",
+    )
+
+    assert finalized is not None
+    assert finalized.status == TaskExecutionStatus.ERROR
+    assert finalized.termination_reason == TaskTerminationReason.OOM_GUARD
+    assert finalized.termination_detail == _KERNEL_DETAIL
+    assert finalized.memory_peak_bytes == 3_000_000_000
+    row = _task_row(test_db_engine, task_id)
+    assert row.termination_detail == {
+        "mechanism": "kernel",
+        "scope": "container",
+        "memory_bytes": 2_000_000_000,
+        "memory_limit_bytes": 4_294_967_296,
+    }
+    assert row.maintenance_worker_lost is False
+    assert (await repo.get(task_id=task_id)).termination_detail == _KERNEL_DETAIL
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_fence_refuses_another_workers_row(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="fence", worker_id="worker-owner",
+    )
+
+    refused = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.OOM_GUARD,
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=1,
+        expected_worker_id="worker-other",
+    )
+
+    assert refused is None
+    row = _task_row(test_db_engine, task_id)
+    assert row.status == TaskExecutionStatus.RUNNING
+    assert (row.termination_reason, row.termination_detail, row.memory_peak_bytes) == (
+        None, None, None,
+    )
+
+    accepted = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        expected_worker_id="worker-owner",
+    )
+    assert accepted is not None
+    assert accepted.termination_reason == TaskTerminationReason.WORKER_LOST
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_worker_lost_without_new_arguments_is_unchanged(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="lost", worker_id="worker-a",
+    )
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        message="Task worker heartbeat was lost",
+    )
+
+    assert finalized is not None
+    assert finalized.status == TaskExecutionStatus.ERROR
+    assert finalized.termination_reason == TaskTerminationReason.WORKER_LOST
+    assert (finalized.termination_detail, finalized.memory_peak_bytes) == (None, None)
+    row = _task_row(test_db_engine, task_id)
+    assert row.message == "Task worker heartbeat was lost"
+    assert (row.termination_detail, row.memory_peak_bytes) == (None, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_rejects_other_reasons_for_a_running_row(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="not-lost", worker_id="worker-a",
+    )
+
+    assert await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.NESTED_WAIT_CAPACITY_LOST,
+    ) is None
+    assert _task_row(test_db_engine, task_id).status == TaskExecutionStatus.RUNNING
+
+
+@pytest.mark.parametrize(
+    ("stored", "hard", "requested", "expected_status", "expected_reason"),
+    [
+        (
+            TaskTerminationReason.USER_STOP, False, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.CANCELLED, TaskTerminationReason.USER_STOP,
+        ),
+        (
+            TaskTerminationReason.USER_STOP, True, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.CANCELLED, TaskTerminationReason.USER_HARD_STOP,
+        ),
+        (
+            TaskTerminationReason.OOM_GUARD, True, TaskTerminationReason.WORKER_LOST,
+            TaskExecutionStatus.ERROR, TaskTerminationReason.OOM_GUARD,
+        ),
+        (
+            TaskTerminationReason.USER_STOP, False, TaskTerminationReason.OOM_GUARD,
+            TaskExecutionStatus.ERROR, TaskTerminationReason.OOM_GUARD,
+        ),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_finalization_of_cancel_requested_row_keeps_precedence(
+    repository,
+    execution_identity,
+    stored,
+    hard,
+    requested,
+    expected_status,
+    expected_reason,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="cancel-requested", worker_id="worker-a",
+    )
+    stopping = await repo.request_stop(task_id=task_id, reason=stored, hard=hard)
+    assert stopping is not None and stopping.status == TaskExecutionStatus.CANCEL_REQUESTED
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=requested,
+        expected_worker_id="worker-a",
+    )
+
+    assert finalized is not None
+    assert (finalized.status, finalized.termination_reason) == (
+        expected_status, expected_reason,
+    )
+
+
+def test_termination_detail_migration_cycle_keeps_previous_layout(test_db_engine):
+    migration = import_module(
+        "migrations.versions.0072_add_task_termination_detail_and_memory_peak"
+    )
+    fixture_schema = f"migration_{uuid4().hex}"
+    new_columns_sql = (
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'tasks' "
+        "AND column_name IN ('termination_detail', 'memory_peak_bytes') ORDER BY column_name"
+    )
+    # A transaction-scoped schema containing the prior layout. No application
+    # migration is executed against a non-fixture database.
+    with test_db_engine.connect() as connection, connection.begin():
+        connection.exec_driver_sql(f'CREATE SCHEMA "{fixture_schema}"')
+        connection.exec_driver_sql(f'SET LOCAL search_path TO "{fixture_schema}"')
+        connection.exec_driver_sql("CREATE TABLE tasks (task_id text PRIMARY KEY, status text)")
+        connection.exec_driver_sql("INSERT INTO tasks VALUES ('historical', 'SUCCESS')")
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()  # A re-run must not fail on the existing columns.
+            assert connection.exec_driver_sql(new_columns_sql).all() == [
+                ("memory_peak_bytes", "bigint"),
+                ("termination_detail", "json"),
+            ]
+            connection.exec_driver_sql(
+                "UPDATE tasks SET memory_peak_bytes = 6442450944, "
+                "termination_detail = '{\"mechanism\": \"kernel\"}'"
+            )
+            migration.downgrade()
+            migration.downgrade()
+            assert connection.exec_driver_sql(new_columns_sql).all() == []
+            # The previous binary still reads its existing columns.
+            assert connection.exec_driver_sql(
+                "SELECT status FROM tasks WHERE task_id = 'historical'"
+            ).scalar_one() == "SUCCESS"
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            "SELECT termination_detail::text, memory_peak_bytes FROM tasks"
+        ).all() == [(None, None)]
+        connection.exec_driver_sql(f'DROP SCHEMA "{fixture_schema}" CASCADE')
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reconciled_detail_is_dropped_when_a_stronger_reason_wins(
+    repository, execution_identity, test_db_engine,
+):
+    repo, _factory = repository
+    task_id = await _running_execution(
+        repo, execution_identity, prefix="stronger", worker_id="worker-a",
+    )
+    assert await repo.request_stop(
+        task_id=task_id, reason=TaskTerminationReason.USER_STOP, hard=False,
+    ) is not None
+
+    finalized = await repo.finalize_reconciled(
+        task_id=task_id,
+        termination_reason=TaskTerminationReason.WORKER_LOST,
+        termination_detail=_KERNEL_DETAIL,
+        memory_peak_bytes=7,
+    )
+
+    assert finalized is not None
+    assert finalized.termination_reason == TaskTerminationReason.USER_STOP
+    assert finalized.termination_detail is None
+    assert finalized.memory_peak_bytes == 7
+

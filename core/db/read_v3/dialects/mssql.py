@@ -2,6 +2,8 @@ import re
 from datetime import date, datetime, time
 from typing import override
 
+from sqlalchemy.types import UserDefinedType
+
 from core.db.read_v3.dialects.base import SQLDialect, to_python_scalar
 from core.db.read_v3.models import ValueKind
 
@@ -17,6 +19,25 @@ _MSSQL_STRING_TYPES = frozenset(
         "vector",
     }
 )
+
+
+class _SqlServerClrType(UserDefinedType):
+    """Preserve the native name so the planner selects .ToString() on SQL Server."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kw):
+        return type(self).__name__
+
+
+_CLR_TYPES = {name: type(name, (_SqlServerClrType,), {"cache_ok": True})
+              for name in ("hierarchyid", "geometry", "geography")}
+
+
+def register_clr_types(dialect) -> None:
+    # Keep custom driver mappings intact and never mutate the dialect class.
+    if not _CLR_TYPES.keys() <= dialect.ischema_names.keys():
+        dialect.ischema_names = {**_CLR_TYPES, **dialect.ischema_names}
 
 
 class MssqlDialect(SQLDialect):

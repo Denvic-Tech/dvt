@@ -3754,6 +3754,56 @@
 ### 2026-11-10 17:00:37
 - Отделены служебные индексы DBV3 от бизнес-колонок. Исправлен выбор одноимённых колонок в Select Columns, Filter и Join. Подтверждённая привязка физического индекса сохраняется в кэше и позволяет соединять диапазонные партиции без shuffle.
 
+### 2026-11-17 17:13:09
+- Добавлены DB-free бенчмарки трансформаций в services/task_benchmarking/pipelines/benchmarks/transform: 35 сценариев (базовая генерация, построчные ноды, цепочки из 10 нод, groupby, join, sort, set_index, pivot, unpivot, union, lag, общий upstream с одним и двумя стоками).
+- В обвязке task_benchmarking: BenchmarkSyntheticDataFrame получил схему dim и колонку key с заданной кардинальностью (key_cardinality); BenchmarkMaterialize получил режим checksum (count/sum по колонкам) и проверку порядка sorted_by; CLI получил опцию --set NODE.INPUT=VALUE для переопределения одного входа одной ноды.
+- Обновлены README обвязки, описание метрик в схеме отчёта и юнит-тесты в tests/unit/services/task_benchmarking.
+
+### 2026-11-17 17:56:13
+- Супервизор проверил бенчмарки трансформаций: просмотрены изменения обвязки task_benchmarking, пройдены юнит-тесты, повторены ключевые замеры (join, sort, set_index, group_by, потоки, два стока, дисковый shuffle и tasks, join на 20 млн строк у лимита памяти, потолки pandas и DuckDB) и отдельно сверено сопоставление строк в join. Отчёт: experiments/2026-11-17T18-00-00_transform-benchmark-baseline.md. Код продукта не менялся.
+
+### 2026-11-17 20:36:22
+- Обвязка task_benchmarking для замеров многопроцессного исполнения пайплайнов: добавлены тестовые ноды `BenchmarkMaterializeConcurrent` (один `dask.compute` по двум стокам), `BenchmarkStoreWrite`/`BenchmarkStoreRead` и модуль `store.py` (барьерный store в форматах Parquet, Arrow IPC и кодеке pipeline_cache), сценарии `pipelines/benchmarks/stages/*.json` и `write/<postgres|clickhouse>/two_branches_5m.json`; в `BenchmarkMaterialize` выделены общие хелперы compute. Обновлены README, описание метрик в схеме отчёта и юнит-тесты.
+
+### 2026-11-17 21:13:45
+- Супервизорская проверка бенчмарка процессов (benchmark gate 3.6): пересчитаны таблицы сабагента по сырым результатам, повторены ключевые замеры групп 1–3, результаты сошлись. Подтверждены дефекты форка dask: зависание графа с сортировкой из-за закрытого диспетчера callbacks и падение tasks-shuffle на 128/129 партициях. Дополнительно найдена тихая потеря строк в join и nunique при ровно 129 партициях с дисковым shuffle (shuffle.py:95). Код продукта не менялся; отчёт — experiments/2026-11-17T21-15-00_process-parallelism-benchmark.md.
+
+### 2026-11-18 18:02:30
+- Ресёрч выхода с форка dvt-dask (без изменений кода): отчёт `experiments/2026-11-18T18-00-00_dvt-dask-fork-exit-research.ru.md`. Инвентаризация форка против upstream-базы 0993aa9d3, использование API форка в DVT, атрибуция пяти дефектов (1–2 — баги upstream, исправлены в 2026.6.0), прототип колбэков нод на чистом upstream Dask 2026.3.0/2026.8.0, сравнение вариантов и этапы миграции.
+
+### 2026-11-18 20:22:35
+- Уход с форка dvt-dask, этапы 1-2: добавлен пакет core/dask_lifecycle - единственное место, где DVT получает события жизненного цикла выхода ноды из Dask (attach_lifecycle, lifecycle_scope, delayed_partitions, suppress_lifecycle_events). Две реализации: fork (адаптер к add_callbacks / PublicOperationCallbacks, поведение прежнее) и tap (сквозной шаг map_partitions на выходе ноды плюс стандартный dask.callbacks.Callback, без API форка). Выбор - config.DASK_LIFECYCLE.IMPLEMENTATION (env DASK_LIFECYCLE_IMPLEMENTATION), по умолчанию fork.
+- На шов переведены src/node_dsl/base_node/df_output.py, Kafka-чтение (src/modules/kafka_consumption/infra/dask_reader.py), core/parquet/write/dask.py, бенчмарк-нода BenchmarkMaterializeConcurrent и вызовы to_delayed в SaveExcel, SaveParquet и DataFrameGroupByAgg. Чтение npartitions / divisions при построении графа в df_output обёрнуто в suppress_lifecycle_events.
+- Тесты: tests/unit/core/dask_lifecycle (один набор сценариев на обе реализации), тест параллельной записи партиций в кэш, тест событий для отсортированного выхода ноды. Пакет dvt-dask в requirements не менялся.
+
+### 2026-11-18 21:26:05
+- Уход с форка dvt-dask, этап 3: во всех шести requirements пакет dvt-dask[complete]==2026.3.11 заменён на dask[dataframe]==2026.8.0; в requirements orchestrator и project_scheduler добавлен Jinja2==3.1.6 (раньше приходил транзитивно через extra complete).
+- Удалена реализация событий на API форка (core/dask_lifecycle/fork.py), настройка DASK_LIFECYCLE и выбор реализации; остался один механизм - сквозной шаг на выходе ноды плюс стандартный dask.callbacks.Callback. API пакета: OutputLifecycleHandlers, attach_lifecycle, delayed_partitions, suppress_lifecycle_events. При импорте пакета стадия оптимизатора tune выключается по умолчанию (как было на форке для графов нод).
+- Из core/parquet/write/dask.py убран мост к callbacks форка; тесты записи parquet и записи в БД V3 переведены на шов. Добавлены регрессионные тесты: join и group-by через продуктовые ноды на 128/129/130 партициях, события записи при нескольких запусках Dask, восстановление регистрации Callback.
+
+### 2026-11-19 15:27:22
+- Исправлено зависание записи в БД (WriteDataFrameToDB V3/V4) на больших графах после перехода на чистый dask: проверка пустого набора партиций в core/db/write_v3/dask.py и core/db/write_v4/dask.py вызывала ddf.to_delayed(), который запускает стадию слияния задач оптимизатора (fuse) со сверхлинейным временем на графах с джойнами и union; форк эту стадию для графов нод пропускал. Проверка заменена на ddf.npartitions == 0, сама запись не менялась.
+- Добавлены регрессионные тесты: запись V3 и V4 не запускает слияние задач и по-прежнему даёт события вышестоящих нод ровно один раз.
+
+### 2026-11-19 16:18:25
+- Исправлена нода SaveCSV после перехода на чистый dask: Dask to_csv запускал стадию слияния задач (fuse) на всём входном графе - на больших графах нода зависала, а события вышестоящих нод не приходили. Теперь to_csv получает DataFrame, пересобранный из несливаемых партиций (delayed_partitions); раскладка файлов и содержимое не изменились.
+- Добавлен tests/unit/src/nodes/write/test_save_csv.py: содержимое в однофайловом и многофайловом режимах, заголовок, индекс, разделитель, кодировка, пустой DataFrame, события вышестоящих нод ровно один раз, отсутствие слияния задач на графе нод.
+
+### 2026-11-19 20:22:14
+- Диагностика повторных вычислений внутри одного запуска пайплайна (только замеры, код продукта не менялся): посчитаны запуски планировщика Dask по местам вызова и число выполнений задач по нодам на графах бенчмарка, измерен эффект барьера материализации, сделан статический разбор сохранённых проектов инсталляции (БД только на чтение). Отчёт: experiments/2026-11-19T20-00-00_recompute-diagnosis.ru.md.
+
+### 2026-11-20 15:03:50
+- Прототип-замер барьера материализации (только замеры, код продукта не менялся): графы из продуктовых нод чтения из PostgreSQL и ClickHouse, join и записи V4 с барьером после ветвления и без него, проверка точности форматов хранения на типах DVT; отдельно разобран код процессора под встраивание барьера. Отчёт: experiments/2026-11-20T12-00-00_barrier-prototype.ru.md.
+
+### 2026-11-20 17:01:03
+- Измерен профиль чтения PostgreSQL в read_v3 (только замеры, код продукта не менялся): чтение 5 млн строк занимает 20.4 с и ограничено GIL клиента (fetchall, обёртка Row, сборка DataFrame, приведения типов), а не сервером; сравнены кандидаты на замену (COPY CSV через libpq, ADBC, connectorx) с матрицей совпадения типов. Найден дефект: bigint больше 2^53 рядом с NULL молча округляется на шаге строки → DataFrame. Отчёт: experiments/2026-11-20T18-00-00_postgres-read-profile.ru.md.
+
+### 2026-11-20 18:46:27
+- Добавлен быстрый путь чтения PostgreSQL в read_v3 через ADBC (Arrow, двоичный COPY): новый executor core/db/read_v3/executors/pg.py, выбор в resolve_executor, выключатель DB_PG_ARROW_READ (по умолчанию включён), зависимости adbc-driver-manager и adbc-driver-postgresql 1.13.0 в requirements.txt, task_worker и task_benchmarking. Путь включается только для проверенного списка типов и при совпадении параметров сессии; чтения меньше 100 000 строк, прочие типы и любые ошибки ADBC идут прежним путём через query_df. В _apply_output_type_hints пропускается приведение колонки, уже имеющей целевой dtype. Обновлены README нод ReadTableFromDBV3 и ReadQueryFromDBV3 (en, ru) и core/db/read_v3/README.md, добавлены модульные и интеграционные тесты. Замер на 5 млн строк: нода чтения 22 с против 4.7 с, проход PostgreSQL - join - ClickHouse 28.8 с против 9.1 с; результат записи совпадает.
+
+### 2026-11-20 18:58:49
+- Исправлено округление 64-битных целых рядом с NULL при чтении партиций в read_v3 (все диалекты, кроме ClickHouse): runner executor-а создаётся с exact_integers=True и возвращает колонку как Int64, если в ней есть значения от 2^53 по модулю и все они целые; остальные колонки и остальные потребители query_df (планировщик, статистика ключей, ExecuteSQL) не меняются. Из README нод ReadTableFromDBV3 и ReadQueryFromDBV3 убрана оговорка про bigint на пути Arrow, обновлён core/db/read_v3/README.md, добавлены тесты.
+
 ### 2026-11-16 18:20:47
 - Добавлен журнал установки на хосте с постоянной identity, идемпотентным приёмом операции, типизированными чекпоинтами и межпроцессным владением исполнителя. Проверены конкурентный приём, смена владельца после завершения процесса и права на Linux.
 
@@ -3852,3 +3902,107 @@
 
 ### 2026-11-20 17:46:07
 - При первом запуске install.sh запрашивает внешний IPv4 или IPv6 через ipify. Мастер добавляет внешнюю ссылку к локальным и предлагает оба адреса в форме. Явный --public-url и повторный запуск пропускают запрос. Добавлены автотесты и обновлена инструкция.
+
+### 2026-11-23 14:24:27
+- Добавлено обновление из UI DVT 1.22.0 и 1.23.0 через опубликованную 1.24.0 до выбранной стабильной версии. Менеджер сохраняет данные, исходный ID операции и маршрут при перезапуске, передаёт следующие шаги совместимому исполнителю и возвращает старое приложение при сбое до начала миграции. Добавлен приёмочный сценарий с запуском сохранённого проекта.
+
+### 2026-11-23 21:40:53
+- Добавлена поддержка обновления DVT 1.24.0-rc1–rc12 со старым менеджером по опубликованным ревизиям БД. Менеджер распознаёт исторический контейнер миграций, выполняет миграцию из целевого релиза и сохраняет поддержку 1.22.0 и 1.23.0.
+
+### 2026-11-26 12:22:06
+- Обновлена документация установки и обновления DVT. Описаны HTTP-мастер, первый вход, обслуживание, продолжение по ID и переход из прежнего менеджера через 1.24.0. Исправлены команды миграции и включения AI MCP, добавлены сведения о подписанных релизах и сценариях приёмки, согласованы руководства восстановления и офлайн-поставки.
+
+### 2026-12-03 14:35:10
+- Зависимость denvic-db-connection обновлена до 1.3.0 (тип подключения lakehouse/iceberg), для gateway и task_worker добавлен pyiceberg 0.12.0. Добавлены тип IO ICEBERG_CONNECTION(_ID), нода Iceberg Connection и нода Load Iceberg Table: чтение таблиц Iceberg с Parquet-файлами через каталог с учётом снапшота, delete-файлов и эволюции схемы, с отбором колонок, фильтром строк с отсечением файлов и выбором снапшота; целые значения с null читаются без потери точности. Добавлены README на двух языках, локали и юнит-тесты.
+
+### 2026-12-04 13:25:15
+- Load Iceberg Table: целевой размер партиции снижен до 32 МиБ (по замерам пик памяти на уровне Load Parquet), добавлено описание ноды для каталога и MCP-поиска. Нода проверена на живом стенде DVT с REST-каталогом Iceberg и S3 через API Gateway, MCP и UI.
+
+### 2026-12-10 09:23:17
+- Добавлена нода записи DataFrame в существующую таблицу Iceberg в формате Parquet с режимами append и overwrite, фильтром перезаписи и локалями RU и EN. Добавлены тесты записи. Чтение и запись используют общий модуль подключения к каталогу.
+
+### 2026-12-01 10:10:33
+- Образы Task Worker, Orchestrator и Project Scheduler запускают сервис в exec-форме CMD, а в Compose для них включён `init: true`: SIGTERM теперь получает сам процесс сервиса, а не оболочка, поэтому `docker stop` выполняет штатное завершение. Для Task Worker задан `stop_grace_period: 90s`. Отключение core dump перенесено из `ulimit` в запуск воркера.
+
+### 2026-12-01 10:12:44
+- Task Worker больше не начинает принимать задачи, если PostgreSQL недоступен или ревизия схемы не совпадает с релизом: проверка выполняется до создания пула, при ошибке процесс завершается с ненулевым кодом (раньше Celery только записывал исключение в лог и продолжал запуск). Ошибки расширений при старте по-прежнему не останавливают воркер.
+
+### 2026-12-01 10:15:18
+- Обслуживание (drain перед обновлением и резервной копией) теперь завершает ошибкой вложенные задачи в статусе PENDING без outbox, если их родитель завершён по любой причине и задача не была принята дольше 60 секунд. Раньше такие задачи обрабатывались только при родителе WORKER_LOST и могли бесконечно блокировать заморозку. Поведение для WORKER_LOST не изменилось.
+
+### 2026-12-01 10:21:52
+- Orchestrator объявляет воркер потерянным (WORKER_LOST) только тогда, когда слушатель heartbeat непрерывно получает кадры по своей подписке не меньше полного таймаута heartbeat. Слушатель каждые 2 секунды отправляет PING по подписанному соединению и переподключается после 4 секунд тишины. Недоступность Valkey или «глухая» подписка больше не переводят все выполняемые задачи в WORKER_LOST; то же правило действует для освобождения и ребалансировки резервов вложенного ожидания. Отсчёт после перезапуска Orchestrator идёт от первой успешной подписки.
+
+### 2026-12-01 10:21:52
+- Наблюдатель остановки в Task Worker останавливает конвейер, если строка задачи уже завершена кем-то другим (например, ERROR/WORKER_LOST), а не только при STOP, и продолжает опрос после ошибок чтения из PostgreSQL. Раньше такой конвейер продолжал работать, а первая ошибка БД завершала наблюдатель до конца задачи.
+
+### 2026-12-01 10:26:48
+- Узел запуска вложенного проекта при `cancel_on_timeout=true` запрашивает остановку дочерней задачи командой TASK_STOP через поток команд Orchestrator (Valkey), а не через gRPC: у воркера не задан адрес Orchestrator, и вызов уходил на 127.0.0.1. Orchestrator обрабатывает команду так же, как пользовательский STOP. Исправлено создание исключения «задача не найдена» в планировщике Orchestrator (раньше возникал TypeError). Обновлены README узла.
+
+### 2026-12-01 10:29:30
+- Task Worker, получив задачу с полезной нагрузкой, не прошедшей валидацию, теперь захватывает задачу по её ID и завершает её со статусом ERROR с публикацией терминального события. Раньше сообщение подтверждалось в Celery, а строка задачи навсегда оставалась в QUEUED.
+
+### 2026-12-01 10:55:42
+- Слушатель heartbeat в Orchestrator начинает новый период «слышимости» при каждом подтверждении подписки, в том числе после переподключения, выполненного самой клиентской библиотекой: heartbeat, отправленные до переподписки, могли быть пропущены, поэтому потеря воркера не объявляется раньше полного таймаута после неё.
+
+### 2026-12-01 10:55:42
+- Drain обслуживания завершает ошибкой и те непринятые вложенные задачи, у которых строка родителя уже удалена (например, вместе с проектом): условие теперь «нет активного родителя», срок ожидания тот же — 60 секунд.
+
+### 2026-12-11 08:28:03
+- Локальное Python-окружение, dev-образы и Dockerfile менеджера установки переведены на управление зависимостями через `uv` (`pyproject.toml`, `uv.lock`, `.python-version`) при сохранении prod-сборок и офлайн-поставки с проверкой согласованности версий зависимостей. Удалён отдельный сервис `services/dvt_ai_mcp`, его профиль `ai-mcp` убран из Compose, релизного Bake и скриптов запуска/установки, а хуки pre-commit/Codex, документация и инструкции разработчика обновлены под `uv` и перенесённое описание `docs/AI_MCP.md`.
+
+### 2026-12-11 11:13:34
+- Added the master_forms module (organization-scoped versioned reference tables, zero-duplication interval row revisions, per-row optimistic concurrency, and openpyxl Excel import/export), Alembic migration 0074 (ALEMBIC_REVISION=0074), MasterFormsSettings runtime limits, Gateway /master-forms REST endpoints, ReadMasterForm extraction node, project_transfer Master Form bindings, and in-process Gateway /mcp tools (list_master_forms, get_master_form, graph validation, and dvt-mcp-projects skill v1.1.0).
+
+### 2026-12-14 03:53:04
+- Rebased dev-master-forms onto origin/dev, preserving the previous uv and Gateway MCP merge resolutions and aligning uv.lock with DVT 1.25.0rc1.
+
+### 2026-12-14 04:50:14
+- Expose project readers, node names and version bindings on Master Form details, preserving organization counts and restricting graph details to owners and administrators.
+
+### 2026-12-14 04:55:03
+- Add Excel schema inference and atomic creation from reviewed columns. Keep private working copies and expiring editor sessions separate from pipeline data in migration 0075.
+
+### 2026-12-14 05:19:22
+- Set the packaged Alembic revision to 0075 and register the Master Form workspace table for migration autogeneration.
+
+### 2026-12-14 05:48:46
+- Support ordered, database-limited Master Form previews of up to 100 rows, preserving full reads by default. Cover the new query limits and response with Gateway tests.
+
+### 2026-12-14 05:57:35
+- Use published Master Form field comments for Data Catalog lineage and downstream descriptions, preserve catalog annotations, and refresh affected projections after schema changes. Cover active, pinned and unavailable versions and metadata and full runs.
+
+### 2026-12-14 08:17:23
+- Rebased dev-master-forms onto origin/dev at ea6f97e and updated the DVT version in uv.lock to 1.25.0rc2 without changing dependency versions.
+
+### 2026-12-14 10:27:45
+- Add migration 0076 for worker admission and per-task deadlines. Keep nested work running during worker changes and defer scheduled starts. Report execution timeouts separately from cancellation and worker loss.
+- Expose execution policy and section metadata through the superadmin settings API. Mask secrets in responses and combined change history.
+
+### 2026-12-14 10:29:00
+- Add superadmin Gateway operations and a recoverable Installation Manager workflow for changing proxy bindings and worker count, CPU and memory limits. Verify the installed revision, wait for active work when needed and roll back unconfirmed access after 120 seconds.
+- Carry confirmed settings through signed upgrades and backup recovery. Require explicit remapping for missing host IPs. Default new installations to four workers and retain environment-only process recycling. Document the operator flow and update the DVT UI submodule.
+
+### 2026-12-16 05:08:38
+- Replace the fixed MCP tool count with registry and backward compatibility checks, and verify that revoking an active token blocks the next request.
+
+### 2026-12-16 05:29:06
+- Bump DVT to 1.25.0rc4 and synchronize uv.lock so the Installation Manager build passes the locked dependency check.
+
+### 2026-12-16 08:15:48
+- Aligned the four backend images and tester on uv.lock, isolated Docker integration jobs and added JUnit, progress, inventory and cleanup checks. Guarded dependency installation against conflicting pins and Python module collisions. Fixed MCP and organization access fixtures, name validation and SDK fields, worker startup and pool recycling, ClickHouse Arrow conversion, SQL Server reflection and integration diagnostics.
+
+### 2026-12-16 08:20:17
+- Injected the existing orchestrator mock into Gateway cancellation tests and asserted that the route receives it, preventing an unused live gRPC channel during unit-test teardown.
+
+### 2026-12-16 09:47:37
+- Add a validated uv version command for stable and RC releases with dry runs, local tag checks and rollback on failure. Synchronize the DVT entry in uv.lock with 1.25.0rc5.
+
+### 2026-12-16 12:37:45
+- Expose the validated version command as uv run bump through editable, development-only release tools. Keep the original script working, include the package metadata in locked Docker builds and document setup and upgrades on Linux and Windows.
+
+### 2026-12-17 01:33:55
+- Added a locked release-tools group for signed packaging and installer checks. Shared the Alembic pin with the backend and kept it out of the installation manager runtime. Updated the lockfile, dependency tests and release documentation.
+
+### 2026-12-17 03:55:39
+- Offer a local version-only commit after a successful bump, defaulting to No. Add --commit and --no-commit, preserve unrelated staged edits, and stop the commit if the version files or HEAD change during confirmation.

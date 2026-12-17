@@ -1,17 +1,44 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import queue
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from billiard.exceptions import WorkerLostError
 
 from services.task_worker import celery_app
 
+from src.enums import ExtensionDepsStatus
 from src.logger import db_sink as logger_db_sink
+from src.modules.extension_management.infra import dependency_bootstrap
+
+
+@pytest.fixture(autouse=True)
+def _no_local_dependency_failures(monkeypatch) -> None:
+    monkeypatch.setattr(dependency_bootstrap, "_local_dependency_failures", {})
+    monkeypatch.setattr(celery_app, "_extension_child_report", None)
+
+
+def _extension(name: str, version: str = "1", **fields) -> SimpleNamespace:
+    return SimpleNamespace(**{
+        "name": name, "version": version, "is_installed": True, "is_enabled": True,
+        "deps_status": ExtensionDepsStatus.READY, "error_message": None,
+        "installed_at": None, "manifest_json": {}, **fields,
+    })
+
+
+def _use_extension_records(monkeypatch, records: list) -> None:
+    async def _load():
+        return list(records)
+
+    monkeypatch.setattr(celery_app, "_load_extension_records", _load)
+    monkeypatch.setattr(
+        celery_app, "_extension_generation",
+        lambda items: tuple(sorted((item.name, item.version) for item in items)),
+    )
 
 
 def test_task_worker_uses_configured_visibility_timeout() -> None:
@@ -36,6 +63,9 @@ def test_extension_runtime_is_initialized_before_prefork_pool(monkeypatch) -> No
             events.append("engine.disposed")
 
     monkeypatch.setattr(
+        celery_app, "_require_database_schema", lambda: events.append("schema.ready")
+    )
+    monkeypatch.setattr(
         celery_app,
         "_initialize_extension_runtime_before_pool",
         _fake_initialize_extension_runtime,
@@ -44,21 +74,52 @@ def test_extension_runtime_is_initialized_before_prefork_pool(monkeypatch) -> No
 
     celery_app._init_extension_runtime_before_pool()
 
-    assert events == ["extensions.initialized", "engine.disposed"]
+    assert events == ["schema.ready", "extensions.initialized", "engine.disposed"]
+
+
+def test_worker_start_is_aborted_when_database_schema_is_not_ready(monkeypatch) -> None:
+    events: list[str] = []
+
+    class _FakeSessionContext:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+    class _FakeEngine:
+        def dispose(self) -> None:
+            events.append("engine.disposed")
+
+    async def _fake_initialize_extension_runtime() -> None:
+        events.append("extensions.initialized")
+
+    def _schema_never_ready(_session, **_kwargs) -> None:
+        raise TimeoutError("Database did not reach the expected Alembic revision")
+
+    monkeypatch.setattr(celery_app, "Session", lambda _engine: _FakeSessionContext())
+    monkeypatch.setattr(celery_app, "wait_for_db", lambda _session: events.append("db.ready"))
+    monkeypatch.setattr(celery_app, "wait_for_alembic_migrations", _schema_never_ready)
+    monkeypatch.setattr(
+        celery_app,
+        "_initialize_extension_runtime_before_pool",
+        _fake_initialize_extension_runtime,
+    )
+    monkeypatch.setattr(celery_app, "engine", _FakeEngine())
+
+    # Celery swallows ordinary exceptions from signal receivers, so only SystemExit
+    # keeps a worker without a usable schema from consuming tasks.
+    with pytest.raises(SystemExit) as exit_info:
+        celery_app._init_extension_runtime_before_pool()
+
+    assert exit_info.value.code == 1
+    assert events == ["db.ready", "engine.disposed"]
 
 
 @pytest.mark.asyncio
 async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch) -> None:
     events: list[str] = []
     monkeypatch.setattr(celery_app, "_extension_runtime_initialized", False)
-
-    class _FakeSyncSessionContext:
-        def __enter__(self):
-            events.append("db.session.open")
-            return object()
-
-        def __exit__(self, *_args) -> None:
-            events.append("db.session.close")
 
     class _FakeAsyncSessionContext:
         async def __aenter__(self):
@@ -85,25 +146,19 @@ async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch
         async def dispose(self) -> None:
             events.append("async_engine.dispose")
 
-    async def _fake_ensure_extension_deps_installed(**_kwargs) -> None:
+    async def _fake_install_local_extension_deps(_names) -> dict:
         events.append("extensions.deps")
+        return {}
 
     async def _fake_get_extension_manager(*, session):
         assert session is not None
         events.append("extensions.manager")
         return _FakeManager()
 
-    monkeypatch.setattr(celery_app, "Session", lambda _engine: _FakeSyncSessionContext())
-    monkeypatch.setattr(celery_app, "wait_for_db", lambda _session: events.append("db.ready"))
     monkeypatch.setattr(
         celery_app,
-        "wait_for_alembic_migrations",
-        lambda _session, **_kwargs: events.append("migrations.ready"),
-    )
-    monkeypatch.setattr(
-        celery_app,
-        "ensure_extension_deps_installed",
-        _fake_ensure_extension_deps_installed,
+        "install_local_extension_deps",
+        _fake_install_local_extension_deps,
     )
     monkeypatch.setattr(
         celery_app,
@@ -113,19 +168,12 @@ async def test_extension_runtime_syncs_and_closes_pre_fork_resources(monkeypatch
     monkeypatch.setattr(celery_app, "get_extension_manager", _fake_get_extension_manager)
     monkeypatch.setattr(celery_app, "async_engine", _FakeAsyncEngine())
 
-    async def _fake_generation(**_kwargs):
-        return (("base",),)
-
-    monkeypatch.setattr(celery_app, "_read_extension_runtime_generation", _fake_generation)
+    _use_extension_records(monkeypatch, [_extension("base")])
 
     await celery_app._initialize_extension_runtime_before_pool()
 
     assert celery_app._extension_runtime_initialized is True
     assert events == [
-        "db.session.open",
-        "db.ready",
-        "migrations.ready",
-        "db.session.close",
         "extensions.deps",
         "async_db.session.open",
         "extensions.manager",
@@ -142,11 +190,9 @@ async def test_spawned_child_lazy_extension_bootstrap_runs_once(monkeypatch) -> 
     monkeypatch.setattr(celery_app, "_extension_runtime_initialized", False)
     monkeypatch.setattr(celery_app, "_extension_runtime_generation", None)
 
-    async def _read_generation(**_kwargs):
-        return (("extension-a", "1"),)
-
-    async def _deps(**_kwargs):
-        calls.append("deps")
+    async def _deps(names) -> dict:
+        calls.append(("deps", sorted(names)))
+        return {}
 
     class _SessionContext:
         async def __aenter__(self):
@@ -171,23 +217,23 @@ async def test_spawned_child_lazy_extension_bootstrap_runs_once(monkeypatch) -> 
         assert session is not None
         return _Manager()
 
-    monkeypatch.setattr(celery_app, "_read_extension_runtime_generation", _read_generation)
-    monkeypatch.setattr(celery_app, "ensure_extension_deps_installed", _deps)
+    _use_extension_records(monkeypatch, [_extension("extension-a")])
+    monkeypatch.setattr(celery_app, "install_local_extension_deps", _deps)
     monkeypatch.setattr(celery_app, "AsyncSessionLocal", lambda: _SessionContext())
     monkeypatch.setattr(celery_app, "get_extension_manager", _manager)
 
     assert await celery_app._ensure_extension_runtime_for_task_process_async() is True
     assert await celery_app._ensure_extension_runtime_for_task_process_async() is False
 
-    assert calls == ["deps", "sync", "close"]
+    assert calls == [("deps", ["extension-a"]), "sync", "close", ("deps", [])]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("old_generation", "new_generation"),
     [
-        ((), (("extension-a", "1"),)),
-        ((("extension-a", "1"),), (("extension-a", "2"),)),
+        ((), (("extension-a", "1"), ("extension-b", "1"))),
+        ((("extension-a", "1"), ("extension-b", "1")), (("extension-a", "2"), ("extension-b", "1"))),
     ],
 )
 async def test_process_runtime_reloads_once_for_extension_install_or_update(
@@ -199,11 +245,9 @@ async def test_process_runtime_reloads_once_for_extension_install_or_update(
     monkeypatch.setattr(celery_app, "_extension_runtime_initialized", True)
     monkeypatch.setattr(celery_app, "_extension_runtime_generation", old_generation)
 
-    async def _generation(**_kwargs):
-        return new_generation
-
-    async def _deps(**_kwargs):
-        calls.append("deps")
+    async def _deps(names) -> dict:
+        calls.append(("deps", sorted(names)))
+        return {}
 
     class _SessionContext:
         async def __aenter__(self):
@@ -224,8 +268,10 @@ async def test_process_runtime_reloads_once_for_extension_install_or_update(
         assert session is not None
         return _Manager()
 
-    monkeypatch.setattr(celery_app, "_read_extension_runtime_generation", _generation)
-    monkeypatch.setattr(celery_app, "ensure_extension_deps_installed", _deps)
+    _use_extension_records(
+        monkeypatch, [_extension(name, version) for name, version in new_generation],
+    )
+    monkeypatch.setattr(celery_app, "install_local_extension_deps", _deps)
     monkeypatch.setattr(celery_app, "AsyncSessionLocal", lambda: _SessionContext())
     monkeypatch.setattr(celery_app, "get_extension_manager", _manager)
 
@@ -236,7 +282,9 @@ async def test_process_runtime_reloads_once_for_extension_install_or_update(
         required_extension_names={"extension-a"}
     ) is False
 
-    assert calls == ["deps", "registry.reload"]
+    # Only the extension whose generation entry changed is installed again.
+    changed = sorted(name for name, _ in set(new_generation) - set(old_generation))
+    assert calls == [("deps", changed), "registry.reload", ("deps", [])]
     assert celery_app._extension_runtime_generation == new_generation
 
 
@@ -259,12 +307,58 @@ def test_recycled_spawned_child_starts_with_fresh_extension_bootstrap(monkeypatc
     assert runner.calls == 1
 
 
+def test_task_process_reports_new_local_failure_to_parent_even_when_the_task_fails(
+    monkeypatch,
+) -> None:
+    class _Runner:
+        def run(self, coro):
+            coro.close()
+            dependency_bootstrap.replace_local_dependency_failures({"broken": "No wheel"})
+            raise RuntimeError("Required extension 'broken' dependencies could not be installed")
+
+    requests: list[str] = []
+    monkeypatch.setattr(celery_app, "get_async_runner", _Runner)
+    monkeypatch.setattr(
+        celery_app, "request_parent_extension_runtime_refresh", lambda: requests.append("refresh"),
+    )
+
+    with pytest.raises(RuntimeError, match="could not be installed"):
+        celery_app.ensure_extension_runtime_for_task_process({"broken"})
+    assert requests == ["refresh"]
+
+    # The same failure again changes nothing, so the parent is not refreshed again.
+    with pytest.raises(RuntimeError, match="could not be installed"):
+        celery_app.ensure_extension_runtime_for_task_process({"broken"})
+    assert requests == ["refresh"]
+
+
+def test_parent_refresh_control_keeps_reported_local_failures(monkeypatch) -> None:
+    refresh = MagicMock()
+    monkeypatch.setattr(celery_app, "_get_extension_parent_refresh", lambda _consumer: refresh)
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
+    state = SimpleNamespace(consumer=object())
+
+    # The generation arrives as lists: the message transport has no tuples.
+    celery_app._refresh_extension_runtime_control(
+        state, local_failures={"broken": "No wheel"}, generation=[["extension-a", "1"]],
+    )
+    report = ((("extension-a", "1"),), {"broken": "No wheel"})
+    assert celery_app._extension_child_report == report
+
+    # A refresh requested without a report does not erase it.
+    celery_app._refresh_extension_runtime_control(state)
+    assert celery_app._extension_child_report == report
+
+
 def test_changed_prefork_child_requests_warm_parent_refresh(monkeypatch) -> None:
     broadcasts = []
 
     class _Control:
-        def broadcast(self, command: str, *, destination: list[str], reply: bool):
-            broadcasts.append((command, destination, reply))
+        def broadcast(
+            self, command: str, *, destination: list[str], reply: bool, arguments: dict,
+        ):
+            broadcasts.append((command, destination, reply, arguments))
 
     monkeypatch.setattr(
         celery_app, "current_task",
@@ -274,10 +368,18 @@ def test_changed_prefork_child_requests_warm_parent_refresh(monkeypatch) -> None
     monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
     monkeypatch.setattr(celery_app, "_is_main_process", lambda: False)
     monkeypatch.setattr(celery_app.celery_app, "control", _Control())
+    monkeypatch.setattr(celery_app, "_extension_runtime_generation", (("extension-a", "1"),))
+    dependency_bootstrap.replace_local_dependency_failures({"broken": "No matching wheel"})
 
     celery_app.request_parent_extension_runtime_refresh()
 
-    assert broadcasts == [("dvt_refresh_extension_runtime", ["celery@worker-a"], False)]
+    assert broadcasts == [(
+        "dvt_refresh_extension_runtime", ["celery@worker-a"], False,
+        {
+            "local_failures": {"broken": "No matching wheel"},
+            "generation": (("extension-a", "1"),),
+        },
+    )]
 
 
 def test_parent_refresh_control_uses_controller_and_reports_duplicate(monkeypatch) -> None:
@@ -314,52 +416,6 @@ def test_heartbeat_readiness_is_false_while_refresh_is_in_progress(monkeypatch) 
     )
     monkeypatch.setattr(celery_app, "consumer_is_ready", lambda *_args, **_kwargs: True)
     assert celery_app._execution_consumer_is_ready() is False
-
-
-def test_main_process_worker_lost_signal_finalizes_authoritative_execution(monkeypatch) -> None:
-    events: list[tuple[str, str]] = []
-
-    async def _finalize(task_id: str) -> None:
-        events.append(("finalize", task_id))
-
-    class _Runner:
-        def run(self, coro):
-            return asyncio.run(coro)
-
-    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
-    monkeypatch.setattr(
-        celery_app,
-        "mark_execution_slot_idle",
-        lambda *, task_id=None: events.append(("idle", task_id)),
-    )
-    monkeypatch.setattr(celery_app, "get_async_runner", lambda: _Runner())
-    monkeypatch.setattr(celery_app, "_finalize_worker_lost_execution", _finalize)
-
-    celery_app._handle_execution_child_failure(
-        sender=SimpleNamespace(name="task_worker.handle_task"),
-        task_id="task-crashed",
-        exception=WorkerLostError("child exited with signal 9"),
-    )
-
-    assert events == [("idle", "task-crashed"), ("finalize", "task-crashed")]
-
-
-def test_main_process_intentional_or_regular_failure_is_not_worker_lost(monkeypatch) -> None:
-    events: list[str] = []
-    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
-    monkeypatch.setattr(
-        celery_app,
-        "mark_execution_slot_idle",
-        lambda **_kwargs: events.append("idle"),
-    )
-
-    celery_app._handle_execution_child_failure(
-        sender=SimpleNamespace(name="task_worker.handle_task"),
-        task_id="task-failed",
-        exception=RuntimeError("normal task failure"),
-    )
-
-    assert events == []
 
 
 def test_prefork_child_uses_only_fork_safe_initialization(monkeypatch) -> None:
@@ -721,10 +777,155 @@ def test_runtime_inspect_reports_idle_pool_without_creating_refresh(monkeypatch)
     monkeypatch.setattr(celery_app, "_extension_parent_refresh", None)
     monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
     monkeypatch.setattr(celery_app, "_execution_consumer_is_ready", lambda: False)
+    dependency_bootstrap.replace_local_dependency_failures({"broken": "No wheel"})
 
     result = celery_app._inspect_extension_runtime(SimpleNamespace(consumer=consumer))
     assert result["ready"] is False
     assert result["active_queues"] == []
+    assert result["extension_dependency_failures"] == ["broken"]
     assert result["refresh"]["pool_target_size"] == 1
     assert result["refresh"]["children"] == []
     assert celery_app._extension_parent_refresh is None
+
+
+def test_closing_worker_is_not_ready_and_starts_or_resumes_no_refresh(monkeypatch) -> None:
+    monkeypatch.setattr(celery_app, "is_closing", lambda: True)
+    monkeypatch.setattr(celery_app, "consumer_is_ready", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(celery_app, "_extension_parent_refresh", None)
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "_is_main_process", lambda: True)
+
+    assert celery_app._execution_consumer_is_ready() is False
+    assert celery_app._get_extension_parent_refresh(object()).may_resume() is False
+
+    get_refresh = MagicMock()
+    monkeypatch.setattr(celery_app, "_get_extension_parent_refresh", get_refresh)
+    result = celery_app._refresh_extension_runtime_control(
+        SimpleNamespace(consumer=object()), local_failures={}, generation=None
+    )
+    assert "closing" in result["ok"]
+    get_refresh.assert_not_called()
+
+
+def test_unclean_death_hook_cancels_both_task_queues(monkeypatch) -> None:
+    consumer = MagicMock()
+    monkeypatch.setattr(celery_app, "_worker_consumer", consumer)
+
+    celery_app._stop_taking_tasks()
+
+    names = celery_app._extension_queue_names()
+    consumer.app.amqp.queues.deselect.assert_called_once_with(names)
+    assert [call.args[0] for call in consumer.cancel_task_queue.call_args_list] == list(names)
+
+
+def test_stop_hook_deselects_and_cancels_every_queue_before_raising(monkeypatch) -> None:
+    consumer = MagicMock()
+    first_error = ConnectionError("connection is dropping")
+    consumer.cancel_task_queue.side_effect = [first_error, None]
+    monkeypatch.setattr(celery_app, "_worker_consumer", consumer)
+
+    with pytest.raises(ConnectionError) as raised:
+        celery_app._stop_taking_tasks()
+
+    assert raised.value is first_error
+    consumer.app.amqp.queues.deselect.assert_called_once()
+    assert consumer.cancel_task_queue.call_count == 2
+
+
+@pytest.mark.parametrize("owes_a_write", [True, False])
+def test_refresh_failure_exits_only_when_no_final_write_is_owed(monkeypatch, owes_a_write):
+    exits: list[str] = []
+    monkeypatch.setattr(celery_app, "close_when_settled", lambda _reason: owes_a_write)
+    monkeypatch.setattr(celery_app, "exit_unusable_idle_worker", exits.append)
+    monkeypatch.setattr(celery_app, "_extension_parent_refresh", None)
+
+    refresh = celery_app._get_extension_parent_refresh(object())
+    refresh.on_failure("reload timed out")
+
+    assert exits == ([] if owes_a_write else ["reload timed out"])
+
+
+def test_worker_exits_when_the_supervisor_cannot_start(monkeypatch) -> None:
+    class _Exited(BaseException):
+        pass
+
+    def _exit(reason: str):
+        raise _Exited(reason)
+
+    def _broken_ports(**_kwargs):
+        raise OSError("no file descriptors left")
+
+    runner = MagicMock()
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "DatabaseLostExecutionPorts", _broken_ports)
+    monkeypatch.setattr(celery_app, "exit_process", _exit)
+    monkeypatch.setattr(celery_app, "get_async_runner", lambda: runner)
+
+    with pytest.raises(_Exited, match="no file descriptors left"):
+        celery_app._init_worker_main(sender=object())
+    runner.run.assert_not_called()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_forked_execution_process_drops_handlers_queued_to_the_main_process() -> None:
+    queued_id = celery_app.logger.add(lambda _message: None, enqueue=True)
+    read_fd, write_fd = os.pipe()
+    try:
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked child
+            try:
+                celery_app._drop_inherited_queued_log_handlers()
+                remaining = set(celery_app.logger._core.handlers)
+                celery_app.logger.info("logged by the child")
+                celery_app.logger.complete()
+                os.write(write_fd, b"dropped" if queued_id not in remaining and remaining else b"kept")
+            finally:
+                os._exit(0)
+        os.waitpid(pid, 0)
+        os.close(write_fd)
+        assert os.read(read_fd, 16) == b"dropped"
+        assert queued_id in celery_app.logger._core.handlers
+    finally:
+        os.close(read_fd)
+        celery_app.logger.remove(queued_id)
+
+
+def test_execution_process_offers_itself_to_the_oom_killer(monkeypatch, tmp_path) -> None:
+    target = tmp_path / "oom_score_adj"
+    target.write_text("0")
+    monkeypatch.setattr(celery_app, "_OOM_SCORE_ADJ_PATH", str(target))
+
+    celery_app._prefer_as_oom_victim()
+
+    assert target.read_text() == "1000"
+
+
+def test_failing_oom_score_adjustment_is_only_a_warning(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(celery_app, "_OOM_SCORE_ADJ_PATH", str(tmp_path / "missing" / "file"))
+
+    celery_app._prefer_as_oom_victim()
+
+
+@pytest.mark.parametrize(("main_process", "adjusted"), [(False, True), (True, False)])
+def test_only_the_prefork_execution_process_adjusts_its_oom_score(
+    monkeypatch, main_process, adjusted
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(celery_app.sys, "platform", "linux")
+    monkeypatch.setattr(celery_app, "_is_prefork_pool", lambda: True)
+    monkeypatch.setattr(celery_app, "_is_main_process", lambda: main_process)
+    monkeypatch.setattr(celery_app, "_prefer_as_oom_victim", lambda: calls.append("adjust"))
+    monkeypatch.setattr(celery_app.engine, "dispose", lambda: None)
+
+    celery_app._init_worker_child()
+
+    assert calls == (["adjust"] if adjusted else [])
+
+
+def test_memory_sampling_failure_does_not_stop_the_worker(monkeypatch) -> None:
+    def _broken_probe():
+        raise PermissionError("cgroup not readable")
+
+    monkeypatch.setattr(celery_app, "MemoryProbe", _broken_probe)
+
+    celery_app._start_memory_sampling()

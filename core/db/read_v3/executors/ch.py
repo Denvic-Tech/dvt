@@ -145,21 +145,19 @@ def _segment_arrow_specs(plan: ReadV3Plan) -> dict[str, _ArrowColumnSpec] | None
     return specs
 
 
-def _default_timezone_name(client: Client) -> str:
-    # Mirrors QueryContext.active_tz for a column without its own timezone (no query/column tz).
-    tz = client.server_tz if client.apply_server_timezone else tzutil.local_tz
-    name = getattr(tz, "zone", None)
-    if not name:
-        raise _ArrowConversionError(f"Cannot name the client default timezone {tz!r}")
-    return str(name)
-
-
 def _target_timezone(spec: _ArrowColumnSpec, client: Client) -> str | None:
-    name = spec.timezone or _default_timezone_name(client)
-    # query_df returns naive datetimes when the active timezone is UTC.
-    if name.upper() == "UTC" and not client.utc_tz_aware:
+    # Match the driver's query_df policy, including naive UTC and schema mode.
+    context = client.create_query_context(query="", as_pandas=True)
+    column_tz = tzutil.resolve_zone(spec.timezone) if spec.timezone else None
+    tz = context.active_tz(column_tz)
+    if tz is None:
         return None
-    return name
+    if tzutil.is_utc_timezone(tz):
+        return "UTC"
+    name = getattr(tz, "key", None) or getattr(tz, "zone", None)
+    if not name:
+        raise _ArrowConversionError(f"Cannot name the client timezone {tz!r}")
+    return str(name)
 
 
 def _convert_column(  # noqa: PLR0911
@@ -231,8 +229,8 @@ def _convert_column(  # noqa: PLR0911
             chunked = chunked.cast(pa.int32()).cast(pa.date32())
         elif not (pa.types.is_date(arrow_type) or pa.types.is_timestamp(arrow_type)):
             raise _ArrowConversionError(f"Column {field.name!r}: expected dates, got {arrow_type}")
-        # Naive nanoseconds like query_df; out-of-range values raise ArrowInvalid.
-        return chunked.cast(pa.timestamp("ns")).to_pandas()
+        # The locked driver represents Date and Date32 as whole seconds.
+        return chunked.cast(pa.timestamp("s")).to_pandas()
 
     if kind == "datetime":
         if pa.types.is_integer(arrow_type):
@@ -243,7 +241,8 @@ def _convert_column(  # noqa: PLR0911
                 f"Column {field.name!r}: expected timestamps, got {arrow_type}"
             )
         # Casting keeps the instant and relabels the timezone; naive output is UTC wall clock.
-        return chunked.cast(pa.timestamp("ns", tz=_target_timezone(spec, client))).to_pandas()
+        target = pa.timestamp(chunked.type.unit, tz=_target_timezone(spec, client))
+        return chunked.cast(target).to_pandas()
 
     if kind == "decimal":
         if not pa.types.is_decimal(arrow_type):

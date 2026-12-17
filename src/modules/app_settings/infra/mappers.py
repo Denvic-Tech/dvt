@@ -87,7 +87,7 @@ def setting_definition_to_schema(definition: SettingDefinition) -> AppSettingDef
         name=definition.name,
         value_type=_annotation_value_schema(annotation),
         nullable=nullable,
-        default=_to_plain_value(definition.default),
+        default=None if definition.secret else _to_plain_value(definition.default),
         ge=definition.ge,
         le=definition.le,
         min_length=definition.min_length,
@@ -101,6 +101,8 @@ def setting_definition_to_schema(definition: SettingDefinition) -> AppSettingDef
         env_var=definition.env_var,
         setup_label=definition.setup_label,
         setup_type=infer_setup_type(definition.key, definition),
+        superadmin_only=definition.superadmin_only,
+        section=definition.section, unit=definition.unit, keywords=list(definition.keywords),
     )
 
 

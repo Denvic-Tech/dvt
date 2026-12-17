@@ -1,7 +1,7 @@
 services:
 
   base:
-    image: dvt/base:latest
+    image: dvt/base:${DVT_BUILD_TAG:-latest}
     build:
       context: .
       dockerfile: docker/base.Dockerfile
@@ -9,7 +9,7 @@ services:
     command: [ "true" ]
 
   base-odbc:
-    image: dvt/base-odbc:latest
+    image: dvt/base-odbc:${DVT_BUILD_TAG:-latest}
     build:
       context: .
       dockerfile: docker/base-odbc.Dockerfile
@@ -17,7 +17,7 @@ services:
     command: [ "true" ]
 
   dev-builder:
-    image: dvt/builder:latest
+    image: dvt/builder:${DVT_BUILD_TAG:-latest}
     build:
       context: .
       dockerfile: docker/dev-builder.Dockerfile
@@ -27,12 +27,3 @@ services:
     command: [ "true" ]
     depends_on:
       - base
-
-  deps:
-    image: dvt/deps:latest
-    build:
-      context: .
-      dockerfile: docker/deps.Dockerfile
-
-    env_file: .env
-    command: [ "true" ]

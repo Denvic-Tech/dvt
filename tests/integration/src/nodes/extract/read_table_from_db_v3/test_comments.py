@@ -7,7 +7,6 @@ from tests.integration.fixtures.db_comments import (
 
 from src.nodes.extract.read_table_from_db_v3 import ReadTableFromDBV3
 
-pytest_plugins = ["tests.integration.fixtures.db_comments"]
 pytestmark = pytest.mark.docker_required
 
 

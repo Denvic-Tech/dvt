@@ -252,7 +252,7 @@ async def test_create_organization_without_required_fields(
         json=invalid_data
     )
     
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ from tests.integration.fixtures.db_comments import COMMENT_DIALECTS
 
 from core.db.ddl.column_actions import apply_table_column_actions
 from core.db.ddl.column_comments import execute_ddl_sql, mysql_column_definition
-from core.db.ddl.models import TableColumnAction
+from core.db.ddl.models import ClickHouseEngineSpec, TableColumnAction, TableCreateSpec
 from core.db.ddl.table import (
     create_typed_table_from_columns,
     execute_raw_create_table_sql,
@@ -19,7 +19,6 @@ from core.db.write_v4 import WriteRequest, WriteTarget, write_dataframe
 from core.metadata.db_metadata.comments import normalize_comment
 from core.types import DataType, DBColumn
 
-pytest_plugins = ["tests.integration.fixtures.db_comments"]
 pytestmark = pytest.mark.docker_required
 TEXT = "  Клиент O'Brien; :name 100% \\ путь\nОписание  "
 
@@ -71,6 +70,10 @@ def test_typed_and_generated_creation_round_trip(comments_engine, raw):
         DBColumn(name="id", dtype=DataType.INT, nullable=False, comment=TEXT),
         DBColumn(name="plain", dtype=DataType.INT, nullable=True),
     ]
+    spec = (
+        TableCreateSpec(clickhouse=ClickHouseEngineSpec(order_by=["id"]))
+        if engine.dialect.name == "clickhouse" else None
+    )
     try:
         if raw:
             sql = generate_create_table_ddl_from_columns(
@@ -78,10 +81,11 @@ def test_typed_and_generated_creation_round_trip(comments_engine, raw):
                 table_name=name,
                 columns=columns,
                 preserve_input_nullable=True,
+                table_create_spec=spec,
             )
             execute_raw_create_table_sql(engine=engine, create_table_sql=sql)
         else:
-            create_typed_table_from_columns(engine=engine, table_name=name, columns=columns)
+            create_typed_table_from_columns(engine=engine, table_name=name, columns=columns, spec=spec)
         assert comments(engine, name) == {"id": TEXT, "plain": None}
         action = TableColumnAction(
             type="add_column",
@@ -104,7 +108,7 @@ def test_typed_and_generated_creation_round_trip(comments_engine, raw):
             ],
         )
         assert comments(engine, name)["added"] == "recreated"
-        recreate_table_safely(engine=engine, table_name=name, columns=columns)
+        recreate_table_safely(engine=engine, table_name=name, columns=columns, spec=spec)
         assert comments(engine, name) == {"id": TEXT, "plain": None}
     finally:
         sa.Table(name, sa.MetaData()).drop(engine, checkfirst=True)

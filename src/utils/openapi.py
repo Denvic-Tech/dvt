@@ -24,6 +24,26 @@ def _remap_refs(obj: Any) -> Any:
     return obj
 
 
+def _restore_binary_format(obj: Any) -> None:
+    """Rewrite upload fields from `contentMediaType` back to `format: binary` in place.
+
+    The UI client generator needs `format: binary` to type an upload as a file.
+    """
+    if isinstance(obj, dict):
+        if (
+                obj.get("type") == "string"
+                and obj.get("contentMediaType") == "application/octet-stream"
+                and "format" not in obj
+        ):
+            del obj["contentMediaType"]
+            obj["format"] = "binary"
+        for value in obj.values():
+            _restore_binary_format(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            _restore_binary_format(item)
+
+
 def _add_schema_to_components(openapi: dict, name: str, schema: dict):
     comps = openapi.setdefault("components", {}).setdefault("schemas", {})
     # Вынесем $defs в components.schemas
@@ -62,7 +82,7 @@ def rebuild_openapi(
     include_models = include_models or []
     for model in include_models:
 
-        if issubclass(model, BaseModel):
+        if isinstance(model, type) and issubclass(model, BaseModel):
             name = model.__name__
             schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
 
@@ -79,6 +99,7 @@ def rebuild_openapi(
 
     # --- финальный проход: переписать любые оставшиеся $ref из $defs ---
     base_openapi = _remap_refs(base_openapi)
+    _restore_binary_format(base_openapi)
 
     # Если хочешь — положи схему обратно в приложение:
     app.openapi_schema = base_openapi

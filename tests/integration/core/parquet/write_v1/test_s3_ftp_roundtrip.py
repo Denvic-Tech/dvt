@@ -8,8 +8,8 @@ import fsspec
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+from testcontainers.community.minio import MinioContainer
 from testcontainers.core.container import DockerContainer
-from testcontainers.minio import MinioContainer
 
 import core.parquet.write.writer as parquet_writer
 from core.parquet.write import ParquetWriteRequest, write_dataframe

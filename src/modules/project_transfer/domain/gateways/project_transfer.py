@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from ..entities import BundleConnection, ScheduleSnapshot
+from ..entities import BundleConnection, ScheduleSnapshot, TransferMasterForm
 from ..value_objects import ExistingConnection, InstanceInfo, NodeTypeInfo, TransferActor
 
 
@@ -43,6 +43,16 @@ class ConnectionCatalogGateway(Protocol):
         actor: TransferActor,
     ) -> str:
         """Create a connection owned by the actor; returns its id."""
+        ...
+
+
+class MasterFormsTransferGateway(Protocol):
+    async def get(self, form_id: str, *, organization_id: str) -> TransferMasterForm | None:
+        """Get a non-deleted form and its published schemas in the given organization."""
+        ...
+
+    async def list(self, *, organization_id: str) -> list[TransferMasterForm]:
+        """List non-deleted forms and their published schemas in the given organization."""
         ...
 
 

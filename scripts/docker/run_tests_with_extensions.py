@@ -10,12 +10,14 @@ try:
     from scripts.docker.test_runner import (
         PROJECT_DIR,
         collect_extension_test_dirs,
+        expected_extension_suites,
         resolve_extension_test_target,
     )
 except ModuleNotFoundError:
     from test_runner import (  # type: ignore[no-redef]
         PROJECT_DIR,
         collect_extension_test_dirs,
+        expected_extension_suites,
         resolve_extension_test_target,
     )
 
@@ -89,6 +91,10 @@ def build_test_targets(
         tests_type=tests_type,
         extensions_data_dir=extensions_dir,
     )
+    expected = set(expected_extension_suites())
+    found = {Path(path).parts[1] for path in extension_dirs}
+    if expected - found:
+        raise ValueError(f"Missing extension test suites: {sorted(expected - found)}")
     if extension_dirs:
         print(f"Найдены тесты расширений: {', '.join(extension_dirs)}")
     test_targets.extend(extension_dirs)
@@ -134,6 +140,7 @@ def run(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
 
+        print(f"Selected test paths: {test_targets}", flush=True)
         pytest_command = [
             sys.executable,
             "-m",

@@ -1,3 +1,13 @@
-from .task_execution import NestedWaitReservationGateway, TaskCancellationGateway, TaskTransport
+from .task_execution import (
+    BrokerFacts,
+    NestedWaitReservationGateway,
+    TaskCancellationGateway,
+    TaskTransport,
+)
 
-__all__ = ["NestedWaitReservationGateway", "TaskCancellationGateway", "TaskTransport"]
+__all__ = [
+    "BrokerFacts",
+    "NestedWaitReservationGateway",
+    "TaskCancellationGateway",
+    "TaskTransport",
+]

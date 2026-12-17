@@ -30,6 +30,7 @@ from src.modules.project_transfer.infra.gateways import (
     LocalInstanceInfoProvider,
     ProjectSchedulerGateway,
     RegistryNodeTypeCatalog,
+    SQLMasterFormsTransferGateway,
 )
 from src.modules.project_transfer.infra.repositories import (
     SQLProjectTransferReadRepository,
@@ -141,6 +142,7 @@ async def export_route_impl(
         repository=SQLProjectTransferReadRepository(session),
         connections=_connections_gateway(user),
         node_types=_node_catalog(session),
+        master_forms=SQLMasterFormsTransferGateway(session),
         schedules=schedules,
         cipher=PassphraseSecretsCipher(),
         instance_info=_instance_info(),
@@ -181,6 +183,7 @@ async def preview_import_route_impl(
         repository=SQLProjectTransferWriteRepository(session),
         connections=_connections_gateway(user),
         node_types=_node_catalog(session),
+        master_forms=SQLMasterFormsTransferGateway(session),
     ).execute(bundle, target, actor=_actor(user))
     return mappers.preview_to_schema(preview)
 
@@ -203,6 +206,7 @@ async def import_route_impl(
         repository=SQLProjectTransferWriteRepository(session),
         connections=_connections_gateway(user),
         node_types=_node_catalog(session),
+        master_forms=SQLMasterFormsTransferGateway(session),
         schedules=ProjectSchedulerGateway(session, scheduler_client),
         cipher=PassphraseSecretsCipher(),
     ).execute(bundle, target, decisions, actor=_actor(user))

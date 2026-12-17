@@ -1,12 +1,10 @@
 x-tester-service: &tester-service
-  image: dvt/tester:latest
+  image: dvt/tester:${DVT_BUILD_TAG:-latest}
   build:
     context: .
     dockerfile: services/tester/docker/dev.Dockerfile
     additional_contexts:
-      dvt_deps_image: "service:deps"
       dvt_dev_builder_image: "service:dev-builder"
-      dvt_base_image: "service:base"
       dvt_base_odbc_image: "service:base-odbc"
   env_file:
     - .env
@@ -28,16 +26,22 @@ services:
     environment:
       LOG_TO_DB: "false"
       EXTENSIONS_VOLUME_PATH: /app/extensions
+      EXTENSIONS_DATA_DIR: /app/extensions
       DVT_INTEGRATION_IMAGE_PREFIX: ${DVT_INTEGRATION_IMAGE_PREFIX:-dvt}
       DVT_INTEGRATION_IMAGE_TAG: ${DVT_INTEGRATION_IMAGE_TAG:-latest}
       DOCKER_HOST: unix:///var/run/docker.sock
       TC_MAX_TRIES: "600"
       TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE: /var/run/docker.sock
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
-      TESTCONTAINERS_RYUK_DISABLED: "true"
+      TESTCONTAINERS_RYUK_DISABLED: "false"
+      DVT_EXPECTED_EXTENSIONS: ${DVT_EXPECTED_EXTENSIONS:-}
+      DVT_EXPECTED_EXTENSION_SUITES: ${DVT_EXPECTED_EXTENSION_SUITES:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${EXTENSIONS_VOLUME_PATH:-./extensions}:/app/extensions
+    # Only this disposable tester owns the installed files. Never bind the
+    # development extension directory into an installer or cleanup command.
+    tmpfs:
+      - /app/extensions:size=2g
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -205,9 +209,7 @@ services:
       context: .
       dockerfile: services/task_benchmarking/docker/dev.Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
-        dvt_base_image: "service:base"
         dvt_base_odbc_image: "service:base-odbc"
     image: dvt/task-benchmarking:dev
     container_name: dvt-task-benchmarking

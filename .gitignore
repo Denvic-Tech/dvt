@@ -130,6 +130,7 @@ celerybeat.pid
 # Environments
 .env
 .venv
+.uv-cache/
 env/
 venv/
 ENV/
@@ -192,7 +193,8 @@ node_modules/
 
 garage-marker
 
-contracts/src/
+contracts/src/*
+!contracts/src/__init__.py
 
 nul
 

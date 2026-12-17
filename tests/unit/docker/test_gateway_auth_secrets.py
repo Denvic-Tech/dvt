@@ -13,7 +13,8 @@ AUTH_ENV_MAPPING = {
 
 
 def _gateway_environment(path: str) -> dict[str, str]:
-    content = yaml.safe_load((PROJECT_ROOT / path).read_text(encoding="utf-8"))
+    # Only inspect string values. Compose handles merge tags such as !override.
+    content = yaml.load((PROJECT_ROOT / path).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     return content["services"]["gateway"]["environment"]
 
 

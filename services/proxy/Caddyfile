@@ -1,21 +1,16 @@
+{
+    # Requests still open 3 seconds after a stop are closed, so a stop never waits for a long-lived stream.
+    grace_period 3s
+}
+
 :80 {
-    # 1) DVT AI MCP Streamable HTTP
-    @mcp_enabled {
-        path /mcp /mcp/*
-        expression `{$DVT_AI_MCP_ENABLED:false} == true`
-    }
-    handle @mcp_enabled {
-        reverse_proxy {$AI_MCP_HOST}:{$AI_MCP_PORT} {
+    # 1) MCP for AI agents, served by the Gateway; its runtime setting ai_mcp.enabled
+    #    decides availability. Buffering stays off for the GET event stream.
+    @mcp path /mcp /mcp/*
+    handle @mcp {
+        reverse_proxy {$GATEWAY_HOST}:{$GATEWAY_PORT} {
             flush_interval -1
         }
-    }
-
-    @mcp_disabled {
-        path /mcp /mcp/*
-        expression `{$DVT_AI_MCP_ENABLED:false} != true`
-    }
-    handle @mcp_disabled {
-        respond "Not Found" 404
     }
 
     # 2) Internal

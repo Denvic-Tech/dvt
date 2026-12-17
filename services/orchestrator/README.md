@@ -57,18 +57,17 @@ redelivery после жёсткого падения worker на время д�
 
 ## Локальный запуск
 
-```powershell
-{venv_dir_path}\Scripts\python.exe -m services.orchestrator.main
+Выполните [настройку Python-окружения](../../docs/DEVELOPMENT.ru.md#2-зависимости-python-и-grpc-контракты)
+и запустите сервис из корня репозитория.
+
+```shell
+uv run --no-sync python -m scripts.services.run_orchestrator
 ```
 
 ## Docker
 
-В директории сервиса есть Dockerfiles:
-
-- `services/orchestrator/docker/dev.Dockerfile`
-- `services/orchestrator/docker/prod.Dockerfile`
-
-Оба запускают gRPC сервер и используют переменные
+Файл `services/orchestrator/docker/Dockerfile` содержит этапы `development` и
+`production`. Оба запускают gRPC-сервер и используют переменные
 `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT`.
 
 ## Связанные сервисы

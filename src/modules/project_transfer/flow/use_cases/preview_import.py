@@ -3,11 +3,13 @@ from __future__ import annotations
 from ...domain.entities import (
     ConnectionPreview,
     ImportPreview,
+    MasterFormPreview,
     ProjectBundle,
     ProjectPreview,
     VariablePreview,
 )
-from ...domain.gateways import ConnectionCatalogGateway, NodeTypeCatalog
+from ...domain.gateways import ConnectionCatalogGateway, MasterFormsTransferGateway, NodeTypeCatalog
+from ...domain.policies import master_form_candidate
 from ...domain.repositories import ProjectTransferWriteRepository
 from ...domain.types import ImportMode, TransferWarningCode
 from ...domain.value_objects import ImportTarget, TransferActor, TransferWarning
@@ -21,9 +23,11 @@ class PreviewImportUseCase:
         repository: ProjectTransferWriteRepository,
         connections: ConnectionCatalogGateway,
         node_types: NodeTypeCatalog,
+        master_forms: MasterFormsTransferGateway | None = None,
     ) -> None:
         self._validator = ImportTargetValidator(repository)
         self._connections = connections
+        self._master_forms = master_forms
         self._nodes = NodeInspector(node_types)
 
     async def execute(
@@ -113,4 +117,54 @@ class PreviewImportUseCase:
             target_has_graph=bool(context.project and context.project.has_graph),
             can_manage_schedules=actor.can_manage_schedules,
             warnings=warnings,
+            master_forms=await self._preview_master_forms(bundle, actor, warnings),
         )
+
+    async def _preview_master_forms(
+        self,
+        bundle: ProjectBundle,
+        actor: TransferActor,
+        warnings: list[TransferWarning],
+    ) -> list[MasterFormPreview]:
+        used_refs = {ref for project in bundle.projects for ref in project.master_form_refs}
+        if not used_refs:
+            return []
+        forms = (
+            await self._master_forms.list(organization_id=actor.organization_id)
+            if self._master_forms is not None
+            else []
+        )
+        previews = []
+        for reference in bundle.master_forms:
+            if reference.ref not in used_refs:
+                continue
+            candidates = [master_form_candidate(reference, form) for form in forms]
+            candidates.sort(
+                key=lambda candidate: (
+                    not candidate.schema_compatible,
+                    candidate.name != reference.name,
+                    candidate.name.casefold(),
+                    candidate.id,
+                )
+            )
+            if not any(candidate.schema_compatible for candidate in candidates):
+                label = reference.name or reference.ref
+                warnings.append(
+                    TransferWarning(
+                        code=TransferWarningCode.MASTER_FORM_NO_COMPATIBLE_CANDIDATE,
+                        message=f"No compatible Master Form was found for '{label}'",
+                        details={"form_ref": reference.ref},
+                    )
+                )
+            previews.append(
+                MasterFormPreview(
+                    ref=reference.ref,
+                    name=reference.name,
+                    pinned_version_number=reference.pinned_version_number,
+                    pinned_version_tag=reference.pinned_version_tag,
+                    expected_columns=reference.expected_columns,
+                    inaccessible=reference.inaccessible,
+                    candidates=candidates,
+                )
+            )
+        return previews

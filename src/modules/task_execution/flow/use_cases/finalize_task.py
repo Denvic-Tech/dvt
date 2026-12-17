@@ -14,6 +14,7 @@ class FinalizeTaskUseCase:
         status: TaskExecutionStatus,
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
+        memory_peak_bytes: int | None = None,
     ) -> bool:
         return await self._repository.finalize(
             task_id=task_id,
@@ -21,4 +22,5 @@ class FinalizeTaskUseCase:
             status=status,
             message=message,
             termination_reason=termination_reason,
+            memory_peak_bytes=memory_peak_bytes,
         )

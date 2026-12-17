@@ -15,6 +15,7 @@ import yaml
 from ..domain.operation_state import (
     FailureReason,
     InstanceIdentity,
+    OperationKind,
     OperationRequest,
     ReleasePin,
     _public_origin,
@@ -48,6 +49,16 @@ DATABASE_ENV = {
     "VALKEY_DB",
 }
 AI_SECRET = "DVT_AI_MCP_INTERNAL_SECRET"
+AI_MCP_SERVICE = "dvt-ai-mcp"
+
+
+def mcp_container(images) -> bool:
+    """Whether a signed image set runs AI MCP in its own container behind a Compose profile.
+
+    Every release before the Gateway served `/mcp` itself lists this image, because the full
+    Compose model always includes the service. Later releases do not.
+    """
+    return AI_MCP_SERVICE in images
 
 
 class ObservedRelease(WireModel):
@@ -107,7 +118,14 @@ def effective_config(
     identity: InstanceIdentity,
     request: OperationRequest,
     release_version: str,
+    *,
+    container_mcp: bool,
 ) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Resolve the release settings; `container_mcp` is `mcp_container` of the signed images.
+
+    Without the container the saved profile and secret of an earlier release are accepted and
+    left alone, and the flag only supplies the Gateway's initial runtime setting.
+    """
     environment = dict(values)
     public_origins = [
         origin.strip() for origin in values.get("DVT_PUBLIC_URL", "").split(";") if origin.strip()
@@ -131,7 +149,11 @@ def effective_config(
     )
     if saved_profiles - {"ai-mcp"}:
         raise compose_error("The selected configuration has unsupported Compose profiles")
-    if saved_enabled != ("ai-mcp" in saved_profiles) and "DVT_AI_MCP_ENABLED" in values:
+    if (
+        container_mcp
+        and saved_enabled != ("ai-mcp" in saved_profiles)
+        and "DVT_AI_MCP_ENABLED" in values
+    ):
         raise compose_error("Saved AI MCP settings disagree with the saved Compose profiles")
     enabled = (
         request.ai_mcp_enabled
@@ -139,13 +161,14 @@ def effective_config(
         else saved_enabled or bool(saved_profiles)
     )
     try:
-        workers = request.task_workers_count or int(environment.get("DVT_TASK_WORKERS_COUNT", "1"))
+        fallback = "4" if request.kind is OperationKind.INSTALL else "1"
+        workers = request.task_workers_count or int(environment.get("DVT_TASK_WORKERS_COUNT", fallback))
         app_port = request.app_port or int(environment.get("DVT_EXTERNAL_PORT", "80"))
         if workers < 1 or not 1 <= app_port <= 65535:
             raise ValueError
     except ValueError:
         raise compose_error("Invalid application port or worker count") from None
-    if enabled and not environment.get(AI_SECRET, "").strip():
+    if container_mcp and enabled and not environment.get(AI_SECRET, "").strip():
         raise compose_error("The enabled AI MCP profile requires a saved internal secret")
     environment.update(
         {
@@ -160,7 +183,7 @@ def effective_config(
             "DVT_TASK_WORKERS_COUNT": str(workers),
         }
     )
-    profiles = ("ai-mcp",) if enabled else ()
+    profiles = ("ai-mcp",) if enabled and container_mcp else ()
     environment.setdefault("DVT_NETWORK_NAME", f"{identity.compose_project}_dvt-net")
     environment.setdefault("DVT_NETWORK_EXTERNAL", "false")
     environment["COMPOSE_PROFILES"] = ",".join(profiles)
@@ -225,7 +248,7 @@ def check_model(
         raise compose_error("Compose images do not match the signed platform-specific image set")
 
     gateway = model["services"]["gateway"].get("environment") or {}
-    mcp = model["services"].get("dvt-ai-mcp")
+    mcp = model["services"].get(AI_MCP_SERVICE)
     if active:
         worker = model["services"]["task-worker"]
         replicas = (worker.get("deploy") or {}).get("replicas", worker.get("scale", 1))
@@ -234,6 +257,15 @@ def check_model(
                 "The resolved worker replica count disagrees with the selected configuration"
             )
         enabled = environment.get("DVT_AI_MCP_ENABLED") == "true"
+        if not mcp_container(release.images):
+            # The Gateway serves MCP and takes the flag once as its initial runtime setting.
+            if str(gateway.get("DVT_AI_MCP_ENABLED", "false")).lower() not in (
+                ("true",) if enabled else ("", "false", "0")
+            ):
+                raise compose_error(
+                    "The Gateway's initial AI MCP setting disagrees with the selected configuration"
+                )
+            return
         if enabled != (mcp is not None):
             raise compose_error(
                 "The resolved AI MCP service set disagrees with the requested profile"
@@ -275,10 +307,9 @@ def _check_binding_collisions(services: dict[str, Service]) -> None:
             continue
         if (
             left.address == right.address
-            or "::" in (left.address, right.address)
             or (
-                "0.0.0.0" in (left.address, right.address)
-                and not any(":" in binding.address for binding in (left, right))
+                ipaddress.ip_address(left.address).version == ipaddress.ip_address(right.address).version
+                and {left.address, right.address}.intersection({"0.0.0.0", "::"})
             )
         ):
             raise compose_error("Two Compose bindings compete for the same host port")
@@ -546,7 +577,19 @@ def compare_project(
                 "A running service image differs from the independently established source"
             )
         source_references[name] = expected_image
-        source.setdefault(name, []).append(_source_service(container))
+        service = _source_service(container)
+        if name == "proxy" and name in target and service.bindings != target[name].bindings:
+            # Legacy Docker input omits host_ip. Match both wildcard families only when
+            # Docker actually publishes them, never infer extra exposure from an empty IP.
+            actual = (container["NetworkSettings"].get("Ports") or {}).get("80/tcp")
+            if actual and len(service.bindings) == 1 and all(
+                not row["HostIp"] for row in container["HostConfig"]["PortBindings"].get("80/tcp", [])
+            ) and container["HostConfig"]["PortBindings"].get("80/tcp"):
+                service = replace(service, bindings=_bindings([
+                    {"host_ip": row["HostIp"], "published": row["HostPort"], "target": 80}
+                    for row in actual
+                ]))
+        source.setdefault(name, []).append(service)
     if observed is not None and set(source) != set(observed.images):
         raise incompatible("The expected running service set is incomplete or changed")
     if require_bootstrap_manager and "installation_manager" not in source_references:

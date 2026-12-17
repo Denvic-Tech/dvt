@@ -17,11 +17,15 @@ from core.db.ddl.column_nullable import (
     mysql_nullable_definition,
     mysql_strict_mode,
 )
-from core.db.ddl.models import AppliedTableColumnAction, TableColumnAction
+from core.db.ddl.models import (
+    AppliedTableColumnAction,
+    ClickHouseEngineSpec,
+    TableColumnAction,
+    TableCreateSpec,
+)
 from core.db.ddl.schema import DIALECTS_WITHOUT_SCHEMA_SUPPORT
 from core.db.ddl.table import build_typed_table_preview_from_columns
 from core.metadata.db_metadata.nullable import reflected_column_nullable
-from core.types import DBColumn
 
 
 def build_table_column_action_sql(
@@ -242,37 +246,24 @@ def _build_add_column_action_sql(
     if action.column is None:
         raise ValueError(f"column is required for {action.type}.")
 
-    column_sql = _compile_add_column_definition(
+    # This temporary table only renders an ALTER COLUMN fragment. It does
+    # not create or change the existing ClickHouse table's sorting key.
+    preview = build_typed_table_preview_from_columns(
         engine=engine,
         table_name=table_name,
         schema_name=schema_name,
-        column=action.column,
+        columns=[action.column],
+        spec=(
+            TableCreateSpec(clickhouse=ClickHouseEngineSpec(order_by=["tuple()"]))
+            if engine.dialect.name == "clickhouse" else None
+        ),
     )
-    preview = build_typed_table_preview_from_columns(
-        engine=engine, table_name=table_name, schema_name=schema_name, columns=[action.column]
-    )
+    column_sql = compile_ddl(CreateColumn(next(iter(preview.columns))), engine.dialect)
     return [
         f"ALTER TABLE {full_table_name} ADD "
         f"{'' if engine.dialect.name in {'oracle', 'mssql'} else 'COLUMN '}{column_sql}",
         *separate_create_comment_sql(preview, engine.dialect),
     ]
-
-
-def _compile_add_column_definition(
-    *,
-    engine: sa.Engine,
-    table_name: str,
-    schema_name: str | None,
-    column: DBColumn,
-) -> str:
-    preview = build_typed_table_preview_from_columns(
-        engine=engine,
-        table_name=table_name,
-        schema_name=schema_name,
-        columns=[column],
-    )
-    sqla_column = next(iter(preview.columns))
-    return compile_ddl(CreateColumn(sqla_column), engine.dialect)
 
 
 def _build_drop_column_sql(

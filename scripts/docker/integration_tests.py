@@ -1,10 +1,10 @@
 import argparse
 import os
 import sys
-from pathlib import Path
 
-try:
-    from scripts.docker.test_runner import (
+if __package__:
+    from .integration_runner import SERVICES, integration_environment, run_integration
+    from .test_runner import (
         PROJECT_DIR,
         build_prod_compose_command,
         build_testing_compose_command,
@@ -12,8 +12,9 @@ try:
         resolve_test_target,
         run_command,
     )
-except ModuleNotFoundError:
-    from test_runner import (  # type: ignore[no-redef]
+else:
+    from integration_runner import SERVICES, integration_environment, run_integration
+    from test_runner import (
         PROJECT_DIR,
         build_prod_compose_command,
         build_testing_compose_command,
@@ -21,36 +22,10 @@ except ModuleNotFoundError:
         resolve_test_target,
         run_command,
     )
-
-os.chdir(PROJECT_DIR)
-
-_RELEASE_TEST_SERVICES = (
-    "orchestrator",
-    "task-worker",
-    "project-scheduler",
-    "gateway",
-)
-
-
-def resolve_docker_config_dir(environment: dict[str, str]) -> Path:
-    configured_dir = environment.get("DOCKER_CONFIG", "").strip()
-    if configured_dir:
-        return Path(configured_dir)
-    return Path(PROJECT_DIR) / "tmp" / "docker-config"
-
-
-env = os.environ.copy()
-docker_config_dir = resolve_docker_config_dir(env)
-docker_config_dir.mkdir(parents=True, exist_ok=True)
-env.update(
-    {
-        "DOCKER_BUILDKIT": "1",
-        "DOCKER_CONFIG": str(docker_config_dir),
-    }
-)
-
 
 if __name__ == "__main__":
+    os.chdir(PROJECT_DIR)
+    env = integration_environment()
     parser = argparse.ArgumentParser(description="Run dockerized DVT integration tests.")
     parser.add_argument(
         "test_path",
@@ -86,7 +61,7 @@ if __name__ == "__main__":
             )
             sys.exit(2)
 
-        for service_name in _RELEASE_TEST_SERVICES:
+        for service_name in SERVICES:
             candidate_ref = f"{image_prefix}/{service_name}:{image_tag}"
             source_ref = candidate_ref
             if require_candidate_digests:
@@ -117,7 +92,7 @@ if __name__ == "__main__":
             build_prod_compose_command(
                 PROJECT_DIR,
                 "build",
-                *_RELEASE_TEST_SERVICES,
+                *SERVICES,
             ),
             env=env,
         )
@@ -137,20 +112,4 @@ if __name__ == "__main__":
 
     ensure_external_docker_network("dvt-net", env=env)
 
-    test_exit_code = run_command(
-        build_testing_compose_command(
-            PROJECT_DIR,
-            "run",
-            "--rm",
-            "tester_integration",
-            "python",
-            "-m",
-            "pytest",
-            test_target,
-            "-s",
-            "-vv",
-            *pytest_args,
-        ),
-        env=env,
-    )
-    sys.exit(test_exit_code)
+    sys.exit(run_integration(env, ["python", "-m", "pytest", test_target], pytest_args))

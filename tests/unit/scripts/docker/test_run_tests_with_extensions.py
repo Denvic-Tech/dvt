@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from subprocess import CompletedProcess
 
+import pytest
 from scripts.docker import run_tests_with_extensions
+from scripts.docker.test_runner import verify_suite_counts
 
 
 def _write_extension(root: Path, name: str, tests_type: str) -> None:
@@ -14,7 +16,7 @@ def _write_extension(root: Path, name: str, tests_type: str) -> None:
             (
                 "[project]",
                 f'name = "{name}"',
-                "version = \"1.0.0\"",
+                'version = "1.0.0"',
                 "",
                 "[tool.dvt_extension]",
                 f'name = "{name}"',
@@ -107,3 +109,37 @@ def test_build_test_targets_resolves_extension_after_install(tmp_path: Path) -> 
     )
 
     assert targets == ["extensions/sample-extension/tests/unit"]
+
+
+def test_missing_expected_suite_stops_before_pytest(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DVT_EXPECTED_EXTENSION_SUITES", "expected")
+    calls = []
+
+    def install(command, **kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_tests_with_extensions.subprocess, "run", install)
+    assert (
+        run_tests_with_extensions.run(
+            [
+                "--tests-type",
+                "integration",
+                "--extensions-dir",
+                str(tmp_path),
+                "--core-with-extensions",
+            ]
+        )
+        == 2
+    )
+    assert len(calls) == 1
+
+
+def test_verify_expected_suite_case_counts(monkeypatch):
+    monkeypatch.setenv("DVT_EXPECTED_EXTENSION_SUITES", "sample=2")
+    targets = ["tests/integration", "extensions/sample/tests/integration"]
+    cases = [f"{targets[1]}/test_one.py::test_read[{i}]" for i in range(2)]
+    assert verify_suite_counts(cases, targets) == {"sample": 2}
+    with pytest.raises(ValueError, match="collected 1"):
+        verify_suite_counts(cases[:1], targets)
+    assert verify_suite_counts([], targets[:1]) == {}

@@ -97,3 +97,9 @@ class SMBConnectionRecord(FileConnectionRecord):
 class KafkaConnectionRecord(ConnectionRecordWrapper):
     EXPECTED_KINDS = frozenset({"queue"})
     EXPECTED_TYPES = frozenset({"kafka"})
+
+
+@dataclass(frozen=True, slots=True)
+class IcebergConnectionRecord(ConnectionRecordWrapper):
+    EXPECTED_KINDS = frozenset({"lakehouse"})
+    EXPECTED_TYPES = frozenset({"iceberg"})

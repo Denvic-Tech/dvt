@@ -29,3 +29,11 @@ def test_prod_containers_start(
     assert isinstance(container, DockerContainer)
     assert container.get_container_host_ip() is not None
     assert container.image == integration_test_settings.dvt_image(FIXTURE_TO_SERVICE[fixture_name])
+    if fixture_name == "task_worker_container":
+        result = container.exec(["python", "-c", (
+            "import os, pathlib, sysconfig; "
+            "assert os.geteuid() != 0; "
+            "assert any(pathlib.Path('/app/locales').glob('*/nodes.json')); "
+            "assert os.access(sysconfig.get_path('purelib'), os.W_OK)"
+        )])
+        assert result.exit_code == 0, result.output

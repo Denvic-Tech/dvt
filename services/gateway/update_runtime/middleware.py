@@ -11,8 +11,6 @@ from src.schemas.http.system import SystemStateValue
 class SystemUpdateMiddleware:
     _ALLOWED_EXACT_PATHS: ClassVar[set[str]] = {
         "/health", "/api/health", "/system/state", "/setup/status",
-        # The read-only MCP authentication handshake also tests its Gateway connection.
-        "/internal/ai-mcp/v1/auth/verify",
     }
     _ALLOWED_PREFIXES: ClassVar[tuple[str, ...]] = ("/auth", "/metrics", "/update")
 

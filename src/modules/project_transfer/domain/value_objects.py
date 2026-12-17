@@ -7,6 +7,7 @@ from .types import (
     ConflictDecision,
     ConnectionDecisionAction,
     ImportMode,
+    MasterFormDecisionAction,
     MergeStrategy,
     TransferWarningCode,
 )
@@ -73,6 +74,13 @@ class ConnectionDecision:
 
 
 @dataclass(frozen=True)
+class MasterFormDecision:
+    action: MasterFormDecisionAction
+    form_id: str | None = None
+    version_number: int | None = None
+
+
+@dataclass(frozen=True)
 class VariableDecision:
     """Per-key import decision: an overriding typed payload and/or conflict resolution."""
 
@@ -93,6 +101,7 @@ class ImportDecisions:
     variables: dict[str, dict[str, VariableDecision]] = field(default_factory=dict)
     schedule: ScheduleDecision = field(default_factory=ScheduleDecision)
     passphrase: str | None = None
+    master_forms: dict[str, MasterFormDecision] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,20 @@ class ConnectionBinding:
     node_ui_id: str
     input_name: str
     connection_ref: str
+
+
+@dataclass(frozen=True)
+class MasterFormBinding:
+    node_ui_id: str
+    input_name: str
+    form_ref: str
+
+
+@dataclass(frozen=True)
+class ExpectedMasterFormColumn:
+    name: str
+    kind: str
+    nullable: bool
 
 
 @dataclass(frozen=True)

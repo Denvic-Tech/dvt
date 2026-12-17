@@ -207,3 +207,23 @@ def test_ddl_sdk_models_use_top_level_connection_id() -> None:
         assert "connection_id" in model.model_fields
         assert "connection_metadata" not in model.model_fields
         assert "connection_url" not in model.model_fields
+
+
+def test_input_definition_schema_round_trips_through_gateway_and_sdk():
+    from src.clients.gateway_sdk.generated.models import InputDefinitionModel as SDKInput
+    from src.schemas.node_definition import InputDefinitionModel as GatewayInput
+
+    value = {
+        "attr_name": "payload",
+        "type": "STRING",
+        "is_list_type": False,
+        "is_literal_type": False,
+        "optional": True,
+        "is_hidden": False,
+        "schema": {"type": "object"},
+    }
+    for model in (GatewayInput, SDKInput):
+        field = model.model_validate(value)
+        assert field.schema == value["schema"]
+        assert field.model_dump(mode="json", exclude_unset=True) == value
+        assert "schema" in model.model_json_schema()["properties"]

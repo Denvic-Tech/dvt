@@ -9,6 +9,7 @@ from src import enums
 from src.infra import task_node_runtime
 from src.modules.task_execution.domain.entities import NestedTaskParent
 from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskSource
+from src.modules.task_execution.infra.transport import TaskStopCommand
 from src.node_dsl.variables import VariableOutput, make_unresolved_value
 from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.http.project_variable import ProjectVariableBase
@@ -34,27 +35,6 @@ class _FakeAsyncSessionLocal:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
-
-
-class _FakeOrchestrator:
-    def __init__(self, snapshot=None):
-        self.snapshot = snapshot
-        self.cancelled_task_ids: list[str] = []
-
-    async def get_execution_capacity(self):
-        assert self.snapshot is not None
-        return self.snapshot
-
-    async def cancel_task(self, task_id: str) -> None:
-        self.cancelled_task_ids.append(task_id)
-
-
-class _FakeSharedClient:
-    def __init__(self, client):
-        self._client = client
-
-    async def get(self):
-        return self._client
 
 
 @pytest.mark.asyncio
@@ -327,7 +307,11 @@ async def test_wait_for_task_terminal_state_returns_success(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_wait_for_task_terminal_state_timeout_requests_cancel(monkeypatch):
+@pytest.mark.parametrize("publish_error", [None, ConnectionError("valkey is unavailable")])
+async def test_wait_for_task_terminal_state_timeout_requests_stop_through_command_stream(
+    monkeypatch,
+    publish_error,
+):
     monkeypatch.setattr(task_node_runtime, "AsyncSessionLocal", _FakeAsyncSessionLocal)
 
     task_entry = SimpleNamespace(
@@ -340,7 +324,12 @@ async def test_wait_for_task_terminal_state_timeout_requests_cancel(monkeypatch)
     async def fake_get_task_by_id(*_args, **_kwargs):
         return task_entry
 
-    fake_orchestrator = _FakeOrchestrator()
+    published: list[object] = []
+
+    async def fake_publish_orchestrator_command(command):
+        published.append(command)
+        if publish_error is not None:
+            raise publish_error
 
     async def fake_sleep(*_args, **_kwargs):
         return None
@@ -358,10 +347,11 @@ async def test_wait_for_task_terminal_state_timeout_requests_cancel(monkeypatch)
     monkeypatch.setattr(task_node_runtime.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(
         task_node_runtime,
-        "shared_orchestrator",
-        _FakeSharedClient(fake_orchestrator),
+        "publish_orchestrator_command",
+        fake_publish_orchestrator_command,
     )
 
+    # The timeout is the outcome of the wait even when the stop request cannot be sent.
     with pytest.raises(TimeoutError, match="Timed out while waiting for child task"):
         await task_node_runtime.wait_for_task_terminal_state(
             child_task_id="child-task-1",
@@ -370,4 +360,6 @@ async def test_wait_for_task_terminal_state_timeout_requests_cancel(monkeypatch)
             cancel_on_timeout=True,
         )
 
-    assert fake_orchestrator.cancelled_task_ids == ["child-task-1"]
+    assert [(type(command), command.task_id) for command in published] == [
+        (TaskStopCommand, "child-task-1")
+    ]

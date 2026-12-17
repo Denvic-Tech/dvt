@@ -26,6 +26,10 @@ class Setting:
     env_var: str | None = None
     setup_label: str | None = None
     setup_type: str | None = None
+    superadmin_only: bool = False
+    section: str = "general"
+    unit: str | None = None
+    keywords: tuple[str, ...] = ()
 
     def get_default(self) -> Any:
         if self.default_factory is not None:
@@ -52,6 +56,10 @@ def setting(
     env_var: str | None = None,
     setup_label: str | None = None,
     setup_type: str | None = None,
+    superadmin_only: bool = False,
+    section: str = "general",
+    unit: str | None = None,
+    keywords: tuple[str, ...] = (),
 ) -> Any:
     definition = Setting(
         type_=Any,
@@ -70,6 +78,8 @@ def setting(
         env_var=env_var,
         setup_label=setup_label,
         setup_type=setup_type,
+        superadmin_only=superadmin_only,
+        section=section, unit=unit, keywords=keywords,
     )
     field_kwargs: dict[str, Any] = {
         "metadata": {_SETTING_METADATA_KEY: definition},
@@ -118,6 +128,10 @@ class SettingDefinition:
     env_var: str | None
     setup_label: str | None
     setup_type: str | None
+    superadmin_only: bool = False
+    section: str = "general"
+    unit: str | None = None
+    keywords: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:

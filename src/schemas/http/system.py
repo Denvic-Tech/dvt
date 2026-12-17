@@ -65,6 +65,7 @@ class VersionInfo(BaseModel):
 
 class RuntimeConfigFeatures(BaseModel):
     ai_analysis: bool
+    ai_mcp: bool
 
 
 class RuntimeConfig(BaseModel):

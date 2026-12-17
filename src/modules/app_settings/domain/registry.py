@@ -137,6 +137,8 @@ class SettingsRegistry[SettingsT: AppSettingsValue]:
             env_var=setting.env_var,
             setup_label=setting.setup_label,
             setup_type=setting.setup_type,
+            superadmin_only=setting.superadmin_only,
+            section=setting.section, unit=setting.unit, keywords=setting.keywords,
         )
 
     @classmethod

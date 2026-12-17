@@ -8,7 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 from ...domain.types import TaskExecutionStatus, TaskSource, TaskTerminationReason
+from ...domain.value_objects import TerminationDetail
 from ..db_models import TaskRecord
+from ..mappers import termination_detail_from_json
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +32,8 @@ class TaskReadModel:
     termination_reason: TaskTerminationReason | str | None
     schedule_run_id: str | None
     schedule_attempt: int | None
+    termination_detail: TerminationDetail | None = None
+    memory_peak_bytes: int | None = None
 
 
 def to_task_read_model(record: TaskRecord) -> TaskReadModel:
@@ -56,6 +60,8 @@ def to_task_read_model(record: TaskRecord) -> TaskReadModel:
         termination_reason=reason,
         schedule_run_id=record.schedule_run_id,
         schedule_attempt=record.schedule_attempt,
+        termination_detail=termination_detail_from_json(record.termination_detail),
+        memory_peak_bytes=record.memory_peak_bytes,
     )
 
 

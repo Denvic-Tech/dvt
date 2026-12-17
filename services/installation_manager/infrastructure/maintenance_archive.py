@@ -37,6 +37,9 @@ INTERNAL_EXCLUSIONS = {
     ".bootstrap/setup-pairing.json",
     ".bootstrap/setup-pairing.lock",
     ".bootstrap/operator-admission.lock",
+    # Installer switch state belongs to one update and is never part of a recovery point.
+    ".bootstrap/installer-switch",
+    ".bootstrap/installer-history",
     ".installation-state/executor.lock",
     # The signed transport cache can be recreated from the original archive.
     # The journal, applied pins and deployed extension files remain in the copy.

@@ -20,6 +20,8 @@ DISPATCH_CASES = [
     ("get_project", ("session",), False),
     ("search_nodes", ("session",), False),
     ("get_node_definition", ("session",), False),
+    ("list_skills", ("session",), False),
+    ("get_skill", ("session",), False),
     ("create_project", ("session",), False),
     ("list_project_schedules", ("session",), False),
     ("get_project_schedule", ("session",), False),

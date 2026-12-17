@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 
+from pydantic import ConfigDict
 from sqlalchemy import (
+    JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -66,6 +69,10 @@ class TaskRecord(SQLModel, table=True):
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
+    deadline_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     finished_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
@@ -108,6 +115,13 @@ class TaskRecord(SQLModel, table=True):
     maintenance_worker_lost: bool = Field(
         default=False, sa_column=Column(Boolean, nullable=False, server_default=false())
     )
+    termination_detail: dict | None = Field(
+        # None is stored as SQL NULL, not as the JSON literal null.
+        default=None, sa_column=Column(JSON(none_as_null=True), nullable=True)
+    )
+    memory_peak_bytes: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
 
     __table_args__ = (
         UniqueConstraint(
@@ -121,5 +135,4 @@ class TaskRecord(SQLModel, table=True):
         ),
     )
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)

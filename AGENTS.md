@@ -1,7 +1,7 @@
 # DVT Agent Guidelines
 
 ## User Intent & Scope
-- Respond in the language used by the user unless they request otherwise. This does not change explicit language requirements for repository artifacts, such as node documentation or changelog entries.
+- Respond in the language used by the user unless they request otherwise. This does not change explicit language requirements for repository artifacts, such as `README.ru.md` node documentation or locale files.
 - Distinguish a question about whether a change is possible from an instruction to make that change, regardless of the working mode, including ordinary operation outside Plan Mode.
 - For questions such as "Would you be able to fix this?", "Is this fixable?", or "How would you approach this?", first answer the question: explain feasibility, the proposed approach, and significant limitations. Such a question alone does not authorize file changes, implementation, or service restarts; read-only code inspection is allowed to support an informed answer.
 - Start implementation when instructed to do so, for example "Fix it", "Implement it", or "Make the changes", or after the user agrees to the proposed fix. If implementation has already been authorized in the current discussion, do not request authorization again; a follow-up question does not revoke previously authorized work.
@@ -26,17 +26,35 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
 - The effective production environment for DVT is a customer-installed DVT instance. In most cases, one customer corresponds to one deployed DVT instance running on the customer's own infrastructure.
 - Because DVT is deployed on customer-managed infrastructure, operational simplicity matters. When making architecture or delivery decisions, prefer fewer services and fewer Docker containers unless extra decomposition has a clear, justified payoff.
 - Treat container/service count as a real product constraint, not just an implementation detail. If two approaches are otherwise comparable, prefer the one with the smaller deployment footprint.
+- Compose contract the task lifecycle relies on: Task Worker, Orchestrator and Project Scheduler use an exec-form `CMD` with `init: true`; the Task Worker has `stop_grace_period: 90s` and a restart policy (it exits on purpose after an unclean execution process death); PostgreSQL and Valkey get `oom_score_adj` from `DVT_STORE_OOM_SCORE_ADJ` (default `-500`; `0` on rootless Docker). Keep these when editing Compose files.
+- **Runtime settings before environment variables.** A new setting is a runtime setting in `src/modules/app_settings`, editable through the settings API and the UI, unless one of these holds:
+  1. Docker or Compose needs it before or outside the application (ports, hosts, image tags, volumes, resource limits, proxy routing).
+  2. It is needed before the database is reachable.
+  3. It is a secret or a trust anchor (keys, internal secrets, addresses that code or agent instructions are fetched from), unless the owner decides otherwise.
+- A feature switch must not decide whether a container exists or how the proxy routes: enforce the switch at runtime in one place. An environment variable may supply the initial value of a runtime setting once; it must not override a stored value. Settings that open access to data are `superadmin_only`.
 
 ## Task Execution Architecture
 
 - PostgreSQL (`tasks` plus `task_dispatch_outbox`) is the authoritative task lifecycle state; Celery/Valkey provide transport and telemetry only.
+- Durable dispatch survives a lost broker message: the Orchestrator re-arms a published dispatch of a still-claimable task when its message cannot exist (the broker started after the publish, or the dispatch is older than `ORCHESTRATOR_LOST_DISPATCH_FALLBACK_AGE_SEC` while the task queue stayed empty), and the outbox publisher sends it again. A task queued longer than `ORCHESTRATOR_LOST_DISPATCH_MAX_TASK_AGE_SEC` (6 hours) is failed instead of re-sent.
 - Orchestrator never predicts or assigns a concrete worker for ordinary dispatch. Celery selects an available homogeneous worker, which records its actual ID during atomic claim.
 - A Task Worker container has exactly one pipeline execution slot (`prefork`, concurrency `1`, no task prefetch reservation). Worker loss is reconciled as `WORKER_LOST`; Celery must not automatically rerun a non-idempotent pipeline.
+- The Task Worker MainProcess runs a supervisor thread (`services/task_worker/supervisor.py`) with its own PostgreSQL engine and Valkey client. It tracks the running request through Celery request hooks and a pipe written by the execution process; the MainProcess and the execution process share no multiprocessing lock. When the execution process is lost, the supervisor writes the terminal state itself, fenced on its own worker ID, and publishes the terminal event. Heartbeat-based reconciliation in the Orchestrator remains the fallback for a lost container.
+- The final task state is written by one function (`services/task_worker/final_write.py`). The execution process tries three times, then hands the outcome to the supervisor, which retries until PostgreSQL answers. A database outage must not turn a finished task into `ERROR` or leave its row active while the worker lives.
+- After an unclean death of the execution process (`WorkerLostError`, or a SIGTERM-stopped process killed before its task function ended) the worker stops taking tasks, reports no free slot, finishes its pending final writes and exits with code `70`; the container restart policy starts a clean worker. The worker ID is generated on every start (`services/task_worker/main.py`), so a restarted container is a new worker. A stop whose process finished its own cleanup keeps the worker.
+- A kernel OOM kill of the execution process is attributed by the worker, not guessed: the execution process sets `oom_score_adj` to `1000`, and when it dies from SIGKILL while the cgroup kill counter rose, the task ends `ERROR`/`OOM_GUARD` with `termination_detail` (mechanism `kernel`; scope `container` or `host`; peak memory; limit). Otherwise it ends `WORKER_LOST`. cgroup v1 is observe-only (no scope); without cgroup memory counters there is no attribution.
+- `memory_peak_bytes` is the peak working memory of the whole worker container during the task ("worker memory peak"), sampled every 100 ms in the MainProcess and stored with the final state by the worker. It is null when the Orchestrator finalized the task.
+- `billiard` is pinned because the supervisor depends on how it reports `Terminated` and `WorkerLostError` (including the exit status in the error text). Review `services/task_worker/supervisor.py` when upgrading Celery or billiard.
 - User `STOP` is cooperative: PostgreSQL `CANCEL_REQUESTED` is authoritative, the worker observes it through the cancellation transport and passes `TaskStopEvent` to `PipelineProcessor`. The Orchestrator escalates an unfinished user STOP after `TASK_STOP_GRACE_PERIOD_SEC`; immediate `HARD_STOP` uses Celery remote control.
 - Project Scheduler remains the owner of scheduled retry policy; `task_execution` does not retry scheduled jobs itself.
 - `WORKER_LOST` recovery is PostgreSQL-driven for worker-owned `STARTED`/`RUNNING` executions. In-memory execution telemetry is only an auxiliary/cache signal; after an Orchestrator restart, live workers get one heartbeat timeout to re-register before absence is treated as worker loss.
+- A missing heartbeat proves worker loss only while the Orchestrator's heartbeat subscription is itself proven live: the listener probes its subscribed connection with PING and requires uninterrupted traffic for at least one heartbeat timeout (`heartbeat_absence_proves_worker_loss` in `task_execution/domain/policies.py`). The same rule gates `WORKER_LOST`, reservation release, rebalance, and postpones synchronous nested enqueues.
+- Worker-to-Orchestrator commands travel on the Valkey command stream (`ORCH_COMMANDS_STREAM`), including `TASK_STOP` for a nested "cancel on timeout"; the worker does not call the Orchestrator over gRPC for them. An unreadable command is acknowledged at once, and a command whose handler keeps failing is given up after 10 minutes.
+- A prepared nested child (`PENDING`, source `NODE`, no dispatch) that stays unadmitted for `ORCHESTRATOR_UNADMITTED_CHILD_GRACE_SEC` is failed by the Orchestrator with a terminal event. The maintenance drain also fails such a child once its parent ended or no longer exists.
 - Root task coalescing is based on persisted `(queued_at, task_id)` under project-scoped DB serialization: only the freshest `API`/`SCHEDULER` root execution stays runnable; `NODE` child executions are never superseded by this rule.
-- Extension execution readiness requires `is_installed && is_enabled && deps_status == READY`. Linux Task Workers preload built-in/extension registries in the warm prefork MainProcess and recycle the execution child after every Celery task. If a child observes a newer authoritative extension runtime generation, it reloads that generation for the current task and requests a safe parent refresh: task queues are drained, the pool is reduced to zero, the warm registry is refreshed, then the single execution slot is restored. Native Windows development defaults to the `solo` pool because Celery prefork/Windows spawn is not a supported production-equivalent runtime.
+- Extension execution readiness requires `is_installed && is_enabled && deps_status == READY`. Linux Task Workers preload built-in/extension registries in the warm prefork MainProcess and recycle the execution child after every Celery task. If a child observes a newer authoritative extension runtime generation, it reloads that generation for the current task and requests a safe parent refresh: task queues are drained, the pool is reduced to zero, the warm registry is refreshed, then the single execution slot is restored. Native Windows development defaults to the `solo` pool because Celery prefork/Windows spawn is not a supported production-equivalent runtime; the `solo` pool has no supervisor thread, no memory attribution and no memory peak.
+- Extension dependencies are installed by the worker per extension. An extension that cannot be installed in one container is left out of that container's registry without changing the shared status, and only a task that requires it fails. The Gateway sends one install message to the shared queue; a worker settles a shared `INSTALLING` status older than `EXTENSION_INSTALLING_SETTLE_GRACE_SEC` by compare-and-set.
+- The Task Worker waits for the database and the expected Alembic revision in its `worker_init` receiver and exits when they are not ready; extension failures at start are not fatal.
 - Synchronous nested waits reserve at most `alive_workers - 1` slots. Capacity reconciliation is atomic and deterministic; if alive capacity shrinks, newest reservations fail first so at least one worker slot can be released.
 - Termination-reason precedence belongs to `task_execution/domain`; system failures such as `OOM_GUARD`, `WORKER_LOST`, and nested-wait capacity loss must end as `ERROR`, while user STOP/HARD_STOP end as `CANCELLED` unless superseded by a stronger reason.
 
@@ -52,10 +70,9 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
   - `models/`, `schemas/`, `dto/`: SQLModel models, Pydantic schemas for API validation, and Data Transfer Objects.
 - `core/`: Reusable infrastructure primitives, such as database engines, hashing utilities, and storage abstractions.
 - `services/`: Deployable microservice entrypoints.
-  - `dvt_ai_mcp/`: Stateless user-facing MCP adapter that exposes scoped DVT project, graph, connection catalog, and task execution tools through the private Gateway facade.
-  - `gateway/`: The main FastAPI application that exposes the REST API and WebSocket endpoints to the frontend.
+  - `gateway/`: The main FastAPI application that exposes the REST API and WebSocket endpoints to the frontend; it also serves the MCP server for AI agents at `/mcp` (`services/gateway/mcp_server/`), switched by the runtime setting `ai_mcp.enabled`.
   - `orchestrator/`: gRPC service that owns durable dispatch, heartbeat observation and lifecycle reconciliation.
-  - `task_worker/`: A one-slot Celery execution container that atomically claims and runs pipeline tasks.
+  - `task_worker/`: A one-slot Celery execution container that atomically claims and runs pipeline tasks. Its MainProcess supervisor owns final-write retries, lost-process writes and memory observation.
   - `project_scheduler/`: A service for managing scheduled (cron-based) project runs.
   - `task_benchmarking/`: Benchmark runner for pipeline execution time and memory profiling.
   - `ui/`: The frontend application (Vite-based), providing the visual node editor.
@@ -71,7 +88,7 @@ The system is built to be scalable and modular, featuring a custom Node Domain-S
   - `docker/docker-compose.*.yaml`: Development, override, and testing compose files.
   - `docker/docker-bake.release.hcl`: Docker Buildx Bake release overlay for pipeline-specific candidate tags and release-only build overrides. Local Compose may use `UI_BUILD_CONTEXT`; official release candidate Bake always builds UI from the pinned `services/ui` submodule, pushes candidates to `cr.distribution.denvic.tech/dvt/*`, records their immutable digests, integration-tests backend candidates by `@sha256`, then promotes those tested remote manifests without rebuild.
   - `config.py`: Centralized configuration management, loading settings from environment variables.
-  - `requirements.txt`: Python package dependencies for various services.
+  - `pyproject.toml` and `uv.lock`: locked Python dependencies for host development, local dev Docker builds, and `installation_manager`.
   - `logging.yaml`: Configuration for the logging system.
 
 ## Agent Changelog
@@ -79,9 +96,9 @@ Changelog entries must be appended through `.codex/skills/dvt-project-ops/script
 
 Changelog entry requirements:
 - Entry text must clearly and concisely describe the changes.
-- **All changelog entries must be written in Russian.**
+- Changelog entries may be written in English (see the text language rule in "Coding Style & Naming Conventions").
 
-Example entry content in English for reference (write the actual entry in Russian):
+Example entry content:
 ```text
 Updated `AGENTS.md` to improve the project description and structure.
 Added instructions for the `dvt-project-ops` project skill.
@@ -140,27 +157,42 @@ Use `.codex/skills/dvt-project-ops` for DVT-specific local development operation
 For user-facing DVT project, graph, catalog, connection and task operations through MCP, read the shared `.agents/skills/dvt-mcp-projects/SKILL.md` and its relevant references. This applies to any AI agent working in this repository.
 
 Usage rules for agents:
-- Read the skill before using its scripts and run them through the project virtual environment from the repository root.
-- Use `dvt_ai_mcp` for user-facing scoped project, graph, connection catalog, and task lifecycle operations; do not duplicate those capabilities in the project skill.
+- Read the skill before using its scripts and run them from the repository root with `uv run --no-sync python`.
+- Use the DVT MCP server `dvt_ai_mcp` (served by the Gateway at `/mcp`) for user-facing scoped project, graph, connection catalog, and task lifecycle operations; do not duplicate those capabilities in the project skill.
 - Runtime helpers are Docker-only. IDE- or terminal-launched process inspection and the removed custom PyCharm plugin are not supported.
 - Do not add generic wrappers for Python execution, pytest, Ruff, or protobuf generation; run their existing commands directly.
 - After editing the skill, run the `skill-creator` validator and its unit tests, and keep this section synchronized with its current capabilities.
 
 ## Environment Setup
-Always execute Python scripts through the project virtual environment. Prefer resolving it via `DVT_VENV_PATH` (it may point either to the venv directory or directly to `python.exe`); otherwise use the local venv directory configured in your environment and ensure `PYTHONPATH` includes the absolute project root before launching any script. Activate via `source <venv_dir>/Scripts/activate` (Git Bash) or `.\<venv_dir>\Scripts\activate` / `.\<venv_dir>\Scripts\Activate.ps1` (PowerShell), or call `<venv_dir>/Scripts/python.exe` directly. Install deps with `pip install -r requirements.txt`; copy or recreate the venv only when rebuilding it.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the host setup from
+the repository root on Linux or Windows. uv uses Python 3.13 and creates `.venv`.
+
+```shell
+uv sync --locked
+uv run --locked python -m contracts.tools.gen_protos
+```
+
+After setup, run project commands with `uv run --no-sync` so services, tests, and hooks reuse the
+environment with its runtime-installed extension dependencies. When updating the locked
+dependencies in that environment, `uv sync --locked --inexact` retains extra packages and restores
+locked versions of shared dependencies. The Codex Stop hook also accepts an explicit
+`DVT_VENV_PATH` pointing to a virtual environment directory or its Python executable.
 
 ## Build, Test, and Development Commands
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_gateway`: start the FastAPI gateway.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_task_worker`: run the background worker.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_project_scheduler`: run the project scheduler.
-- `<venv_dir>/Scripts/python.exe -m scripts.services.run_orchestrator`: run the orchestrator service.
+- `uv run --no-sync python -m scripts.services.run_gateway` starts the FastAPI gateway.
+- `uv run --no-sync python -m scripts.services.run_task_worker` runs the background worker.
+- `uv run --no-sync python -m scripts.services.run_project_scheduler` runs the project scheduler.
+- `uv run --no-sync python -m scripts.services.run_orchestrator` runs the orchestrator service.
 - `docker compose --project-directory . -f docker/docker-compose.base.yaml -f docker/docker-compose.dev.yaml up --build`: bring up the dev stack.
 - `docker compose --project-directory . -f docker/docker-compose.base.yaml -f docker/docker-compose.dev.yaml -f docker/docker-compose.tests.yaml --profile testing up tester_unit`: run CI-parity test services.
-- `<venv_dir>/Scripts/python.exe -m pytest` with optional `-k` or `-m docker_required`: run tests directly from the venv.
-- `<venv_dir>/Scripts/python.exe -m contracts.tools.gen_protos`: regenerate gRPC code after proto changes (set `PYTHONIOENCODING=utf-8`).
+- `uv run --no-sync python -m pytest` runs tests, with optional `-k` or `-m docker_required` filters.
+- `uv run --no-sync ruff check <path>` checks Python code.
+- `uv run --no-sync python -m contracts.tools.gen_protos` regenerates gRPC code after proto changes.
 
 ## Coding Style & Naming Conventions
 Use 4-space indents, ~100 character lines, snake_case for functions/modules, PascalCase for classes, uppercase constants, and intentful node names (`WriteDataFrameToDB`). Prefer dataclasses for domain entities/value objects in `src/modules`, and use Pydantic only for transport, API validation, configuration, and infrastructure boundaries.
+
+Text language: English is allowed for all repository text, including comments, log messages, documentation, and changelog entries. Another language is required only in a file explicitly marked for it: a `.ru` file (for example `README.ru.md`) or a locale resource under `locales/`. Existing Russian text in other files does not make Russian mandatory for new text there.
 
 ## Testing Guidelines
 

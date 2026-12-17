@@ -1,11 +1,14 @@
 # Офлайн-установка и обновление DVT
 
 Поддерживаемая матрица архивов v1 — Linux amd64, Debian 13 и Ubuntu 24.04, базовый
-профиль или `ai-mcp` из манифеста релиза. Образы должны помещаться в локальный
+профиль из манифеста релиза. Образы должны помещаться в локальный
 containerd image store Docker. Минимумы Docker Engine, Compose, CPU, RAM, дискового
 пространства и число воркеров задаёт подписанный релиз. Архив обновления привязан
 к той же ОС и профилю. Установка Docker использует локальные `.deb`, а переход
 DVT сохраняет существующие PostgreSQL и Valkey.
+
+A release whose Gateway serves `/mcp` has only the base profile. An archive of an earlier
+release that runs AI MCP in a separate container may also use its `ai-mcp` profile.
 
 ## Подготовка доверенного CLI
 
@@ -40,8 +43,13 @@ CA защищённого мастера с именем localhost. Строги
 
 Укажите закрытый JSON со строковыми значениями конфигурации. Задайте
 `DVT_EXTERNAL_PORT`, PostgreSQL и Valkey settings для принятого Compose.
-Для `ai-mcp` укажите `DVT_AI_MCP_ENABLED=true`, `COMPOSE_PROFILES=ai-mcp` и
-собственный `DVT_AI_MCP_INTERNAL_SECRET`. Для установки и обновления на RC передайте `--confirm-rc`.
+Для установки и обновления на RC передайте `--confirm-rc`.
+
+To switch AI MCP on, set `DVT_AI_MCP_ENABLED=true`. When the Gateway serves `/mcp`, this is
+only the initial value of the runtime setting, which is changed later in the DVT settings; no
+Compose profile or internal secret is needed. An `ai-mcp` archive of an earlier release with a
+separate AI MCP container also needs `COMPOSE_PROFILES=ai-mcp` and its own
+`DVT_AI_MCP_INTERNAL_SECRET`.
 
 ```sh
 sudo env PYTHONPATH="$DVT_CHECKOUT" "$DVT_VENV/bin/python" \

@@ -930,7 +930,12 @@ class IndexSpec(SDKBaseModel):
     unique: bool | None = Field(False)
 
 class InputDefinitionModel(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
+    model_config = ConfigDict(populate_by_name=True, extra='allow', serialize_by_alias=True)
+
+    @property
+    def schema(self) -> dict[str, Any] | None:
+        return self.widget_schema
+
     attr_name: str | Literal['input_variables', 'signal_in'] = Field(..., description='Имя атрибута в классе Python')
     display_name: str | None = Field(None, description='Отображаемое имя (для UI)')
     type: IO | list[IO] = Field(..., description='Строковое представление типа ComfyUI')
@@ -948,7 +953,7 @@ class InputDefinitionModel(SDKBaseModel):
     max_value: int | float | None = Field(None, description='Максимальное значение (для чисел)')
     step: int | float | None = Field(None, description='Шаг (для чисел)')
     round_val: int | float | None = Field(None, description='Округление (для чисел)')
-    schema: dict[str, Any] | None = Field(None, description='Дополнительная схема для виджета')
+    widget_schema: dict[str, Any] | None = Field(None, alias='schema', description='Дополнительная схема для виджета')
     allow_multiple_connections: bool | None = Field(False, description='Разрешить множественные подключения')
     allow_new: bool | None = Field(False, description='Разрешить новые имена колонок (только для "IO.COLUMN_NAME"')
     allow_expressions: bool | None = Field(True, description='Разрешены ли вычисляемые значения')
@@ -1399,7 +1404,7 @@ class OracleSqlOracledbDefaultDriverConnectionUpdateRequest(SDKBaseModel):
 
 class OrganizationCreateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
-    name: str = Field(..., description='Organization name')
+    name: str = Field(..., min_length=1, description='Organization name')
     description: str | None = Field(None, description='Organization description')
     inn: str | None = Field(None, description='Organization INN')
     is_active: bool | None = Field(True, description='Is organization active')
@@ -1417,7 +1422,7 @@ class OrganizationReadSchema(SDKBaseModel):
 
 class OrganizationUpdateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
-    name: str | None = Field(None, description='Organization name')
+    name: str = Field(None, min_length=1, description='Organization name')
     description: str | None = Field(None, description='Organization description')
     inn: str | None = Field(None, description='Organization INN')
     is_active: bool | None = Field(None, description='Is organization active')

@@ -183,9 +183,14 @@ def install_local_docker(paths: list[str], cwd: Path, deadline: Deadline) -> Non
             )
 
 
-def verify_oci_payloads(bundle: OfflineBundle) -> dict[str, tuple[Path, str, list[str]]]:
+def verify_oci_payloads(
+    bundle: OfflineBundle, *, references: frozenset[str] | None = None,
+) -> dict[str, tuple[Path, str, list[str]]]:
+    """Verify the image archives of ``references`` (default: every image of the bundle)."""
     expected = {}
     for reference, name in bundle.images.items():
+        if references is not None and reference not in references:
+            continue
         path = _verified_file(bundle, name)
         expected[reference] = (path, *inspect_oci(path, reference, bundle.index["platform"]))
     return expected

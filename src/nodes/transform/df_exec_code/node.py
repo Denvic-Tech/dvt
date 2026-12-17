@@ -23,10 +23,17 @@ class DataFrameExecCode(DFOutputBaseNode):
     )
     code: str = InputField(
         agent_description=(
-            "Assign a Dask DataFrame to df_out; assigning a pandas DataFrame or omitting df_out "
-            "fails. Available names include df_in, pd, dd, input_variables and project_variables. "
-            "Keep operations lazy where feasible and document why specialized nodes cannot express "
-            "the task."
+            "Use only when specialized transforms cannot express the task; give the reason in the "
+            "node comment. Code sees df_in (Dask), pd, dd, node, logger, input_variables, "
+            "project_variables and output_variables, and must assign a Dask DataFrame to df_out; "
+            "a pandas or missing df_out fails. Compute on Dask with lazy DataFrame, Series and "
+            "Scalar operations; use a reduction such as df_in['x'].sum() directly in expressions. "
+            "Do not call compute(), persist(), len(), head() or iterrows(), do not convert data to "
+            "pandas or numpy, and do not force repartition(npartitions=1). Use map_partitions only "
+            "for row-local logic, with meta built from df_in._meta. Avoid reset_index(); "
+            "groupby(...).agg(...).reset_index() is the accepted way to turn group keys into "
+            "columns. A single-file SaveExcel downstream computes the whole result in worker "
+            "memory. The code also runs in metadata-only runs."
         ),
         multiline=True, default="df_out = df_in",
     )  # Python код
@@ -38,12 +45,18 @@ class DataFrameExecCode(DFOutputBaseNode):
         logger.warning("Executing arbitrary Python code on DataFrame. Ensure the code is trusted.")
         output_var_name = "df_out"  # Ожидаемое имя выходной переменной
 
+        # Pass the node's own dict so that writes made by the code are published.
+        output_variables = self.output_variables
+        if not isinstance(output_variables, dict):
+            output_variables = {}
+            self.output_variables = output_variables
+
         exec_env = {
             "__builtins__": __builtins__,
             "node": self,
             "logger": logger,
             "input_variables": self.immutable_input_variables,
-            "output_variables": self.output_variables or {},
+            "output_variables": output_variables,
             "project_variables": self.immutable_project_variables,
             "pd": pd,
             "dd": dd,

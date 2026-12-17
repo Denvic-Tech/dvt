@@ -11,9 +11,11 @@ from .. import (
     ddl,
     ddl_columns,
     graph,
+    master_forms,
     partitioning,
     projects,
     schedules,
+    skills,
     tasks,
 )
 from ..errors import AIMCPHTTPError
@@ -46,6 +48,20 @@ TOOLS: dict[str, Tool] = {
     "get_project": Tool(context.get_project, ("session",)),
     "search_nodes": Tool(context.search_nodes, ("session",)),
     "get_node_definition": Tool(context.get_node_definition, ("session",)),
+    "list_skills": Tool(
+        skills.list_skills,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
+    "get_skill": Tool(
+        skills.get_skill,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
     "create_project": Tool(
         projects.create_project,
         ("session",),
@@ -116,6 +132,20 @@ TOOLS: dict[str, Tool] = {
     ),
     "list_connections": Tool(data.list_connections, ("session",)),
     "get_connection": Tool(data.get_connection, ("session",)),
+    "list_master_forms": Tool(
+        master_forms.list_master_forms,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
+    "get_master_form": Tool(
+        master_forms.get_master_form,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
     "browse_database": Tool(data.browse_database, ("redis",)),
     "get_database_table": Tool(data.get_database_table, ("redis",)),
     "query_database_readonly": Tool(data.query_database_readonly),

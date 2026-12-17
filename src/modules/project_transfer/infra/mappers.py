@@ -9,10 +9,13 @@ from src.modules.project_transfer.domain.value_objects import (
     ConnectionBinding,
     ConnectionDecision,
     ExistingConnection,
+    ExpectedMasterFormColumn,
     ExportOptions,
     ExportSelection,
     ImportDecisions,
     ImportTarget,
+    MasterFormBinding,
+    MasterFormDecision,
     ScheduleDecision,
     TransferWarning,
     VariableDecision,
@@ -66,6 +69,17 @@ def connection_from_doc(doc: s.BundleConnectionDoc) -> d.BundleConnection:
     return d.BundleConnection(**doc.model_dump())
 
 
+def master_form_to_doc(form: d.BundleMasterForm) -> s.BundleMasterFormDoc:
+    return s.BundleMasterFormDoc(**asdict(form))
+
+
+def master_form_from_doc(doc: s.BundleMasterFormDoc) -> d.BundleMasterForm:
+    return d.BundleMasterForm(
+        **doc.model_dump(exclude={"expected_columns"}),
+        expected_columns=[ExpectedMasterFormColumn(**item.model_dump()) for item in doc.expected_columns],
+    )
+
+
 def graph_to_doc(graph: d.GraphSnapshot) -> s.GraphDoc:
     return s.GraphDoc(
         subgraphs=[s.GraphSubgraphDoc(**asdict(item)) for item in graph.subgraphs],
@@ -105,6 +119,7 @@ def project_to_doc(project: d.BundleProject) -> s.BundleProjectDoc:
         ],
         schedule=s.ScheduleDoc(**asdict(project.schedule)) if project.schedule else None,
         connection_bindings=[s.ConnectionBindingDoc(**asdict(b)) for b in project.connection_bindings],
+        master_form_bindings=[s.MasterFormBindingDoc(**asdict(b)) for b in project.master_form_bindings],
     )
 
 
@@ -118,6 +133,7 @@ def project_from_doc(doc: s.BundleProjectDoc) -> d.BundleProject:
         files=[d.ProjectFile(**file.model_dump()) for file in doc.files],
         schedule=d.ScheduleSnapshot(**doc.schedule.model_dump()) if doc.schedule else None,
         connection_bindings=[ConnectionBinding(**b.model_dump()) for b in doc.connection_bindings],
+        master_form_bindings=[MasterFormBinding(**b.model_dump()) for b in doc.master_form_bindings],
     )
 
 
@@ -177,6 +193,7 @@ def import_request_to_domain(request: s.ImportRequestSchema) -> tuple[ImportTarg
             conflict=request.schedule.conflict,
         ),
         passphrase=request.passphrase,
+        master_forms={ref: MasterFormDecision(**item.model_dump()) for ref, item in request.master_forms.items()},
     )
     return target, decisions
 
@@ -243,6 +260,7 @@ def preview_to_schema(preview: d.ImportPreview) -> s.ImportPreviewSchema:
             )
             for connection in preview.connections
         ],
+        master_forms=[s.MasterFormPreviewSchema(**asdict(form)) for form in preview.master_forms],
         unknown_node_names=list(preview.unknown_node_names),
         unavailable_extensions=list(preview.unavailable_extensions),
         target_has_graph=preview.target_has_graph,
@@ -257,5 +275,7 @@ def result_to_schema(result: d.ImportResult) -> s.ImportResultSchema:
         project_ids=dict(result.project_ids),
         connection_ids=dict(result.connection_ids),
         skipped_connection_refs=list(result.skipped_connection_refs),
+        master_form_ids=dict(result.master_form_ids),
+        skipped_master_form_refs=list(result.skipped_master_form_refs),
         warnings=[warning_to_schema(w) for w in result.warnings],
     )

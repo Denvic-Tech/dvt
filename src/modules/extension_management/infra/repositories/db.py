@@ -24,6 +24,7 @@ from src.modules.extension_management.infra.identity import (
     resolve_record,
 )
 from src.modules.extension_management.infra.manifest import build_manifest_stub
+from src.modules.task_execution.infra.admission import task_admission_state
 
 
 class ExtensionDBManager:
@@ -381,6 +382,11 @@ class ExtensionDBManager:
         latest_version: str | None = None,
     ) -> ExtensionRecord:
         logger.debug(f"Marking extension '{extension.name}' as installed version='{version}'")
+        # Serialize the INSTALLING transition with the manager's exclusive freeze
+        # check. An earlier install can finish on the workers during the drain.
+        gate = await task_admission_state(self.session, lock=True)
+        if gate.worker_operation_id is not None:
+            raise ValueError("Extension installation is paused during worker reconfiguration")
         now = datetime.now(UTC)
         extension.display_name = (
             display_name or manifest.display_name or extension.display_name or extension.name

@@ -135,6 +135,18 @@ def extract_data(path: Path, destination: Path) -> None:
         archive.extractall(destination, filter=_archive_filter)
 
 
+def _without_manager(observation: dict) -> dict:
+    images = observation["source_images"]
+    if not isinstance(images, dict) or "installation_manager" not in images:
+        raise ValueError("The recovery point does not name the installer image")
+    return {
+        **observation,
+        "source_images": {
+            role: image for role, image in images.items() if role != "installation_manager"
+        },
+    }
+
+
 def _source(scratch: Path, destination: Path, metadata: dict):
     config = _read(scratch / CONTROL / "host.json")
     source = _read(scratch / CONTROL / "current-release.json")
@@ -177,7 +189,12 @@ def _source(scratch: Path, destination: Path, metadata: dict):
         name: value for name, value in metadata.items()
         if name not in {"format_version", "created_at", "artifacts"}
     }
-    if _read(staging / "maintenance.json") != portable_metadata:
+    # After an installer switch the maintenance observation names the target release's
+    # installer as the running manager, while the copy names the committed release's one,
+    # which is bound to the saved source release above.
+    if _without_manager(_read(staging / "maintenance.json")) != _without_manager(
+        portable_metadata
+    ):
         raise ValueError("The backup differs from the original maintenance observation")
     model = _compose_value(strict_json(compose))
     pg = model["services"]["postgres"]

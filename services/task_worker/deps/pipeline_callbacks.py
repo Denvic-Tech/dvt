@@ -117,7 +117,9 @@ async def close_redis_clients() -> None:
     await _close_clients(unique_clients)
 
 
-async def send_event(payload: WorkerEventPayload) -> None:
+async def send_event(
+    payload: WorkerEventPayload, *, redis_client: redis.Redis | None = None
+) -> None:
     # TODO: Вариант 3 — вынести отправку событий в отдельный dispatcher с asyncio.Queue.
     # TODO: Вариант 3 — добавить retry/backoff и метрики очереди (enqueue/drop/latency).
     # TODO: Вариант 3 — ввести backpressure policy при перегрузке Redis или очереди.
@@ -126,7 +128,8 @@ async def send_event(payload: WorkerEventPayload) -> None:
         "timestamp": int(time.time()),
         "payload": orjson.dumps(payload.model_dump()),
     }
-    redis_client = await get_redis()
+    if redis_client is None:
+        redis_client = await get_redis()
     await redis_client.xadd(
         config.ORCHESTRATOR.ORCH_EVENTS_STREAM,
         event,
@@ -165,7 +168,7 @@ async def on_task_running(task: "TaskInternal"):
     ))
 
 
-async def on_task_success(task: "TaskInternal"):
+async def on_task_success(task: "TaskInternal", *, redis_client: redis.Redis | None = None):
     await send_event(WorkerEventPayload(
         user_id=task.user_id,
         project_id=task.project_id,
@@ -177,10 +180,12 @@ async def on_task_success(task: "TaskInternal"):
             mode=task.mode,
             status=TaskExecutionStatus.SUCCESS,
         )
-    ))
+    ), redis_client=redis_client)
 
 
-async def on_task_error(task: "TaskInternal", message: str):
+async def on_task_error(
+    task: "TaskInternal", message: str, *, redis_client: redis.Redis | None = None
+):
     await send_event(WorkerEventPayload(
         user_id=task.user_id,
         project_id=task.project_id,
@@ -193,10 +198,10 @@ async def on_task_error(task: "TaskInternal", message: str):
             status=TaskExecutionStatus.ERROR,
             error=TaskError(message=message),
         )
-    ))
+    ), redis_client=redis_client)
 
 
-async def on_task_canceled(task: "TaskInternal"):
+async def on_task_canceled(task: "TaskInternal", *, redis_client: redis.Redis | None = None):
     await send_event(WorkerEventPayload(
         user_id=task.user_id,
         project_id=task.project_id,
@@ -208,7 +213,7 @@ async def on_task_canceled(task: "TaskInternal"):
             mode=task.mode,
             status=TaskExecutionStatus.CANCELLED,
         )
-    ))
+    ), redis_client=redis_client)
 
 
 async def send_task_execution_telemetry(

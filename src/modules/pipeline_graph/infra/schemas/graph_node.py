@@ -1,5 +1,4 @@
 from pydantic import BaseModel, Field
-from pystructor import partial
 
 from src.node_dsl.core.input_values import NodeInputValues
 
@@ -28,13 +27,22 @@ class GraphNodeUISchema(BaseModel):
     data: GraphNodeData
 
 
-@partial(GraphNodeData)
 class GraphNodeDataUpdate(BaseModel):
-    pass
+    name: str | None = None
+    displayName: str | None = None
+    storeEnabled: bool | None = None
+    showSignalIo: bool | None = None
+    showVariablesIo: bool | None = None
+    comment: str | None = None
+    # An omitted value becomes an empty dict, not None.
+    inputValues: NodeInputValues | None = Field(default_factory=dict)
 
 
-@partial(GraphNodeUISchema)
 class GraphNodeUIUpdateSchema(BaseModel):
     """Schema for updating a graph node in the database."""
     id: str
     data: GraphNodeDataUpdate | None = None
+    type: str | None = None
+    subgraphId: str | None = None
+    position: Position | None = None
+    selected: bool | None = None

@@ -38,14 +38,13 @@ def build_router(
                 UpdateConfig(
                     version=data.version,
                     ai_mcp_enabled=data.ai_mcp_enabled,
-                    ai_mcp_internal_secret=data.ai_mcp_internal_secret,
                 )
             )
         except JobAlreadyRunning as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
         return UpdateResponse(message="Update started", version=data.version, job_id=job.id)
 
@@ -78,7 +77,6 @@ def build_router(
             grpc_token=data.grpc_token,
             fernet_key=data.fernet_key,
             ai_mcp_enabled=data.ai_mcp_enabled,
-            ai_mcp_internal_secret=data.ai_mcp_internal_secret,
             external_port=data.external_port or "80",
             task_workers_count=data.task_workers_count,
         )
@@ -88,7 +86,7 @@ def build_router(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
         return {"job_id": job.id}
 

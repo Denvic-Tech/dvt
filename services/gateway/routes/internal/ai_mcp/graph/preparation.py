@@ -53,6 +53,7 @@ async def prepare_patch(
     diagnostics = await validate_prepared_graph(
         graph,
         changes,
+        session=session,
         definitions=definitions,
         project=project,
         principal=principal,

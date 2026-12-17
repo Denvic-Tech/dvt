@@ -79,6 +79,8 @@ def coerce_setting_value(definition: SettingDefinition, value: Any) -> Any:
         if annotation is bool:
             coerced = _coerce_bool(value)
         elif annotation is int:
+            if type(value) not in (int, str):
+                raise ValueError("value must be an integer")
             coerced = int(value)
         elif annotation is float:
             coerced = float(value)

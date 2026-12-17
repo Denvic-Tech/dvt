@@ -5,17 +5,22 @@
 .codex
 .claude
 
-__pycache__/
-*.py[cod]
-.pytest_cache/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .hypothesis/
 .coverage
 .coverage.*
 
+# Generate protobuf bindings from the checked-in definitions during image builds.
+contracts/src/*
+!contracts/src/__init__.py
+
 .venv/
 .venv3.13/
+.uv-cache/
 venv/
 env/
 ENV/

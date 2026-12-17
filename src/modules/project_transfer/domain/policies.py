@@ -8,11 +8,14 @@ from uuid import uuid4
 
 from .entities import (
     BundleFolder,
+    BundleMasterForm,
     GraphIdMapping,
     GraphRemapResult,
     GraphSnapshot,
+    MasterFormCandidate,
     ProjectFile,
     ServiceFilesPrefixRewrite,
+    TransferMasterForm,
 )
 from .exceptions import (
     FolderDepthExceededError,
@@ -21,7 +24,7 @@ from .exceptions import (
     WeakPassphraseError,
 )
 from .types import ConflictDecision
-from .value_objects import ConnectionBinding, VariableDecision
+from .value_objects import ConnectionBinding, MasterFormBinding, VariableDecision
 
 SERVICE_FILES_CONNECTION_TYPE = "dvt_service_files"
 SERVICE_FILES_NODE_INPUTS_ROOT = "node-inputs"
@@ -241,14 +244,17 @@ def remap_graph_snapshot(
 # --- Connection references in node inputs -------------------------------------
 
 
-def read_const_string(input_values: Any, input_name: str) -> str | None:
+def _read_const_value(input_values: Any, input_name: str) -> Any:
     if not isinstance(input_values, dict):
         return None
     raw = input_values.get(input_name)
     if isinstance(raw, dict):
-        if raw.get(INPUT_TYPE_MARKER) != CONST_INPUT_MARKER:
-            return None
-        raw = raw.get("value")
+        return raw.get("value") if raw.get(INPUT_TYPE_MARKER) == CONST_INPUT_MARKER else None
+    return raw
+
+
+def read_const_string(input_values: Any, input_name: str) -> str | None:
+    raw = _read_const_value(input_values, input_name)
     return raw if isinstance(raw, str) and raw else None
 
 
@@ -309,6 +315,104 @@ def apply_connection_ids(
             updated_values[input_name] = {INPUT_TYPE_MARKER: CONST_INPUT_MARKER, "value": connection_id}
         nodes.append(node if updated_values is None else replace(node, input_values=updated_values))
     return replace(snapshot, nodes=nodes)
+
+
+# --- Master Form references in node inputs ------------------------------------
+
+
+def _linked_inputs(snapshot: GraphSnapshot) -> set[tuple[str, str]]:
+    return {
+        (edge.target, edge.target_handle.removeprefix("input-"))
+        for edge in snapshot.edges
+        if edge.source and edge.source_handle and edge.target_handle
+    }
+
+
+def collect_master_form_inputs(snapshot: GraphSnapshot) -> Iterable[tuple[str, str, int | None]]:
+    linked_inputs = _linked_inputs(snapshot)
+    for node in snapshot.nodes:
+        if node.name != "ReadMasterForm" or (node.ui_id, "form_id") in linked_inputs:
+            continue
+        form_id = read_const_string(node.input_values, "form_id")
+        if form_id is None:
+            continue
+        version = _read_const_value(node.input_values, "version_number")
+        pinned = (
+            version
+            if type(version) is int and version >= 1 and (node.ui_id, "version_number") not in linked_inputs
+            else None
+        )
+        yield node.ui_id, form_id, pinned
+
+
+def master_form_candidate(reference: BundleMasterForm, form: TransferMasterForm) -> MasterFormCandidate:
+    issues = []
+    version = form.version(reference.pinned_version_number)
+    if reference.inaccessible:
+        issues.append("Source Master Form schema is unavailable")
+    if version is None:
+        required = reference.pinned_version_number
+        issues.append("No active version" if required is None else f"No published version {required}")
+    else:
+        by_name = {column.name: column for column in version.columns}
+        for expected in reference.expected_columns:
+            actual = by_name.get(expected.name)
+            if actual is None:
+                issues.append(f"Missing column '{expected.name}'")
+                continue
+            if actual.kind != expected.kind:
+                issues.append(f"Column '{expected.name}' is {actual.kind}, expected {expected.kind}")
+            if not expected.nullable and actual.nullable:
+                issues.append(f"Column '{expected.name}' allows nulls")
+    return MasterFormCandidate(
+        id=form.id,
+        name=form.name,
+        active_version_number=form.active_version_number,
+        available_versions=sorted(form.versions),
+        schema_compatible=not issues,
+        compatibility_issues=issues,
+    )
+
+
+def apply_master_form_ids(
+    snapshot: GraphSnapshot,
+    bindings: Iterable[MasterFormBinding],
+    form_ids: Mapping[str, str],
+    versions: Mapping[str, int],
+    *,
+    node_ui_id_mapping: Mapping[str, str],
+) -> GraphSnapshot:
+    refs_by_node = {
+        node_ui_id_mapping[binding.node_ui_id]: binding.form_ref
+        for binding in bindings
+        if binding.input_name == "form_id"
+        and binding.node_ui_id in node_ui_id_mapping
+        and binding.form_ref in form_ids
+    }
+    if not refs_by_node:
+        return snapshot
+
+    nodes = []
+    replaced_inputs = set()
+    for node in snapshot.nodes:
+        ref = refs_by_node.get(node.ui_id)
+        if node.name != "ReadMasterForm" or ref is None:
+            nodes.append(node)
+            continue
+        values = dict(node.input_values or {})
+        values["form_id"] = {INPUT_TYPE_MARKER: CONST_INPUT_MARKER, "value": form_ids[ref]}
+        replaced_inputs.add((node.ui_id, "form_id"))
+        if ref in versions:
+            values["version_number"] = {INPUT_TYPE_MARKER: CONST_INPUT_MARKER, "value": versions[ref]}
+            replaced_inputs.add((node.ui_id, "version_number"))
+        nodes.append(replace(node, input_values=values))
+
+    # Incoming edges take precedence over literals in the executable pipeline.
+    edges = [
+        edge for edge in snapshot.edges
+        if (edge.target, (edge.target_handle or "").removeprefix("input-")) not in replaced_inputs
+    ]
+    return replace(snapshot, nodes=nodes, edges=edges)
 
 
 # --- Folders ----------------------------------------------------------------

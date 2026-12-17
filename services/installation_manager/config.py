@@ -6,7 +6,7 @@ from pathlib import Path
 
 _TRUE_TOKENS = {"1", "true", "yes", "on"}
 
-DEFAULT_TARGET_SERVICES = "orchestrator;task-worker;project-scheduler;gateway;dvt-ai-mcp;ui;proxy"
+DEFAULT_TARGET_SERVICES = "orchestrator;task-worker;project-scheduler;gateway;ui;proxy"
 
 
 @dataclass(frozen=True)

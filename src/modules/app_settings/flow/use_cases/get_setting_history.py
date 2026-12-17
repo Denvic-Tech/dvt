@@ -8,6 +8,7 @@ class GetSettingHistoryUseCase:
     def __init__(self, provider: AppSettingsProvider) -> None:
         self.provider = provider
 
-    async def execute(self, key: str) -> list[SettingChange]:
-        self.provider.registry.get_definition(key)
+    async def execute(self, key: str | None) -> list[SettingChange]:
+        if key is not None:
+            self.provider.registry.get_definition(key)
         return await self.provider.repository.get_history(key)

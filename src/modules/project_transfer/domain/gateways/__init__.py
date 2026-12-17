@@ -1,6 +1,7 @@
 from .project_transfer import (
     ConnectionCatalogGateway,
     InstanceInfoProvider,
+    MasterFormsTransferGateway,
     NodeTypeCatalog,
     ScheduleGateway,
     SecretsCipher,
@@ -9,6 +10,7 @@ from .project_transfer import (
 __all__ = [
     "ConnectionCatalogGateway",
     "InstanceInfoProvider",
+    "MasterFormsTransferGateway",
     "NodeTypeCatalog",
     "ScheduleGateway",
     "SecretsCipher",

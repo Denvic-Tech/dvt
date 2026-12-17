@@ -283,6 +283,37 @@ async def test_refresh_runtime_excludes_disabled_extensions(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_refresh_runtime_leaves_out_extension_this_container_could_not_install(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    manager = get_mock_extension_manager(_FakeAsyncSession())
+    records = [
+        SimpleNamespace(
+            manifest_json={}, name=name, install_path=str(tmp_path / name),
+            is_installed=True, is_enabled=True,
+        )
+        for name in ("healthy", "broken")
+    ]
+    captured_specs = []
+
+    def fake_load(specs, **_kwargs):
+        captured_specs.extend(specs)
+        return SimpleNamespace(failures={}, loaded={"healthy": object()})
+
+    monkeypatch.setattr(extensions_module, "load_all_extension_runtimes", fake_load)
+    monkeypatch.setattr(
+        extensions_module, "local_dependency_failures", lambda: {"broken": "No matching wheel"},
+    )
+    manager.db_manager.set_runtime_error = AsyncMock()
+
+    await manager._refresh_runtime(records=records)
+
+    assert [item.name for item in captured_specs] == ["healthy"]
+    # The shared record is not given an error for a failure of this container only.
+    manager.db_manager.set_runtime_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_refresh_runtime_retries_persisted_node_runtime_error_without_strict_mode(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -592,7 +623,7 @@ async def test_install_extension_uses_selected_version(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(manager.db_manager, "mark_installed", AsyncMock(return_value=extension))
     refresh_runtime = AsyncMock()
     monkeypatch.setattr(manager, "_refresh_runtime", refresh_runtime)
-    manager.install_manager._broadcast_extension_deps_install = lambda _name: None
+    manager.install_manager._request_extension_deps_install = lambda _name: None
 
     await manager.install_extension("sample-extension", version="2.0.0rc1")
 

@@ -19,11 +19,12 @@ services:
     volumes:
       - ${PG_DATA_VOLUME_PATH:-pg-data}:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\"" ]
+      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\"" ]
       interval: 2s
       timeout: 5s
       retries: 30
     restart: unless-stopped
+    oom_score_adj: ${DVT_STORE_OOM_SCORE_ADJ:--500}
     networks:
       - dvt-net
 
@@ -64,20 +65,20 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+    oom_score_adj: ${DVT_STORE_OOM_SCORE_ADJ:--500}
     networks:
       - dvt-net
 
   orchestrator:
     <<: *default-logging
-    image: dvt/orchestrator-dev:latest
+    image: dvt/orchestrator-dev:${DVT_BUILD_TAG:-latest}
+    init: true
     build:
       context: .
-      dockerfile: services/orchestrator/docker/dev.Dockerfile
+      dockerfile: services/orchestrator/docker/Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-orchestrator
     env_file:
       - .env
@@ -113,14 +114,16 @@ services:
 
   task-worker:
     <<: *default-logging
-    image: dvt/task-worker-dev:latest
+    image: dvt/task-worker-dev:${DVT_BUILD_TAG:-latest}
+    deploy:
+      replicas: ${DVT_TASK_WORKERS_COUNT:-4}
+    init: true
+    stop_grace_period: 90s
     build:
       context: .
-      dockerfile: services/task_worker/docker/dev.Dockerfile
+      dockerfile: services/task_worker/docker/Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
-        dvt_base_image: "service:base"
         dvt_base_odbc_image: "service:base-odbc"
     env_file:
       - .env
@@ -153,6 +156,7 @@ services:
       VALKEY_PASSWORD: ${DVT_VALKEY_PASSWORD:-valkeypass}
       VALKEY_DB: ${DVT_VALKEY_DB:-0}
       CELERY_VISIBILITY_TIMEOUT_SEC: ${DVT_CELERY_VISIBILITY_TIMEOUT_SEC:-28800}
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD:-1}
 
     depends_on:
       migrate:
@@ -169,15 +173,14 @@ services:
 
   project-scheduler:
     <<: *default-logging
-    image: dvt/project-scheduler-dev:latest
+    image: dvt/project-scheduler-dev:${DVT_BUILD_TAG:-latest}
+    init: true
     build:
       context: .
-      dockerfile: services/project_scheduler/docker/dev.Dockerfile
+      dockerfile: services/project_scheduler/docker/Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
         dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-project-scheduler
     ports:
       - "8002:8000"
@@ -222,13 +225,11 @@ services:
     environment:
       UPDATE_SERVICE_COMPOSE_FILES: /app/docker/docker-compose.base.yaml;/app/docker/docker-compose.dev.yaml
       UPDATE_SERVICE_PROJECT_DIR: /app
-      UPDATE_SERVICE_TARGET_SERVICES: orchestrator;task-worker;project-scheduler;gateway;dvt-ai-mcp;ui;proxy
+      UPDATE_SERVICE_TARGET_SERVICES: orchestrator;task-worker;project-scheduler;gateway;ui;proxy
       UPDATE_SERVICE_MODE: build
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-visual_transformer}
-      CONTAINER_REGISTRY_URL: ${CONTAINER_REGISTRY_URL}
+      CONTAINER_REGISTRY_URL: ${CONTAINER_REGISTRY_URL:-}
       DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
-      DVT_AI_MCP_INTERNAL_SECRET: ${DVT_AI_MCP_INTERNAL_SECRET:-}
-      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
       DOCKER_BUILDKIT: 1
       COMPOSE_DOCKER_CLI_BUILD: 1
     ports:
@@ -248,7 +249,7 @@ services:
 
   migrate:
     <<: *default-logging
-    image: dvt/gateway-dev:latest
+    image: dvt/gateway-dev:${DVT_BUILD_TAG:-latest}
     pull_policy: never
     command: [ "python3", "-m", "services.gateway.migrate" ]
     env_file: .env
@@ -270,14 +271,12 @@ services:
 
   gateway:
     <<: *default-logging
-    image: dvt/gateway-dev:latest
+    image: dvt/gateway-dev:${DVT_BUILD_TAG:-latest}
     build:
       context: .
-      dockerfile: services/gateway/docker/dev.Dockerfile
+      dockerfile: services/gateway/docker/Dockerfile
       additional_contexts:
-        dvt_deps_image: "service:deps"
         dvt_dev_builder_image: "service:dev-builder"
-        dvt_base_image: "service:base"
         dvt_base_odbc_image: "service:base-odbc"
     container_name: dvt-gateway
     ports:
@@ -315,20 +314,21 @@ services:
       JWT_API_TOKEN_SECRET_KEY: ${DVT_JWT_API_TOKEN_SECRET_KEY:-}
       CODE_HASH_SALT: ${DVT_CODE_HASH_SALT:-}
 
-      GATEWAY_ORIGINS: ${DVT_PUBLIC_URL:-http://localhost:5173}
+      GATEWAY_ORIGINS: ${DVT_PUBLIC_URL:-http://localhost:5173;http://localhost}
       GATEWAY_COOKIE_SECURE: ${DVT_COOKIE_SECURE:-false}
 
       PROJECT_SCHEDULER_HOST: ${PROJECT_SCHEDULER_HOST:-project-scheduler}
       PROJECT_SCHEDULER_PORT: ${PROJECT_SCHEDULER_PORT:-8000}
 
-      EXTENSIONS_DISTRIBUTOR_URL: ${DVT_EXTENSIONS_DISTRIBUTOR_URL}
+      EXTENSIONS_DISTRIBUTOR_URL: ${DVT_EXTENSIONS_DISTRIBUTOR_URL:-https://dvt.distribution.denvic.tech}
       EXTENSIONS_DATA_DIR: ./extensions
 
       DVT_ENABLE_AI_ANALYSIS: ${DVT_ENABLE_AI_ANALYSIS:-false}
-      DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL}
-      DVT_AI_SERVICE_API_KEY: ${DVT_AI_SERVICE_API_KEY}
+      DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL:-}
+      DVT_AI_SERVICE_API_KEY: ${DVT_AI_SERVICE_API_KEY:-}
+      # Only the initial value of the runtime setting ai_mcp.enabled, used once when never stored.
       DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
-      DVT_AI_MCP_INTERNAL_SECRET: ${DVT_AI_MCP_INTERNAL_SECRET:-}
+      DVT_AI_MCP_SKILLS_FETCH_URL: ${DVT_AI_MCP_SKILLS_FETCH_URL:-}
 
     healthcheck:
       test: [ "CMD", "python3", "/app/scripts/health/check_gateway_health.py" ]
@@ -346,34 +346,6 @@ services:
     restart: unless-stopped
     volumes:
       - ${EXTENSIONS_VOLUME_PATH:-./extensions}:/app/extensions
-    networks:
-      - dvt-net
-
-  dvt-ai-mcp:
-    <<: *default-logging
-    profiles: [ "ai-mcp" ]
-    image: dvt/dvt-ai-mcp-dev:latest
-    build:
-      context: .
-      dockerfile: services/dvt_ai_mcp/Dockerfile
-    container_name: dvt-ai-mcp
-    environment:
-      DVT_ENVIRONMENT: dev
-      DVT_PUBLIC_URL: ${DVT_PUBLIC_URL:-http://localhost}
-      DVT_AI_MCP_GATEWAY_URL: http://gateway:${DVT_GATEWAY_INTERNAL_PORT:-8000}
-      DVT_AI_MCP_INTERNAL_SECRET: ${DVT_AI_MCP_INTERNAL_SECRET:-}
-      DVT_AI_MCP_HOST: 0.0.0.0
-      DVT_AI_MCP_PORT: 8000
-    depends_on:
-      gateway:
-        condition: service_healthy
-    healthcheck:
-      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4).read()" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    restart: unless-stopped
     networks:
       - dvt-net
 
@@ -418,9 +390,6 @@ services:
       DVT_PUBLIC_URL: ${DVT_PUBLIC_URL:-http://localhost}
       GATEWAY_HOST: ${DVT_GATEWAY_HOST:-gateway}
       GATEWAY_PORT: ${DVT_GATEWAY_PORT:-8000}
-      DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
-      AI_MCP_HOST: ${DVT_AI_MCP_HOST:-dvt-ai-mcp}
-      AI_MCP_PORT: ${DVT_AI_MCP_PORT:-8000}
       UI_HOST: ${DVT_UI_HOST:-ui}
       UI_PORT: ${DVT_UI_PORT:-80}
     depends_on:

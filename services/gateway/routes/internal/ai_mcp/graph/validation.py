@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from src.modules.pipeline_graph.infra.mappers import (
     graph_edges as graph_edges_dto,
     graph_nodes as graph_nodes_dto,
@@ -13,11 +15,13 @@ from src.pipeline.validation import validate_pipeline
 from src.schemas.node_definition import InputDefinitionModel, NodeDefinition
 
 from ..auth import MCPPrincipal
+from .code_warnings import eager_dask_warnings
 from .connection_validation import ServiceReferences, validate_node_connections
 from .connections import connection_input_names, connection_object_input_names
 from .diagnostics import Diagnostic, Diagnostics
 from .input_validation import expression_validation_error, graph_constant_validation_error
 from .mappers import edge_to_ui, node_to_ui
+from .master_form_validation import master_form_input_error
 from .node_policies import generic_code_errors, graph_warnings, read_table_configuration_errors
 from .state import GraphChanges, GraphState, NodeState
 
@@ -150,6 +154,7 @@ async def validate_prepared_graph(
     graph: GraphState,
     changes: GraphChanges,
     *,
+    session: AsyncSession,
     definitions: dict[str, NodeDefinition],
     project: ProjectRecord,
     principal: MCPPrincipal,
@@ -187,6 +192,15 @@ async def validate_prepared_graph(
                 existing_references=existing_references,
             )
         )
+        if node.node_type == "ReadMasterForm":
+            error = await master_form_input_error(
+                node,
+                session=session,
+                organization_id=project.organization_id,
+                incoming_inputs=incoming,
+            )
+            if error is not None:
+                diagnostics.errors.append(error)
         if node.node_type == "ReadTableFromDBV3":
             diagnostics.errors.extend(
                 read_table_configuration_errors(
@@ -196,6 +210,7 @@ async def validate_prepared_graph(
             )
     diagnostics.errors.extend(generic_code_errors(graph, changes.touched_code_node_ids))
     diagnostics.warnings.extend(graph_warnings(graph))
+    diagnostics.warnings.extend(eager_dask_warnings(graph, changes.touched_code_node_ids))
     port_errors = edge_port_errors(graph, definitions)
     diagnostics.errors.extend(port_errors)
     # Pipeline validation assumes known ports and may ignore an unknown target input.

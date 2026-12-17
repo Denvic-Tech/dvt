@@ -25,6 +25,7 @@ from sqlmodel import Session, SQLModel, select
 
 from src.enums import DVTDefaultRoles, ExtensionDepsStatus
 from src.models import OrganizationRecord
+from src.modules.app_settings.infra.db_models import AppSettingValueRecord
 from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.types import TaskExecutionStatus
@@ -776,7 +777,9 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         for suffix in ("a", "b", "c"):
             task_id = f"recycled-{suffix}-{uuid4().hex[:6]}"
             _dispatch_sleep(task_id, seconds=1)
-            assert _wait_task_status(engine=test_engine, task_id=task_id) == TaskExecutionStatus.SUCCESS
+            status = _wait_task_status(engine=test_engine, task_id=task_id)
+            with Session(test_engine) as session:
+                assert status == TaskExecutionStatus.SUCCESS, session.get(TaskRecord, task_id).message
             recycled_pids.append(_wait_pid(task_id))
         assert len(set(recycled_pids)) == len(recycled_pids)
         assert not list(Path(worker_tmp).rglob("*.partd"))
@@ -857,6 +860,29 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         assert _wait_task_status(engine=test_engine, task_id=first) == TaskExecutionStatus.SUCCESS
         assert _wait_task_status(engine=test_engine, task_id=second) == TaskExecutionStatus.SUCCESS
 
+        # Changing the policy must not extend a task's captured deadline or
+        # apply it to the next child after the limit has been cleared.
+        timeout_id = f"timeout-{uuid4().hex[:6]}"
+        key = "runtime.max_task_duration_sec"
+        with Session(test_engine) as session:
+            session.add(AppSettingValueRecord(key=key, value="1"))
+            session.commit()
+        _dispatch_sleep(timeout_id, seconds=3, two_nodes=True)
+        running = _wait_task_in_status(
+            engine=test_engine, task_id=timeout_id, expected=TaskExecutionStatus.RUNNING,
+        )
+        assert (running.deadline_at - running.started_at).total_seconds() == 1
+        with Session(test_engine) as session:
+            session.delete(session.exec(
+                select(AppSettingValueRecord).where(AppSettingValueRecord.key == key)
+            ).one())
+            session.commit()
+        assert _wait_task_status(engine=test_engine, task_id=timeout_id) == TaskExecutionStatus.ERROR
+        with Session(test_engine) as session:
+            row = session.get(TaskRecord, timeout_id)
+            assert row.termination_reason == "TASK_TIMEOUT"
+            assert row.message == "Task terminated: TASK_TIMEOUT"
+
         # Cooperative STOP: current node completes, next node must never start.
         stopped_id = f"cooperative-stop-{uuid4().hex[:6]}"
         stop_log_offset = os.path.getsize(worker_log_path)
@@ -865,6 +891,7 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         time.sleep(0.3)
         with Session(test_engine) as session:
             row = session.exec(select(TaskRecord).where(TaskRecord.task_id == stopped_id)).one()
+            assert row.deadline_at is None
             row.status = TaskExecutionStatus.CANCEL_REQUESTED
             row.termination_reason = "USER_STOP"
             session.add(row)
@@ -916,7 +943,8 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
 
         # Unexpected execution-child death is reported by Celery's MainProcess as
         # WorkerLostError. PostgreSQL must become ERROR/WORKER_LOST without any
-        # implicit pipeline retry, while Celery replaces only the child process.
+        # implicit pipeline retry. The worker then takes no task again and exits with
+        # code 70, so that the container restart policy starts a clean worker.
         killed_id = f"unexpected-child-loss-{uuid4().hex[:6]}"
         _dispatch_sleep(killed_id, seconds=20, send_ws_messages=True)
         _wait_task_in_status(engine=test_engine, task_id=killed_id, expected=TaskExecutionStatus.RUNNING)
@@ -924,20 +952,13 @@ def test_recycled_prefork_child_stop_kill_and_single_slot_lifecycle(
         os.kill(killed_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
         assert _wait_task_status(engine=test_engine, task_id=killed_id, timeout_sec=30.0) == TaskExecutionStatus.ERROR
-        assert worker_proc.poll() is None, _read_worker_logs(worker_log_path)
         with Session(test_engine) as session:
             killed_row = session.exec(
                 select(TaskRecord).where(TaskRecord.task_id == killed_id)
             ).one()
         assert killed_row.termination_reason == "WORKER_LOST"
         assert set(_read_task_telemetry_pids(redis_client, killed_id)) == {killed_pid}
-
-        after_kill = f"after-kill-{uuid4().hex[:6]}"
-        _dispatch_sleep(after_kill, seconds=1)
-        assert _wait_task_status(engine=test_engine, task_id=after_kill) == TaskExecutionStatus.SUCCESS
-        replacement_pid = _wait_pid(after_kill)
-        assert replacement_pid != killed_pid
-        assert worker_proc.poll() is None
+        assert worker_proc.wait(timeout=30) == 70, _read_worker_logs(worker_log_path)
         assert not list(Path(worker_tmp).rglob("*.partd"))
     finally:
         if async_engine is not None:

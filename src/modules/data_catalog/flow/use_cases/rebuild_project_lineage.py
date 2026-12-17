@@ -6,10 +6,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...domain import (
+    ColumnLineage,
     ColumnRulePlanner,
     DatasetFieldRepository,
     DiagnosticReason,
     LineageBuildResult,
+    LineageOp,
     NodePortObservationRepository,
     NodePortTypeGateway,
     PortColumns,
@@ -73,12 +75,37 @@ class RebuildProjectLineage:
                     )
                 )
 
-        observed = None
+        observed = {}
         if self._observations is not None:
             observed = {
                 (item.node_id, item.port): item
                 for item in await self._observations.list_for_project(snapshot.stamp_source.project_id)
             }
+        for node in snapshot.nodes:
+            if node.name != "ReadMasterForm":
+                continue
+            fields = snapshot.master_form_fields.get(node.ui_id)
+            if fields:
+                port = PortColumns(
+                    columns=tuple(
+                        ColumnLineage(
+                            name=field.name,
+                            op=LineageOp.SOURCE,
+                            details={"template": "lineage.source.master_form", "field": field.name},
+                            source_comment=field.comment,
+                        )
+                        for field in fields
+                    )
+                )
+            elif fields is None:
+                port = PortColumns.unresolved(DiagnosticReason.LINEAGE_INPUT_DYNAMIC)
+                key = (node.ui_id, SOURCE_OUTPUT_PORT)
+                if key in observed and observed[key].graph_revision != snapshot.graph_revision:
+                    del observed[key]
+            else:
+                # A previous observation may describe a different form or version.
+                port = PortColumns.unresolved(DiagnosticReason.LINEAGE_INPUT_INVALID)
+            seed_ports[node.ui_id] = {SOURCE_OUTPUT_PORT: port}
         lineage, derived_diagnostics = derive_project_lineage(
             snapshot,
             port_types=self._port_types.get_port_types,

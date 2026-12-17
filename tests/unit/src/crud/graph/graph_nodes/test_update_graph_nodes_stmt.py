@@ -24,7 +24,10 @@ def test_build_update_graph_nodes_stmt_casts_boolean_columns_for_postgres() -> N
     dialect = postgresql.dialect()
     stmt = build_update_graph_nodes_stmt(nodes=[node_patch], dialect=dialect)
 
-    sql = str(stmt.compile(dialect=dialect, compile_kwargs={"literal_binds": False}))
+    compiled = stmt.compile(dialect=dialect, compile_kwargs={"literal_binds": False})
+    sql = str(compiled)
+    assert node_patch.input_values in compiled.params.values()
+    assert node_patch.input_values["connection_id"]["__dvt_type"] == "const"
 
     # Regression guard: without explicit casts Postgres can infer `v.store_enabled` as TEXT
     # and fail with `COALESCE types text and boolean cannot be matched`.

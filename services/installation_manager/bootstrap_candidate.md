@@ -23,8 +23,9 @@ bash <(curl -fsS --cacert "$TEST_CA" "$TEST_RAW/dvt/install.sh") \
 
 `TEST_CA` подтверждает сертификаты raw, каталога и HTTPS assets. Настройте
 доверие тестового Docker Registry отдельно в Engine. Выполняйте команду
-в административном терминале. Проверьте в мастере, что выбранный RC
-требует отдельного подтверждения. [Частный Distributor](https://github.com/Denvic-Tech/denvic-distributor)
+в административном терминале. Проверьте выбор точного RC и его закреплённого
+digest. Мастер показывает RC в общем списке и передаёт `confirm_rc` при выборе
+предварительного релиза. [Частный Distributor](https://github.com/Denvic-Tech/denvic-distributor)
 
 ## Закрепление вручную и замена мастера
 
@@ -60,15 +61,15 @@ sudo /usr/bin/python3 ./services/installation_manager/host_bootstrap.py bootstra
 - Хостовый unit `dvt-bootstrap-<project>.service` после старта Docker запускает временного исполнителя для незавершённого ID. Исполнитель повторно сверяет контейнеры, подхватывает host lock, проверяет формат журнала и подтверждает HTTP-доступ к тому же ID на том же адресе.
 - Старые HTTP-входы в этом экземпляре требуют авторизации и возвращают `410` с указанием нового API. Для прежнего мастера предусмотрен отдельный raw URL `dvt/services/installation_manager/install.sh`.
 
-Дескриптор `manager-handoff-v1` закрепляет образы исходного и целевого мастеров и исполнителя, платформу и формат журнала. Он согласуется хостовым администратором для данного стендового экземпляра. Формат подписанного release-манифеста и проверка продукта описаны отдельно. Bootstrap Compose находится в `.bootstrap/bootstrap.compose.yaml`, а Compose кандидатной операции и подтверждение передачи лежат в её staging-каталоге. Контролируемый Compose содержит только мастер. При проверенном возврате предыдущего digest состояние операции `cancelled`, а журнал сохраняет причину недоступности цели. Для приложений и БД маршрут добавляется следующими этапами. [Проверенная подготовка релиза](verified_staging.md)
+Дескриптор `manager-handoff-v1` закрепляет образы исходного и целевого мастеров и исполнителя, платформу и формат журнала. Он согласуется хостовым администратором для данного стендового экземпляра. Формат подписанного release-манифеста и проверка продукта описаны отдельно. Bootstrap Compose находится в `.bootstrap/bootstrap.compose.yaml`, а Compose кандидатной операции и подтверждение передачи лежат в её staging-каталоге. Контролируемый Compose содержит только мастер. При проверенном возврате предыдущего digest состояние операции `cancelled`, а журнал сохраняет причину недоступности цели. Установка приложения выполняется через операторский API с подготовкой и проверенной миграцией. Обновление также включает проверенную резервную копию. [Проверенная подготовка релиза](verified_staging.md) · [Применение приложения](migration_apply.md)
 
 
 ## Локальная проверка образа мастера
 
 В одноразовом Debian с работающим Docker и Compose запустите корневой
 `install.sh` из копии репозитория. Образ мастера заранее загрузите в Docker
-этого Debian. Скрипт `tmp/test_installation_manager.py` переносит
-`dvt/installation_manager:latest` из Docker Desktop и открывает готовый shell.
+этого Debian с проверяемым RepoDigest. В примере используется
+локальный образ `dvt/installation_manager:latest`.
 
 ```sh
 sh ./install.sh --local-image dvt/installation_manager:latest --channel rc \
@@ -79,17 +80,126 @@ sh ./install.sh --local-image dvt/installation_manager:latest --channel rc \
 Укажите фактический корень containerd, если Docker использует его для хранения
 образов. Команда выше указывает путь для тестового Debian. Мастер и отдельный
 исполнитель используют локальный образ, а каталог релизов предоставляет политику
-доверия и проверяемые данные релиза DVT. Порт 8888 в тестовом сценарии
-проброшен на loopback Windows. Откройте ссылку с одноразовым кодом, напечатанную
-в терминале.
+доверия и проверяемые данные релиза DVT. Если Debian запущен во вложенном
+Docker, пробросьте порт мастера на loopback рабочего компьютера и откройте
+полную ссылку с одноразовым кодом, напечатанную в терминале.
 
 
-Чтобы проверить локальную сборку интерфейса DVT, передайте Python-скрипту
-`--local-ui-image dvt/ui:local-setup`. Он загрузит этот образ из Docker Desktop
-и напечатает команду `install.sh` с тем же флагом. Образ можно собрать
-командой `docker build -t dvt/ui:local-setup .` из каталога `dvt-ui`.
+Чтобы проверить локальную сборку интерфейса DVT, добавьте к команде `install.sh`
+флаг `--local-ui-image dvt/ui:local-setup`. Образ можно собрать командой
+`docker build -t dvt/ui:local-setup .` из каталога `dvt-ui`, затем загрузить
+в Docker тестового хоста с проверяемым RepoDigest.
 
 Флаг доступен вместе с `--local-image` при новой онлайн-установке. Bootstrap
 фиксирует digest локального образа. Исполнитель проверяет подписанный Compose
 и манифест, после чего использует локальный digest для сервиса `ui`.
 Остальные сервисы используют образы из подписанного релиза.
+
+## Installer step (hand-over to the target release's installer)
+
+Every update is run by the installer of the release being installed. The installed
+installer hands the operation over before anything is prepared; the stage is `installer`,
+between `admitted` and `preparing`. An offline update takes this step only when the installed
+installer advertises the offline step (see
+[offline updates](#offline-updates-through-the-installer-step)); otherwise the command-line
+tool prepares it as before. When the target release uses the installed installer image, there
+is no hand-over and preparation continues in the same installer.
+
+What the installed installer does at the `installer` stage:
+
+1. Verifies the signature of the selected manifest and reads only its header (version,
+   channel, installer image, minimum installer version). A release that needs a newer
+   installer is blocked with `incompatible_release`.
+2. Checks that the running manager, `.bootstrap/current-manager` and the committed Compose
+   file all name the committed release's installer.
+3. Pulls the target installer image and runs `installer-info` in it without a network. The
+   answer must name the manifest's version, kernel `1` and journal format `1`. An offline
+   update never pulls: the image must already be local under its signed reference (otherwise
+   the operation is blocked with `invalid_package`), and the answer must also list offline
+   step `1` (otherwise `incompatible_release`).
+4. Saves a snapshot of the journal and of the control files, and writes the switch record
+   with the state `switching`.
+5. Replaces the manager container with the target installer (the committed Compose file with
+   only the manager image changed) and waits until it answers
+   `GET /api/installer/handover/{operation_id}` with its version, this instance, this
+   operation and the stage `installer`.
+6. Writes the state `switched` (the commit point of the switch), points
+   `host.json` `executor` and `.bootstrap/current-manager` at the target installer and starts
+   its executor through `candidate-executor-handoff`. The target installer continues the same
+   operation from the journal.
+
+A failure before step 4 leaves the operation at `installer` with a retryable or blocked
+error and changes nothing. A failure in step 5 puts the previous installer back from the
+snapshot and blocks the operation with `manager_unavailable`.
+
+Files (excluded from backups):
+
+- `.bootstrap/installer-switch/switch.json`: the switch record. States `switching`,
+  `switched`, `returning`, `returned`; from `returning` on it carries the outcome
+  (`retry`, `blocked` or `cancelled`).
+- `.bootstrap/installer-switch/snapshot/`: the journal and control files as they were before
+  the switch.
+- `.bootstrap/installer-switch/manager.compose.json`: the Compose model the target manager
+  was started from.
+- `.bootstrap/installer-history/<operation_id>/`: the closed record and, after a return, the
+  journal the target installer wrote. The ten newest are kept.
+
+Every executor action settles the switch before it opens the journal and again when it ends:
+it finishes an interrupted switch or return, commits the switch after the update succeeded
+(the record moves to the history), or hands the operation to the other installer. An
+installer that is neither side of the recorded switch refuses and changes nothing.
+
+Once no operation, switch or executor runs, the committed release's installer points the host
+launcher files (`host.json`, `launch-host.conf`, the saved `host_bootstrap.py` and its digest)
+at itself: the executor after its final settle, admission before an update, and the manager
+in the background. See [host files after an update](recovery.md#host-files-after-an-update).
+
+Actions of the installer image that other installers and the host rely on:
+
+- `installer-info`: prints one JSON line with `format`, `version`, `kernels`,
+  `journal_formats` and `offline_steps`. Installers before the offline step print no
+  `offline_steps`; readers treat a missing key as none and ignore unknown keys.
+- `installer-resume <data>`: starts the executor for the active operation, or for the
+  operation of a switch record that is still open; otherwise starts the manager.
+- `installer-force-return <data>`: see [recovery](recovery.md).
+
+### Offline updates through the installer step
+
+`offline_bundles update` (the host command-line tool) first asks the committed release's
+installer for `installer-info`; releases before 1.24.1-rc1 have no such action and are not
+asked. When the answer lists no offline step `1`, or no committed release can be read, the
+tool prepares the update in its own process up to `prepared`, as before. When the installer
+cannot be asked (Docker error, timeout, unreadable answer), the tool refuses and admits
+nothing; run the command again. Otherwise:
+
+1. A switch record left by a previous update gets its executor started, and the tool refuses
+   with "retry shortly", as admission in the manager does.
+2. A release whose minimum installer version is newer than the installed installer is
+   refused before admission with the release to install first.
+3. The tool reads the committed settings and the release candidate consent as before, loads
+   only the target installer image from the archive, saves the signed manifest as the
+   selected manifest, names the committed installer as the executor, publishes the bundle and
+   admits the operation.
+4. It starts the executor, which runs the installer step; the target installer's executor
+   prepares the update from the published bundle with local images only. The tool waits and
+   prints each stage change on stderr. At `prepared` it prints the operation ID as before.
+   When the operation ends, or stays at rest (no executor runs and no switch or return is
+   open) for 120 seconds, it prints the stage, the reason if known and the operation ID, and
+   exits with status 1.
+
+Running the tool again with `--operation-id` (or the same archive) before `prepared` loads the
+installer image from the published bundle when needed, saves the manifest, starts the
+executor and waits; from `prepared` on it only prints the operation ID. An offline
+installation on a fresh host has no installer step.
+
+What the target installer inherits, a contract with every later installer: the operation row
+(kind `update`, the release pin, `bundle_id` and `config_id` set, no `operator.json` in the
+saved configuration), the saved settings, the published bundle under
+`artifacts/bundle/<bundle_id>/` (index format 1), the signed manifest under the selected
+manifest path and its own image local under the signed reference.
+
+These actions, the hand-over endpoint, the switch record, the snapshot layout, the executor
+run rules and the `executor` and `current-manager` pointers are a fixed contract between
+installers of different releases (`kernel.py`, `infrastructure/installer_snapshot.py`). An
+installer already installed at a customer cannot be patched, so a change to any of them needs
+a new kernel number and a release that still serves the old one.

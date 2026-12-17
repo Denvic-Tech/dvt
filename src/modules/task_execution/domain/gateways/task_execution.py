@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from ..entities import NestedWaitReservation
+from ..value_objects import BrokerSnapshot
 
 
 class TaskTransport(Protocol):
@@ -12,6 +13,12 @@ class TaskTransport(Protocol):
     def revoke(self, *, task_id: str, terminate: bool = False) -> None: ...
 
 
+class BrokerFacts(Protocol):
+    """Read-only facts about the message broker; an unreachable broker yields unknowns."""
+
+    async def snapshot(self) -> BrokerSnapshot: ...
+
+
 class TaskCancellationGateway(Protocol):
     """Low-latency cancellation transport with PostgreSQL as its source of truth."""
 
@@ -19,7 +26,9 @@ class TaskCancellationGateway(Protocol):
 
     async def get_stop_reason(self, *, task_id: str) -> str | None: ...
 
-    async def wait_for_stop(self, *, task_id: str) -> str: ...
+    async def wait_for_stop(self, *, task_id: str) -> str:
+        """Wait until the task is stopped or finalized by someone else; return the reason."""
+        ...
 
 
 class NestedWaitReservationGateway(Protocol):

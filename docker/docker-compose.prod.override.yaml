@@ -1,50 +1,24 @@
-﻿services:
-
-  prod-builder:
-    image: dvt/prod-builder:latest
-    build:
-      context: .
-      dockerfile: docker/prod-builder.Dockerfile
-      additional_contexts:
-        dvt_base_image: "service:base"
-
+services:
   orchestrator:
-    image: dvt/orchestrator:latest
+    image: dvt/orchestrator:${DVT_BUILD_TAG:-latest}
     build:
-      context: .
-      dockerfile: services/orchestrator/docker/prod.Dockerfile
-      additional_contexts:
-        dvt_deps_image: "service:deps"
-        dvt_prod_builder_image: "service:prod-builder"
-        dvt_base_image: "service:base"
+      target: production
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-prod}
 
   task-worker:
-    image: dvt/task-worker:latest
+    image: dvt/task-worker:${DVT_BUILD_TAG:-latest}
     build:
-      context: .
-      dockerfile: services/task_worker/docker/prod.Dockerfile
-      additional_contexts:
-        dvt_deps_image: "service:deps"
-        dvt_prod_builder_image: "service:prod-builder"
-        dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
+      target: production
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-prod}
     volumes:
       - ./installation:/app/installation
 
   gateway:
-    image: dvt/gateway:latest
+    image: dvt/gateway:${DVT_BUILD_TAG:-latest}
     build:
-      context: .
-      dockerfile: services/gateway/docker/prod.Dockerfile
-      additional_contexts:
-        dvt_deps_image: "service:deps"
-        dvt_prod_builder_image: "service:prod-builder"
-        dvt_base_image: "service:base"
-        dvt_base_odbc_image: "service:base-odbc"
+      target: production
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-prod}
       JWT_ACCESS_TOKEN_SECRET_KEY: ${DVT_JWT_ACCESS_TOKEN_SECRET_KEY:-}
@@ -56,30 +30,16 @@
       - ./installation:/app/installation
 
   migrate:
-    image: dvt/gateway:latest
+    image: dvt/gateway:${DVT_BUILD_TAG:-latest}
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-prod}
     volumes:
       - ./installation:/app/installation
 
-  dvt-ai-mcp:
-    profiles: [ "ai-mcp" ]
-    image: dvt/dvt-ai-mcp:latest
-    build:
-      context: .
-      dockerfile: services/dvt_ai_mcp/Dockerfile
-    environment:
-      DVT_ENVIRONMENT: ${ENVIRONMENT:-prod}
-
   project-scheduler:
-    image: dvt/project-scheduler:latest
+    image: dvt/project-scheduler:${DVT_BUILD_TAG:-latest}
     build:
-      context: .
-      dockerfile: services/project_scheduler/docker/prod.Dockerfile
-      additional_contexts:
-        dvt_deps_image: "service:deps"
-        dvt_prod_builder_image: "service:prod-builder"
-        dvt_base_image: "service:base"
+      target: production
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-prod}
 

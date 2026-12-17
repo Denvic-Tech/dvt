@@ -33,7 +33,7 @@ def runtime():
     child = Child(10)
     raw = SimpleNamespace(
         _cache={}, _pool=[child], _processes=1, _fileno_to_inq={},
-        terminate_job=Mock(),
+        terminate_job=Mock(), maintain_pool=Mock(),
     )
 
     def shrink(count):
@@ -144,6 +144,19 @@ def test_restores_queues_only_after_reload_and_replacement_worker_up(runtime):
         assert {q.name for q in recreated.queues} == set(runtime.names)
 
 
+def test_refresh_of_a_closing_worker_ends_without_resuming_queues(runtime):
+    runtime.refresh.may_resume = lambda: False
+    start_reload(runtime)
+    runtime.future.set_result(False)
+    runtime.refresh.tick()
+    make_ready(runtime)
+    runtime.refresh.tick()
+
+    assert not runtime.refresh.in_progress
+    assert runtime.consumer.task_consumer.queues == []
+    assert not consumer_is_ready(runtime.consumer, runtime.names, prefork=True)
+
+
 def test_waits_for_child_reaping_before_import(runtime):
     make_ready(runtime)
     runtime.refresh.request()
@@ -152,6 +165,19 @@ def test_waits_for_child_reaping_before_import(runtime):
     runtime.refresh.tick()
     runtime.submit.assert_not_called()
     finish_drain(runtime)
+    runtime.submit.assert_called_once()
+
+
+def test_delayed_pool_cleanup_reaps_exited_child_before_deadline(runtime):
+    make_ready(runtime)
+    runtime.refresh.request()
+    runtime.refresh.tick()
+    runtime.now[0] += runtime.refresh.EXIT_TIMEOUT_SEC
+    runtime.refresh.tick()
+    runtime.child.alive = False
+    runtime.raw.maintain_pool.side_effect = runtime.raw._pool.clear
+    runtime.now[0] += runtime.refresh.KILL_TIMEOUT_SEC
+    runtime.refresh.tick()
     runtime.submit.assert_called_once()
 
 

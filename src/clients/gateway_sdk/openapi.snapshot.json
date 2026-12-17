@@ -11523,6 +11523,7 @@
           },
           "name": {
             "description": "Organization name",
+            "minLength": 1,
             "title": "Name",
             "type": "string"
           }
@@ -11646,16 +11647,10 @@
             "title": "Is Active"
           },
           "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
             "description": "Organization name",
-            "title": "Name"
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
           }
         },
         "title": "OrganizationUpdateSchema",

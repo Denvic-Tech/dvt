@@ -14,4 +14,4 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["store*", "index_store*", "ws_forward*"]
+include = ["orchestrator*", "ws_forward*"]

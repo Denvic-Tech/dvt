@@ -15,8 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..domain.operation_state import (
     ArtifactKind,
-    Checkpoint,
-    CheckpointOutcome,
     FailureReason,
     Operation,
     OperationKind,
@@ -26,7 +24,10 @@ from ..domain.operation_state import (
 from ..host_bootstrap import atomic_write
 from ..infrastructure.staging_artifacts import read_artifact
 
-PREPARATION = {OperationStage.ADMITTED, OperationStage.PREPARING, OperationStage.PREPARED}
+PREPARATION = {
+    OperationStage.ADMITTED, OperationStage.INSTALLER, OperationStage.PREPARING,
+    OperationStage.PREPARED,
+}
 APPLY = {
     OperationStage.BACKUP, OperationStage.MIGRATING, OperationStage.APPLYING,
     OperationStage.VERIFYING, OperationStage.RESUMING,
@@ -258,14 +259,21 @@ def read_source_failure(store, operation_id) -> SourceFailure | None:
     return None
 
 
-def cancel_preparation(store, operation_id) -> None:
+def cancel_preparation(config, store, operation_id) -> None:
+    """Cancel an installation or update during preparation.
+
+    After an installer switch the caller's end-of-action settle performs the return.
+    """
+    # The installer step imports the preparation modules, which import this one.
+    from .installer_step import end_before_migration
+
     with contextlib.suppress(OwnershipConflict), store.claim(operation_id) as owner:
         operation = store.get(operation_id)
         if operation.stage not in PREPARATION or operation.request.kind not in {
             OperationKind.INSTALL, OperationKind.UPDATE,
         }:
             return
-        owner.checkpoint(Checkpoint(OperationStage.CANCELLED, CheckpointOutcome.VERIFIED))
+        end_before_migration(config, store, owner, operation)
 
 
 def main() -> int:

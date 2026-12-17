@@ -1,5 +1,6 @@
 import abc
 import copy
+import sys
 from typing import Dict, Tuple, Any, Callable, overload, get_type_hints
 from typing import TYPE_CHECKING
 
@@ -30,15 +31,24 @@ def _clone_field(field: FieldBase) -> FieldBase:
 
 
 def _resolve_annotations_for_runtime_class(cls: type) -> Dict[str, Any]:
+    # Only fields declared on this class need resolution. Base mixins may have
+    # unrelated TYPE_CHECKING-only annotations, and inherited fields are cloned.
+    declared = vars(cls).get("__annotations__", {})
+    fields = {
+        name: hint for name, hint in declared.items()
+        if isinstance(vars(cls).get(name), FieldBase)
+    }
+    if not fields:
+        return {}
+    holder = type("_DeclaredFields", (), {"__annotations__": fields})
     try:
-        return get_type_hints(cls, include_extras=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(
-            "Falling back to raw __annotations__ for '{}' because get_type_hints failed: {}",
-            cls.__name__,
-            exc,
+        return get_type_hints(
+            holder, globalns=vars(sys.modules[cls.__module__]),
+            localns={**vars(cls), cls.__name__: cls}, include_extras=True,
         )
-        return dict(getattr(cls, "__annotations__", {}) or {})
+    except (NameError, TypeError) as exc:
+        logger.debug("Could not resolve declared fields of {}: {}", cls.__name__, exc)
+        return fields
 
 
 def _merge_inherited_fields(

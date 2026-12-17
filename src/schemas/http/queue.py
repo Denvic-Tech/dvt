@@ -6,6 +6,9 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskSource
+from src.modules.task_execution.infra.http_termination_detail import (
+    TaskTerminationDetailSchema,
+)
 from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.http.common import CommonResponse
 
@@ -25,6 +28,13 @@ class QueueTask(BaseModel):
     started_at: datetime | None = Field(default=None, description="Timestamp when task was started")
     finished_at: datetime | None = Field(default=None, description="Timestamp when task was finished")
     message: str | None = Field(default=None, description="Task message")
+    termination_detail: TaskTerminationDetailSchema | None = Field(
+        default=None, description="How the task was terminated, when recorded"
+    )
+    memory_peak_bytes: int | None = Field(
+        default=None,
+        description="Peak working memory of the whole worker container during the task",
+    )
 
 
 class QueueStateResponse(BaseModel):

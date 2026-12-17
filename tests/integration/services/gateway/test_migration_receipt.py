@@ -10,7 +10,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext as AlembicContext
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
-from testcontainers.postgres import PostgresContainer
+from testcontainers.community.postgres import PostgresContainer
 
 from services.gateway import migrate
 from services.installation_manager.infrastructure.application_host import ComposeApplicationHost

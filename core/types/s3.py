@@ -19,9 +19,6 @@ class S3NodeBase(BaseModel):
     name: str = Field(..., description="Имя узла (последний сегмент пути)")
     path: str = Field(..., description="Полный путь (prefix/key)")
 
-    class Config:
-        discriminator = "type"
-
 
 class S3File(S3NodeBase):
     """Модель файла в S3."""

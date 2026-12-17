@@ -1,12 +1,16 @@
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...domain.entities import DispatchOutboxItem, EnqueueTaskResult, TaskExecution
-from ...domain.exceptions import TaskAdmissionClosed
-from ...domain.policies import choose_termination_reason, terminal_status_for_termination_reason
+from ...domain.exceptions import TaskAdmissionClosed, WorkerDrainInProgress
+from ...domain.policies import (
+    can_reconcile_worker_owned_active_execution,
+    choose_termination_reason,
+    terminal_status_for_termination_reason,
+)
 from ...domain.repositories import DispatchOutbox, TaskExecutionRepository
 from ...domain.types import (
     CLAIMABLE_STATUSES,
@@ -18,8 +22,13 @@ from ...domain.types import (
     TaskSource,
     TaskTerminationReason,
 )
+from ...domain.value_objects import TerminationDetail
 from ..admission import task_admission_state
 from ..db_models import TaskDispatchOutboxRecord, TaskRecord
+from ..mappers import termination_detail_from_json, termination_detail_to_json
+
+_REARMED_NOTE = "republished: broker lost the message"
+_EXPIRED_NOTE = "not republished: broker lost the message and the task is too old"
 
 
 class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
@@ -30,10 +39,12 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
 
     async def create_pending(self, execution: TaskExecution) -> TaskExecution:
         async with self._session_factory() as session:
-            operation_id, frozen = await task_admission_state(session, lock=True)
+            gate = await task_admission_state(session, lock=True)
             proof = execution.nested_parent if execution.source is TaskSource.NODE else None
-            if frozen or (operation_id is not None and proof is None):
+            if gate.frozen or (gate.operation_id is not None and proof is None):
                 raise TaskAdmissionClosed()
+            if gate.worker_frozen or (gate.worker_operation_id is not None and proof is None):
+                raise WorkerDrainInProgress()
             existing = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == execution.task_id).limit(1)
             )
@@ -76,9 +87,11 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         payload: dict[str, object],
     ) -> EnqueueTaskResult:
         async with self._session_factory() as session:
-            operation_id, frozen = await task_admission_state(session, lock=True)
-            if frozen or (operation_id is not None and execution.source is not TaskSource.NODE):
+            gate = await task_admission_state(session, lock=True)
+            if gate.frozen or (gate.operation_id is not None and execution.source is not TaskSource.NODE):
                 raise TaskAdmissionClosed()
+            if gate.worker_frozen:
+                raise WorkerDrainInProgress()
             if execution.source in ROOT_EXECUTION_SOURCES:
                 bind = session.get_bind()
                 if bind.dialect.name == "postgresql":
@@ -90,7 +103,14 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             task = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == execution.task_id).with_for_update()
             )
-            if operation_id is not None and (
+            # A root prepared under the shared gate lock just before a worker drain
+            # can still finish its enqueue. The drain includes that PENDING row.
+            if gate.worker_operation_id is not None and task is None:
+                raise WorkerDrainInProgress()
+            check_parent = gate.operation_id is not None or (
+                gate.worker_operation_id is not None and execution.source is TaskSource.NODE
+            )
+            if check_parent and (
                 task is None
                 or task.source != TaskSource.NODE
                 or execution.nested_parent is None
@@ -190,7 +210,9 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             current.updated_at = now
         return current, superseded
 
-    async def claim(self, *, task_id: str, worker_id: str) -> bool:
+    async def claim(
+        self, *, task_id: str, worker_id: str, max_duration_sec: int | None = None
+    ) -> bool:
         async with self._session_factory() as session:
             now = datetime.now(tz=UTC)
             result = await session.execute(
@@ -203,6 +225,10 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                     status=TaskExecutionStatus.STARTED,
                     assigned_worker_id=worker_id,
                     started_at=now,
+                    deadline_at=(
+                        now + timedelta(seconds=max_duration_sec)
+                        if max_duration_sec is not None else None
+                    ),
                     updated_at=now,
                 )
             )
@@ -231,6 +257,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         status: TaskExecutionStatus,
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
+        memory_peak_bytes: int | None = None,
     ) -> bool:
         if status not in TERMINAL_STATUSES:
             raise ValueError(f"Unsupported terminal status: {status}")
@@ -278,6 +305,8 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 task.message = message
             if effective_reason is not None:
                 task.termination_reason = effective_reason
+            if memory_peak_bytes is not None:
+                task.memory_peak_bytes = memory_peak_bytes
             await session.commit()
             return True
 
@@ -287,16 +316,21 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         task_id: str,
         termination_reason: TaskTerminationReason | None,
         message: str | None = None,
+        termination_detail: TerminationDetail | None = None,
+        memory_peak_bytes: int | None = None,
+        expected_worker_id: str | None = None,
     ) -> TaskExecution | None:
         """Authoritative system finalization used only by reconciliation flows.
 
         Normal worker completion must continue to use ``finalize`` so ownership
         remains guarded by ``assigned_worker_id``. Reconciliation may finalize an
-        already requested termination, or a worker-owned active task as
-        ``WORKER_LOST`` when the worker can no longer write its own terminal state.
+        already requested termination, or a worker-owned active task with a reason
+        accepted by ``can_reconcile_worker_owned_active_execution`` when the worker
+        can no longer write its own terminal state. A given ``expected_worker_id``
+        fences the write to rows assigned to that worker.
         """
         async with self._session_factory() as session:
-            operation_id, _ = await task_admission_state(session, lock=True)
+            gate = await task_admission_state(session, lock=True)
             task = await session.scalar(
                 sa.select(TaskRecord).where(TaskRecord.task_id == task_id).with_for_update()
             )
@@ -305,6 +339,8 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                     TaskExecutionStatus.ERROR,
                     TaskExecutionStatus.CANCELLED,
             ):
+                return None
+            if expected_worker_id is not None and task.assigned_worker_id != expected_worker_id:
                 return None
 
             effective_reason = choose_termination_reason(
@@ -315,7 +351,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             if task.status != TaskExecutionStatus.CANCEL_REQUESTED:
                 if not (
                         task.status in (TaskExecutionStatus.STARTED, TaskExecutionStatus.RUNNING)
-                        and effective_reason == TaskTerminationReason.WORKER_LOST
+                        and can_reconcile_worker_owned_active_execution(effective_reason)
                 ):
                     return None
 
@@ -324,12 +360,21 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             task.status = terminal_status
             task.termination_reason = effective_reason
             task.maintenance_worker_lost = (
-                operation_id is not None and effective_reason == TaskTerminationReason.WORKER_LOST
+                gate.operation_id is not None and effective_reason == TaskTerminationReason.WORKER_LOST
             )
             task.finished_at = now
             task.updated_at = now
-            if message is not None:
+            if effective_reason == TaskTerminationReason.TASK_TIMEOUT:
+                # A prefork exit during escalation is expected, not WORKER_LOST.
+                task.message = f"Task terminated: {effective_reason}"
+            elif message is not None:
                 task.message = message
+            # The detail describes the requested reason; a stronger stored reason keeps the row
+            # without it.
+            if termination_detail is not None and effective_reason == termination_reason:
+                task.termination_detail = termination_detail_to_json(termination_detail)
+            if memory_peak_bytes is not None:
+                task.memory_peak_bytes = memory_peak_bytes
             await session.commit()
             return _to_entity(task)
 
@@ -408,12 +453,26 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             ):
                 return _to_entity(task)
 
+            now = datetime.now(tz=UTC)
+            # A user STOP committed before the timeout must keep its original
+            # reason and grace period. Duplicate timers must not restart it.
+            if reason == TaskTerminationReason.TASK_TIMEOUT and (
+                task.status not in WORKER_OWNED_ACTIVE_STATUSES
+                or task.deadline_at is None
+                or task.deadline_at.replace(tzinfo=UTC) > now
+            ):
+                return _to_entity(task)
             effective_reason = choose_termination_reason(
                 current=task.termination_reason,
                 requested=reason,
                 hard=hard,
             )
-            now = datetime.now(tz=UTC)
+            if (
+                task.status == TaskExecutionStatus.CANCEL_REQUESTED
+                and task.termination_reason == TaskTerminationReason.TASK_TIMEOUT
+                and task.termination_reason == effective_reason
+            ):
+                return _to_entity(task)
             if task.status in (TaskExecutionStatus.PENDING, TaskExecutionStatus.QUEUED):
                 task.status = TaskExecutionStatus.CANCELLED
                 task.finished_at = now
@@ -448,6 +507,31 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
             )).all())
             return tuple(_to_entity(record) for record in records)
 
+    async def list_unadmitted_children(
+        self,
+        *,
+        older_than: datetime,
+        limit: int = 100,
+    ) -> Sequence[TaskExecution]:
+        has_dispatch = (
+            sa.select(TaskDispatchOutboxRecord.id)
+            .where(TaskDispatchOutboxRecord.task_id == TaskRecord.task_id)
+            .exists()
+        )
+        async with self._session_factory() as session:
+            records = list((await session.scalars(
+                sa.select(TaskRecord)
+                .where(
+                    TaskRecord.status == TaskExecutionStatus.PENDING,
+                    TaskRecord.source == TaskSource.NODE,
+                    TaskRecord.updated_at < older_than,
+                    ~has_dispatch,
+                )
+                .order_by(TaskRecord.updated_at, TaskRecord.task_id)
+                .limit(limit)
+            )).all())
+            return tuple(_to_entity(record) for record in records)
+
     async def pending_dispatches(self, *, limit: int) -> Sequence[DispatchOutboxItem]:
         async with self._session_factory() as session:
             records = list((await session.scalars(
@@ -466,6 +550,79 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 .values(status="PUBLISHED", published_at=datetime.now(tz=UTC), last_error=None)
             )
             await session.commit()
+
+    async def rearm_dispatches_published_before(
+        self,
+        *,
+        cutoff: datetime,
+        queued_since: datetime,
+        limit: int,
+    ) -> int:
+        lost_ids = (
+            sa.select(TaskDispatchOutboxRecord.id)
+            .join(TaskRecord, TaskRecord.task_id == TaskDispatchOutboxRecord.task_id)
+            .where(
+                TaskDispatchOutboxRecord.status == "PUBLISHED",
+                TaskDispatchOutboxRecord.published_at < cutoff,
+                TaskRecord.status.in_(tuple(CLAIMABLE_STATUSES)),
+                TaskRecord.queued_at >= queued_since,
+            )
+            .order_by(TaskDispatchOutboxRecord.published_at)
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            result = await session.execute(
+                sa.update(TaskDispatchOutboxRecord)
+                .where(
+                    TaskDispatchOutboxRecord.id.in_(lost_ids),
+                    TaskDispatchOutboxRecord.status == "PUBLISHED",
+                )
+                .values(status="PENDING", published_at=None, last_error=_REARMED_NOTE)
+            )
+            await session.commit()
+            return int(result.rowcount or 0)
+
+    async def expire_dispatches_published_before(
+        self,
+        *,
+        cutoff: datetime,
+        queued_before: datetime,
+        message: str,
+        limit: int,
+    ) -> Sequence[TaskExecution]:
+        async with self._session_factory() as session:
+            # The row lock makes a concurrent worker claim wait and then find a finished task.
+            tasks = list((await session.scalars(
+                sa.select(TaskRecord)
+                .join(
+                    TaskDispatchOutboxRecord,
+                    TaskDispatchOutboxRecord.task_id == TaskRecord.task_id,
+                )
+                .where(
+                    TaskDispatchOutboxRecord.status == "PUBLISHED",
+                    TaskDispatchOutboxRecord.published_at < cutoff,
+                    TaskRecord.status.in_(tuple(CLAIMABLE_STATUSES)),
+                    TaskRecord.queued_at < queued_before,
+                )
+                .order_by(TaskRecord.queued_at, TaskRecord.task_id)
+                .limit(limit)
+                .with_for_update(of=TaskRecord)
+            )).all())
+            if not tasks:
+                return ()
+            now = datetime.now(tz=UTC)
+            for task in tasks:
+                task.status = TaskExecutionStatus.ERROR
+                task.message = message
+                task.finished_at = now
+                task.updated_at = now
+            await session.execute(
+                sa.update(TaskDispatchOutboxRecord)
+                .where(TaskDispatchOutboxRecord.task_id.in_([task.task_id for task in tasks]))
+                .values(status="CANCELLED", last_error=_EXPIRED_NOTE)
+            )
+            await session.commit()
+            return tuple(_to_entity(task) for task in tasks)
 
     async def record_dispatch_failure(self, *, dispatch_id: str, error: str) -> None:
         async with self._session_factory() as session:
@@ -501,6 +658,9 @@ def _to_entity(task: TaskRecord) -> TaskExecution:
         termination_reason=termination_reason,
         message=task.message,
         updated_at=task.updated_at,
+        termination_detail=termination_detail_from_json(task.termination_detail),
+        memory_peak_bytes=task.memory_peak_bytes,
+        deadline_at=task.deadline_at,
     )
 
 

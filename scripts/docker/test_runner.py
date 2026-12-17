@@ -167,6 +167,40 @@ def _resolve_extensions_root(
     return path.resolve() if path.is_absolute() else (project_dir / path).resolve()
 
 
+def expected_extension_suites() -> dict[str, int | None]:
+    """Parse required package names with optional exact pytest case counts."""
+    expected = {}
+    for entry in os.getenv("DVT_EXPECTED_EXTENSION_SUITES", "").split():
+        name, separator, count = entry.partition("=")
+        if (
+            not name or name in expected
+            or (separator and (not count.isdecimal() or int(count) < 1))
+        ):
+            raise ValueError(f"Invalid expected extension suite: {entry}")
+        expected[name] = int(count) if separator else None
+    return expected
+
+
+def verify_suite_counts(ids: list[str], targets: list[str]) -> dict[str, int]:
+    suites = {
+        path.split("/")[1]: 0 for path in targets if path.startswith("extensions/")
+    }
+    if not suites:
+        return {}
+    expected = expected_extension_suites()
+    for node_id in ids:
+        parts = node_id.split("/")
+        if parts[0] == "extensions" and len(parts) > 1 and parts[1] in suites:
+            suites[parts[1]] += 1
+    for name, total in suites.items():
+        required = expected.get(name)
+        if not total or (required is not None and required != total):
+            raise ValueError(
+                f"{name}: expected {required or 'at least one'} test(s), collected {total}"
+            )
+    return suites
+
+
 def collect_extension_test_dirs(
     *,
     project_dir: Path,

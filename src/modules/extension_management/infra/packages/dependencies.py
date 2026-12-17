@@ -38,8 +38,7 @@ def _verify_local_requirements(requirements: list[str], wheelhouse: Path) -> Non
             raise ValueError("The offline wheelhouse must contain local wheels")
         with ZipFile(wheel) as archive:
             (entry,) = [
-                item for item in archive.infolist()
-                if item.filename.endswith(".dist-info/METADATA")
+                item for item in archive.infolist() if item.filename.endswith(".dist-info/METADATA")
             ]
             if entry.file_size > 1024 * 1024:
                 raise ValueError("Wheel metadata exceeds the offline limit")
@@ -54,6 +53,9 @@ def build_extension_pip_install_command(
     install_root: Path,
     offline_only: bool = False,
 ) -> list[str]:
+    for requirement in requirements:
+        if Requirement(requirement).url is not None:
+            raise ValueError("Extensions require named wheel dependencies")
     command = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
     wheelhouse = get_extension_wheelhouse(install_root)
 
@@ -71,9 +73,25 @@ def build_extension_pip_install_command(
     return command
 
 
+def build_guarded_install_command(
+    requirements: list[str], *, install_root: Path, offline_only: bool = False
+) -> list[str]:
+    """Resolve in a separate process, keeping the same source policy as offline checks."""
+    command = build_extension_pip_install_command(
+        requirements, install_root=install_root, offline_only=offline_only
+    )
+    return [
+        sys.executable,
+        "-m",
+        "src.modules.extension_management.infra.packages.guarded_install",
+        *command[4:],
+    ]
+
+
 __all__ = [
     "WHEELHOUSE_RELATIVE_PATH",
     "build_extension_pip_install_command",
+    "build_guarded_install_command",
     "extension_pip_environment",
     "get_extension_wheelhouse",
 ]

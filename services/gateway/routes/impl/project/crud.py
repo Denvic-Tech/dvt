@@ -68,7 +68,7 @@ def _normalize_folder_name(name: str) -> str:
     normalized = name.strip()
     if not normalized:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Folder name must not be empty",
         )
     return normalized
@@ -215,6 +215,8 @@ def _project_last_runs_from_tasks(tasks) -> list[ProjectLastRunSchema]:
                 "finished_at": task.finished_at,
                 "message": task.message,
                 "termination_reason": task.termination_reason,
+                "termination_detail": task.termination_detail,
+                "memory_peak_bytes": task.memory_peak_bytes,
                 "schedule_run_id": task.schedule_run_id,
                 "attempt_number": task.schedule_attempt,
                 "is_retry": (task.schedule_attempt or 1) > 1,
@@ -536,7 +538,7 @@ async def search_projects_route_impl(
     normalized_name = name.strip()
     if not normalized_name:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Search name must not be empty",
         )
 

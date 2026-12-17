@@ -4,21 +4,30 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from ...domain.entities import BundleProject, ImportResult, ProjectBundle, TargetProject
+from ...domain.exceptions import InvalidMasterFormDecisionError
 from ...domain.gateways import (
     ConnectionCatalogGateway,
+    MasterFormsTransferGateway,
     NodeTypeCatalog,
     ScheduleGateway,
     SecretsCipher,
 )
 from ...domain.policies import (
     apply_connection_ids,
+    apply_master_form_ids,
     order_folders,
     rebase_project_files,
     remap_graph_snapshot,
     resolve_variables,
 )
 from ...domain.repositories import ProjectTransferWriteRepository
-from ...domain.types import ConflictDecision, ImportMode, MergeStrategy, TransferWarningCode
+from ...domain.types import (
+    ConflictDecision,
+    ImportMode,
+    MasterFormDecisionAction,
+    MergeStrategy,
+    TransferWarningCode,
+)
 from ...domain.value_objects import ImportDecisions, ImportTarget, TransferActor, TransferWarning
 from ..providers import (
     BundleSecretsOpener,
@@ -38,6 +47,7 @@ class ImportBundleUseCase:
         node_types: NodeTypeCatalog,
         schedules: ScheduleGateway,
         cipher: SecretsCipher,
+        master_forms: MasterFormsTransferGateway | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     ) -> None:
         self._repository = repository
@@ -45,6 +55,7 @@ class ImportBundleUseCase:
         self._nodes = NodeInspector(node_types)
         self._secrets = BundleSecretsOpener(cipher)
         self._connections = ConnectionResolver(connections)
+        self._master_forms = master_forms
         self._schedules = schedules
         self._clock = clock
 
@@ -60,6 +71,10 @@ class ImportBundleUseCase:
         result = ImportResult()
         result.warnings.extend((await self._nodes.inspect(bundle)).warnings())
 
+        organization_id = (
+            context.project.organization_id if context.project is not None else actor.organization_id
+        )
+        await self._resolve_master_forms(bundle, decisions, result, organization_id=organization_id)
         bundle_secrets = self._secrets.open(bundle, passphrase=decisions.passphrase)
         resolution = await self._connections.resolve(
             bundle,
@@ -82,9 +97,6 @@ class ImportBundleUseCase:
             await self._repository.rollback()
             raise
 
-        organization_id = (
-            context.project.organization_id if context.project is not None else actor.organization_id
-        )
         for project_ref, project_id in result.project_ids.items():
             try:
                 await self._repository.rebuild_catalog(project_id, organization_id=organization_id)
@@ -100,6 +112,46 @@ class ImportBundleUseCase:
 
         await self._apply_schedules(bundle, context, decisions, result, actor=actor)
         return result
+
+    async def _resolve_master_forms(
+        self,
+        bundle: ProjectBundle,
+        decisions: ImportDecisions,
+        result: ImportResult,
+        *,
+        organization_id: str,
+    ) -> None:
+        references = {form.ref: form for form in bundle.master_forms}
+        used_refs = sorted({ref for project in bundle.projects for ref in project.master_form_refs})
+        for ref in used_refs:
+            decision = decisions.master_forms.get(ref)
+            if decision is None or decision.action == MasterFormDecisionAction.SKIP:
+                result.skipped_master_form_refs.append(ref)
+                reference = references.get(ref)
+                label = (reference.name or ref) if reference is not None else ref
+                result.warnings.append(
+                    TransferWarning(
+                        code=TransferWarningCode.MASTER_FORM_SKIPPED,
+                        message=f"Master Form '{label}' was not mapped",
+                        details={"form_ref": ref},
+                    )
+                )
+                continue
+
+            if decision.action != MasterFormDecisionAction.BIND or not decision.form_id:
+                raise InvalidMasterFormDecisionError(f"Master Form '{ref}': bind requires form_id")
+            form = (
+                await self._master_forms.get(decision.form_id, organization_id=organization_id)
+                if self._master_forms is not None
+                else None
+            )
+            if form is None:
+                raise InvalidMasterFormDecisionError(f"Master Form '{decision.form_id}' is not accessible")
+            if decision.version_number is not None and form.version(decision.version_number) is None:
+                raise InvalidMasterFormDecisionError(
+                    f"Master Form '{form.name}' has no published version {decision.version_number}"
+                )
+            result.master_form_ids[ref] = form.id
 
     async def _create(
         self,
@@ -136,7 +188,8 @@ class ImportBundleUseCase:
                 project_id=project_id,
                 owner_user_id=actor.user_id,
                 organization_id=actor.organization_id,
-                connection_ids=result.connection_ids,
+                decisions=decisions,
+                result=result,
                 now=now,
             )
 
@@ -161,7 +214,8 @@ class ImportBundleUseCase:
             project_id=target.id,
             owner_user_id=target.user_id,
             organization_id=target.organization_id,
-            connection_ids=result.connection_ids,
+            decisions=decisions,
+            result=result,
             now=now,
         )
 
@@ -193,14 +247,26 @@ class ImportBundleUseCase:
         project_id: str,
         owner_user_id: str,
         organization_id: str,
-        connection_ids: dict[str, str],
+        decisions: ImportDecisions,
+        result: ImportResult,
         now: datetime,
     ) -> list[str]:
         remapped = remap_graph_snapshot(project.graph, organization_id=organization_id, project_id=project_id)
         snapshot = apply_connection_ids(
             remapped.snapshot,
             project.connection_bindings,
-            connection_ids,
+            result.connection_ids,
+            node_ui_id_mapping=remapped.mapping.nodes,
+        )
+        snapshot = apply_master_form_ids(
+            snapshot,
+            project.master_form_bindings,
+            result.master_form_ids,
+            {
+                ref: decision.version_number
+                for ref, decision in decisions.master_forms.items()
+                if ref in result.master_form_ids and decision.version_number is not None
+            },
             node_ui_id_mapping=remapped.mapping.nodes,
         )
         await self._repository.insert_graph(

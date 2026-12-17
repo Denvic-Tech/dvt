@@ -20,6 +20,11 @@ class ConnectionDecisionAction(StrEnum):
     SKIP = "skip"
 
 
+class MasterFormDecisionAction(StrEnum):
+    BIND = "bind"
+    SKIP = "skip"
+
+
 class ConflictDecision(StrEnum):
     KEEP = "keep"
     OVERWRITE = "overwrite"
@@ -32,6 +37,9 @@ class TransferWarningCode(StrEnum):
     CONNECTION_SKIPPED = "connection_skipped"
     CONNECTION_NOT_FOUND = "connection_not_found"
     CONNECTION_CREATE_FAILED = "connection_create_failed"
+    MASTER_FORM_INACCESSIBLE = "master_form_inaccessible"
+    MASTER_FORM_NO_COMPATIBLE_CANDIDATE = "master_form_no_compatible_candidate"
+    MASTER_FORM_SKIPPED = "master_form_skipped"
     SECRETS_UNAVAILABLE = "secrets_unavailable"
     SCHEDULE_FORBIDDEN = "schedule_forbidden"
     SCHEDULE_DISABLE_FAILED = "schedule_disable_failed"
