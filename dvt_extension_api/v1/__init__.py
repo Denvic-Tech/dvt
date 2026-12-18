@@ -6,6 +6,7 @@ rather than depending on DVT's internal ``src``/``core`` packages.
 
 __all__ = [
     "database",
+    "db_read",
     "execution",
     "gateway",
     "logging",
