@@ -102,7 +102,7 @@ class KafkaConnectionRecord(ConnectionRecordWrapper):
 @dataclass(frozen=True, slots=True)
 class OneCConnectionRecord(ConnectionRecordWrapper):
     EXPECTED_KINDS = frozenset({"one_c"})
-    EXPECTED_TYPES = frozenset({"one_c_odata"})
+    EXPECTED_TYPES = frozenset({"one_c_odata", "one_c_web"})
 
     @property
     def connection_revision(self) -> str:
@@ -112,7 +112,7 @@ class OneCConnectionRecord(ConnectionRecordWrapper):
         """Check the saved revision before the next request from a local Dask thread."""
         from src.node_dsl.runtime.integrations.one_c import ensure_current_revision
 
-        ensure_current_revision(self.id, self.connection_revision)
+        ensure_current_revision(self.id, self.connection_revision, self.type)
 
     def __repr__(self) -> str:
         return f"OneCConnectionRecord(id={self.id!r})"

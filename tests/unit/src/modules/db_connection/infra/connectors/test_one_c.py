@@ -1,5 +1,8 @@
+from base64 import b64encode
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -16,6 +19,7 @@ from src.modules.db_connection import DVTStoredConnectionRecord, build_db_connec
 from src.modules.db_connection.facade import build_registry
 from src.modules.db_connection.infra.connectors import one_c as probe
 from src.modules.db_connection.infra.connectors.one_c import OneCODataConnector, publication_url
+from src.modules.db_connection.infra.connectors.one_c_web import OneCWebConnector
 from src.modules.extension_management.domain.value_objects import ONE_C_EXTENSION
 from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.extension_management.infra.runtime import registry
@@ -74,6 +78,7 @@ def test_publication_url(value):
     ("name", "types"),
     [
         ("other", ["one_c_odata"]),
+        ("other", ["one_c_web"]),
         (ONE_C_EXTENSION, ["postgres"]),
         (ONE_C_EXTENSION, ["one_c_odata", "one_c_odata"]),
         (ONE_C_EXTENSION, "one_c_odata"),
@@ -86,13 +91,20 @@ def test_invalid_declaration_cannot_replace_provider(provider, name, types):
                 name=name, version="2", backend={"connection_types": types}
             )
         )
-    assert registry.one_c_odata_available()
+    assert registry.one_c_available("one_c_odata")
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["one_c_odata", "one_c_web"])
 async def test_catalog_runtime_and_authorized_resolution(
-    async_test_db_engine, provider, monkeypatch
+    async_test_db_engine, provider, monkeypatch, kind
 ):
+    provider = registry.RegisteredExtension(
+        name=ONE_C_EXTENSION, version="1", connection_types_ready=True,
+        backend={"connection_types": [kind]},
+    )
+    payload = {**PAYLOAD, "type": kind}
+    url = URL if kind == "one_c_odata" else ROOT + "/hs/extractor-projects/v1"
     actor = SimpleNamespace(id="user", organization_id="org", role=DVTDefaultRoles.USER.value)
     app = FastAPI()
     key = Fernet.generate_key()
@@ -114,8 +126,8 @@ async def test_catalog_runtime_and_authorized_resolution(
     ) as client:
         for path in ("/db-connections", "/public/db-connections"):
             assert "one_c" not in [s["name"] for s in (await client.get(path + "/kinds")).json()]
-            assert (await client.post(path, json=PAYLOAD)).status_code == 422
-            assert (await client.post(path + "/check", json=PAYLOAD)).status_code == 422
+            assert (await client.post(path, json=payload)).status_code == 422
+            assert (await client.post(path + "/check", json=payload)).status_code == 422
 
         registry.add(registry.RegisteredExtension(**provider.model_dump()))
         async with AsyncSession(async_test_db_engine, expire_on_commit=False) as session:
@@ -129,18 +141,21 @@ async def test_catalog_runtime_and_authorized_resolution(
             )
             session.add(extension_row)
             await session.commit()
-            assert (await client.post(path, json=PAYLOAD)).status_code == 422
+            assert (await client.post(path, json=payload)).status_code == 422
             extension_row.deps_status = ExtensionDepsStatus.READY
             await session.commit()
-        bad = await client.post(path, json={**PAYLOAD, "properties": {"url": ROOT + "?bad"}})
+        bad = await client.post(path, json={**payload, "properties": {"url": ROOT + "?bad"}})
         assert bad.status_code == 422 and "test-password" not in bad.text
         for path in ("/db-connections", "/public/db-connections"):
             assert "one_c" in [s["name"] for s in (await client.get(path + "/kinds")).json()]
-            assert "one_c_odata" in [s["name"] for s in (await client.get(path + "/types")).json()]
+            assert [
+                t["name"] for t in (await client.get(path + "/types")).json()
+                if t["name"].startswith("one_c_")
+            ] == [kind]
 
-        response = await client.post("/db-connections", json=PAYLOAD)
+        response = await client.post("/db-connections", json=payload)
         assert response.is_success, response.text
-        assert response.json()["properties"] == {"url": URL}
+        assert response.json()["properties"] == {"url": url}
         assert all(value not in response.text for value in SECRETS.values())
         cid = response.json()["id"]
         path = "/public/db-connections/" + cid
@@ -156,7 +171,9 @@ async def test_catalog_runtime_and_authorized_resolution(
             await resolve_one_c_connection(cid, user=foreign)
         with pytest.raises(ValueError, match="changed"):
             await resolve_one_c_connection(cid, user=actor, connection_revision="stale")
-        assert await transfer.exists(cid, actor=owner, expected_type="one_c_odata")
+        assert await transfer.exists(cid, actor=owner, expected_type=kind)
+        other = "one_c_web" if kind == "one_c_odata" else "one_c_odata"
+        assert not await transfer.exists(cid, actor=owner, expected_type=other)
         assert not await transfer.exists(cid, actor=owner, expected_type="s3")
         assert "test-password" not in repr(await transfer.describe(cid, actor=owner, ref="c1"))
 
@@ -164,7 +181,10 @@ async def test_catalog_runtime_and_authorized_resolution(
         assert (await client.patch(path, json=override)).status_code == 422
         assert (await client.post(path + "/check", json=override)).status_code == 422
         assert (await client.patch(path, json={"secrets": {"login": "new"}})).status_code == 422
-        assert (await client.patch(path, json={**override, "secrets": SECRETS})).is_success
+        updated = await client.patch(path, json={**override, "secrets": SECRETS})
+        assert updated.is_success, updated.text
+        assert updated.json()["properties"]["url"] == url.replace(ROOT, ROOT + "-other")
+        assert (await client.get(path)).json()["properties"] == updated.json()["properties"]
         with pytest.raises(ValueError, match="changed"):
             await resolve_one_c_connection(
                 cid, user=actor, connection_revision=record.connection_revision
@@ -173,7 +193,7 @@ async def test_catalog_runtime_and_authorized_resolution(
         registry.clear()
         assert (await client.patch(path, json={"name": "changed"})).status_code == 422
         assert (await client.post(path + "/check")).status_code == 422
-        assert not await transfer.exists(cid, actor=owner, expected_type="one_c_odata")
+        assert not await transfer.exists(cid, actor=owner, expected_type=kind)
         with pytest.raises(ValueError, match="Enable"):
             await resolve_one_c_connection(cid, user=actor)
         saved = await client.get(path)
@@ -196,6 +216,57 @@ async def test_catalog_runtime_and_authorized_resolution(
             await resolve_one_c_connection(cid, user=actor)
         repaired = await client.patch(path, json={"properties": {"url": ROOT}, "secrets": SECRETS})
         assert repaired.is_success
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", ["valid", "zip", "bad", "large", "redirect", "denied"])
+async def test_web_probe_only_calls_readiness(provider, monkeypatch, variant):
+    registry.add(registry.RegisteredExtension(
+        name=ONE_C_EXTENSION, version="1", connection_types_ready=True,
+        backend={"connection_types": ["one_c_odata", "one_c_web"]},
+    ))
+    url = ROOT + "/hs/extractor-projects/v1"
+    connection = ValidationService(build_registry()).validate(
+        ConnectionDraft(**{**PAYLOAD, "type": "one_c_web"})
+    )
+    assert connection.properties.url == url
+    assert publication_url(url + "/", "one_c_web") == url
+    with pytest.raises(ValueError):
+        publication_url(URL, "one_c_web")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        body = b'{"methodsVersion":"3.3.6","capabilities":["receiver_inspection"]}'
+        headers = {"Location": "https://other.test"}
+        status = {"redirect": 307, "denied": 403}.get(variant, 200)
+        if variant == "zip":
+            zipped = BytesIO()
+            with ZipFile(zipped, "w") as archive:
+                archive.writestr("reply.json", body)
+            body = b64encode(zipped.getvalue())
+            headers["X-Extractor-Content-Encoding"] = "zip+base64"
+        elif variant == "bad":
+            body = b'{"message":"private-response"}'
+        elif variant == "large":
+            body += b" " * (1024 * 1024)
+        return httpx.Response(status, headers=headers, stream=httpx.ByteStream(body))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(respond))
+    )
+    result = await OneCWebConnector().check(connection)
+    assert result.connected is (variant in ("valid", "zip"))
+    assert "private-response" not in repr(result)
+    [request] = requests
+    assert request.method == "POST" and request.content == b"{}"
+    assert str(request.url) == url + "/service/readiness"
+    assert request.headers["Authorization"].startswith("Basic ")
+    monkeypatch.setattr(config.ONE_C, "TRUSTED_PUBLICATIONS", (ROOT + "-other",))
+    with pytest.raises(ValidationFailedError, match="not trusted"):
+        await OneCWebConnector().check(connection)
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio

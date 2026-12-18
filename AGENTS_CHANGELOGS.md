@@ -4030,3 +4030,12 @@
 
 ### 2026-12-16 16:00:30
 - Use active runtime inputs for metadata and execution fingerprints so inactive 1C routes cannot evaluate expressions. Add regressions for sparse Arrow nulls, shared 1C connection transfer and inactive expressions. Align the local PyArrow environment with the existing lock.
+
+### 2026-12-16 17:02:37
+- Expose DB Read V3 query planning and lazy DataFrame reads through dvt_extension_api.v1.db_read. Validate ClickHouse UUID partitions, decimal precision and segment reads against an isolated 1C Extractor Web project in DVT_Test.
+
+### 2026-12-16 18:01:20
+- Close R8 for 1C Connector 0.2.4. Verify DB Read V3 through DB_CONNECTION for PostgreSQL, MySQL, SQL Server and ClickHouse with isolated container tests. Verify the packaged reader against the DVT_Test table in ClickHouse.
+
+### 2026-12-16 18:29:57
+- Add native 1C Extractor Web catalog connections, normalize the publication URL after resolving the stored type on update and select active reader inputs by the linked type. Verify Web and OData against the same 458 keys on the local Worker.

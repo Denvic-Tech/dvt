@@ -13,9 +13,9 @@ from db_connection.errors import ValidationFailedError
 from db_connection.runtime.encryption import EncryptionProvider, NoOpEncryptionProvider
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.modules.extension_management.domain.value_objects import ONE_C_ODATA
+from src.modules.extension_management.domain.value_objects import ONE_C_TYPES
 
-from .connectors.one_c import OneCProperties, OneCSecrets
+from .connectors.one_c import OneCSecrets, one_c_properties_model
 from .db_models import DVTStoredConnectionRecord
 
 
@@ -128,14 +128,15 @@ class DVTConnectionRepository(ConnectionRepository):
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
         )
-        if record.type == ONE_C_ODATA:
+        if record.type in ONE_C_TYPES:
             self._protect_invalid_one_c_fields(record)
         return record
 
     @staticmethod
     def _protect_invalid_one_c_fields(record: ConnectionRecord) -> None:
         # The library otherwise includes raw values and Pydantic inputs in repair responses.
-        for field, model in (("secrets", OneCSecrets), ("properties", OneCProperties)):
+        properties_model = one_c_properties_model(record.type)
+        for field, model in (("secrets", OneCSecrets), ("properties", properties_model)):
             setattr(record, f"raw_{field}", None)
             try:
                 model.model_validate(getattr(record, field))

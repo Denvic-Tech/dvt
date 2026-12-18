@@ -19,8 +19,12 @@ from db_connection.registry import ConnectionRegistry, build_default_registry
 from db_connection.runtime import DBConnectionSettings, FernetEncryptionProvider
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from src.modules.extension_management.domain.value_objects import ONE_C_ODATA
-from src.modules.extension_management.infra.runtime.registry import one_c_odata_available
+from src.modules.extension_management.domain.value_objects import (
+    ONE_C_ODATA,
+    ONE_C_TYPES,
+    ONE_C_WEB,
+)
+from src.modules.extension_management.infra.runtime.registry import one_c_available
 
 from .flow.ownership import DVTConnectionOwnershipResolver
 from .flow.policies import DVTAccessPolicy
@@ -33,10 +37,14 @@ from .infra.connectors.dvt_service_files import (
 from .infra.connectors.one_c import (
     OneCODataConnector,
     OneCProperties,
+    OneCPublicationInput,
     OneCSecrets,
+    OneCWebProperties,
+    one_c_properties_model,
     require_one_c_available,
     require_trusted_publication,
 )
+from .infra.connectors.one_c_web import OneCWebConnector
 from .infra.connectors.smbprotocol import SMBProtocolConnector
 from .infra.connectors.smbprotocol.schemas import SMBProtocolProperties, SMBProtocolSecrets
 from .infra.errors import DVTErrorMapper
@@ -73,11 +81,11 @@ class _RuntimeRegistry(ConnectionRegistry):
 
     def list_kinds(self) -> list[KindSpec]:
         kinds = super().list_kinds()
-        return kinds if one_c_odata_available() else [k for k in kinds if k.name != "one_c"]
+        return kinds if one_c_available() else [k for k in kinds if k.name != "one_c"]
 
     def list_types(self, *, kind: str | None = None) -> list[TypeSpec]:
         types = super().list_types(kind=kind)
-        return types if one_c_odata_available() else [t for t in types if t.name != ONE_C_ODATA]
+        return [t for t in types if t.name not in ONE_C_TYPES or one_c_available(t.name)]
 
 
 class _CatalogResolver(DVTConnectionOwnershipResolver):
@@ -85,33 +93,33 @@ class _CatalogResolver(DVTConnectionOwnershipResolver):
 
     async def resolve_create(self, ctx, draft: ConnectionDraft) -> ConnectionDraft:
         resolved = await super().resolve_create(ctx, draft)
-        if resolved.type == ONE_C_ODATA:
-            require_one_c_available()
-            _validate_one_c_settings(resolved.properties, resolved.secrets)
+        if resolved.type in ONE_C_TYPES:
+            require_one_c_available(resolved.type)
+            _validate_one_c_settings(resolved.type, resolved.properties, resolved.secrets)
         return resolved
 
     async def resolve_patch(
         self, ctx, existing: ConnectionRecord, patch: ConnectionPatch
     ) -> ConnectionPatch:
         resolved = await super().resolve_patch(ctx, existing, patch)
-        if existing.type == ONE_C_ODATA:
-            require_one_c_available()
+        if existing.type in ONE_C_TYPES:
+            require_one_c_available(existing.type)
             fields = patch_fields_set(resolved)
             properties = resolved.properties if "properties" in fields else existing.properties
             secrets = resolved.secrets if "secrets" in fields else existing.secrets
-            url = _validate_one_c_settings(properties, secrets)
+            url = _validate_one_c_settings(existing.type, properties, secrets)
             if "secrets" not in fields and url != existing.properties.get("url"):
                 raise ValidationFailedError("Re-enter the 1C credentials for the new URL.")
         return resolved
 
 
-def _validate_one_c_settings(properties, secrets) -> str:
+def _validate_one_c_settings(connection_type, properties, secrets) -> str:
     try:
-        url = OneCProperties.model_validate(properties).url
+        url = one_c_properties_model(connection_type).model_validate(properties).url
         OneCSecrets.model_validate(secrets)
     except ValueError:
         raise ValidationFailedError("Provide a valid 1C URL, login and password.") from None
-    require_trusted_publication(url)
+    require_trusted_publication(url, connection_type)
     return url
 
 
@@ -127,10 +135,21 @@ def build_registry(*, for_schema: bool = False) -> ConnectionRegistry:
         TypeSpec(
             name=ONE_C_ODATA,
             kind="one_c",
-            properties_model=OneCProperties,
+            properties_model=OneCPublicationInput if for_schema else OneCProperties,
             secrets_model=OneCSecrets,
             public_model=OneCProperties,
             connector_factory=OneCODataConnector,
+            capabilities={"check"},
+        )
+    )
+    registry.register_type(
+        TypeSpec(
+            name=ONE_C_WEB,
+            kind="one_c",
+            properties_model=OneCPublicationInput if for_schema else OneCWebProperties,
+            secrets_model=OneCSecrets,
+            public_model=OneCWebProperties,
+            connector_factory=OneCWebConnector,
             capabilities={"check"},
         )
     )

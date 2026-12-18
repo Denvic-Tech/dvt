@@ -138,14 +138,15 @@ def test_typed_edges_and_palette(catalog):
 
 
 @pytest.mark.asyncio
-async def test_metadata_is_a_projection_and_is_resolved_again(monkeypatch):
+@pytest.mark.parametrize("kind", ["one_c_odata", "one_c_web"])
+async def test_metadata_is_a_projection_and_is_resolved_again(monkeypatch, kind):
     now = datetime.now(UTC)
     record = ConnectionRecord(
         id="id",
         name="ERP",
         kind="one_c",
-        type="one_c_odata",
-        properties={"url": "https://example.test/erp/odata/standard.odata"},
+        type=kind,
+        properties={"url": "https://example.test/erp"},
         secrets={"login": "private-user", "password": "private-password"},
         created_at=now,
         updated_at=now,
@@ -160,7 +161,7 @@ async def test_metadata_is_a_projection_and_is_resolved_again(monkeypatch):
     assert metadata.model_dump(mode="json") == {
         "type": "ONE_C",
         "connection_id": "id",
-        "connection_type": "one_c_odata",
+        "connection_type": kind,
         "name": "ERP",
         "connection_revision": now.isoformat(),
     }

@@ -11,8 +11,8 @@ from src.db import async_engine, engine
 from src.modules.db_connection import DVTStoredConnectionRecord, build_connection_service
 from src.modules.db_connection.flow.actor import DVTActor
 from src.modules.db_connection.infra.connectors.one_c import (
-    OneCProperties,
     OneCSecrets,
+    one_c_properties_model,
     require_one_c_available,
     require_trusted_publication,
 )
@@ -30,7 +30,9 @@ class OneCRevisionError(ValueError):
     """The saved connection no longer matches an authorized snapshot."""
 
 
-def ensure_current_revision(connection_id: str, revision: str) -> None:
+def ensure_current_revision(
+    connection_id: str, revision: str, connection_type: str = "one_c_odata"
+) -> None:
     """A connection was authorized at resolution. An edit invalidates that decision."""
     model = DVTStoredConnectionRecord
     with engine.connect() as db:
@@ -40,7 +42,7 @@ def ensure_current_revision(connection_id: str, revision: str) -> None:
     if updated is None or updated.isoformat() != revision:
         raise OneCRevisionError("The 1C connection changed. Refresh its metadata.")
     try:
-        require_one_c_available()
+        require_one_c_available(connection_type)
     except ValidationFailedError as exc:
         raise ValueError(exc.message) from None
 
@@ -73,14 +75,14 @@ async def resolve_one_c_connection(
     if connection_revision is not None and connection.connection_revision != connection_revision:
         raise OneCRevisionError("The 1C connection changed. Refresh its metadata.")
     try:
-        require_one_c_available()
+        require_one_c_available(record.type)
         if record.read_issues:
             raise ValueError
-        url = OneCProperties.model_validate(record.properties).url
+        url = one_c_properties_model(record.type).model_validate(record.properties).url
         OneCSecrets.model_validate(record.secrets)
         if url != record.properties["url"]:
             raise ValueError
-        require_trusted_publication(url)
+        require_trusted_publication(url, record.type)
     except ValidationFailedError as exc:
         raise ValueError(exc.message) from None
     except ValueError:

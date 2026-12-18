@@ -4,7 +4,7 @@ from pathlib import Path
 
 from src.modules.extension_management.domain.value_objects import (
     ONE_C_EXTENSION,
-    ONE_C_ODATA,
+    ONE_C_TYPES,
     ExtensionManifest,
 )
 from src.modules.extension_management.infra.runtime._runtime_lock import RUNTIME_LOCK
@@ -31,12 +31,13 @@ def get(name: str) -> RegisteredExtension | None:
         return _EXTENSIONS.get(name)
 
 
-def one_c_odata_available() -> bool:
+def one_c_available(connection_type: str | None = None) -> bool:
     extension = get(ONE_C_EXTENSION)
     return bool(
         extension
         and extension.connection_types_ready
-        and ONE_C_ODATA in extension.backend.connection_types
+        and (connection_type is None or connection_type in extension.backend.connection_types)
+        and ONE_C_TYPES.intersection(extension.backend.connection_types)
     )
 
 
@@ -45,7 +46,7 @@ def pending_one_c_provider() -> RegisteredExtension | None:
     if (
         extension
         and not extension.connection_types_ready
-        and ONE_C_ODATA in extension.backend.connection_types
+        and ONE_C_TYPES.intersection(extension.backend.connection_types)
     ):
         return extension
     return None

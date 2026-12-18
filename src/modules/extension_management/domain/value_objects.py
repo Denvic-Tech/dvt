@@ -31,6 +31,8 @@ class ExtensionNodeManifest:
 
 ONE_C_EXTENSION = "1c-connector-for-dvt-denvic"
 ONE_C_ODATA = "one_c_odata"
+ONE_C_WEB = "one_c_web"
+ONE_C_TYPES = frozenset({ONE_C_ODATA, ONE_C_WEB})
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,7 @@ class ExtensionManifest:
                 ExtensionBackendManifest.from_mapping(self.backend),
             )
         for connection_type in self.backend.connection_types:
-            if connection_type != ONE_C_ODATA or self.name != ONE_C_EXTENSION:
+            if connection_type not in ONE_C_TYPES or self.name != ONE_C_EXTENSION:
                 raise ValueError(
                     f"Extension '{self.name}' cannot provide connection type '{connection_type}'"
                 )

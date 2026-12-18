@@ -659,7 +659,7 @@ class PipelineProcessor:
         parent_hashes, constant_inputs = self._gather_parent_hashes_and_constants(
             node_id=node_id,
             node_def=node_def,
-            node_inputs=select_runtime_inputs(node_class, node_data.inputs),
+            node_inputs=select_runtime_inputs(node_class, node_data.inputs, self.nodes_outputs),
             runtime_variables=self._project_variables_map(),
         )
         meta_cache_key = create_node_inputs_fingerprint(
@@ -821,7 +821,7 @@ class PipelineProcessor:
         parent_hashes, constant_inputs = self._gather_parent_hashes_and_constants(
             node_id=node_id,
             node_def=node_def,
-            node_inputs=select_runtime_inputs(node_class, node_data.inputs),
+            node_inputs=select_runtime_inputs(node_class, node_data.inputs, self.nodes_outputs),
             runtime_variables=runtime_variables,
         )
 

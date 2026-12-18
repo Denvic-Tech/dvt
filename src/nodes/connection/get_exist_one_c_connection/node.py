@@ -21,7 +21,7 @@ class GetExistOneCConnection(OneCConnectionOutputBaseNode):
     EMOJI = "🔌"
     CATEGORY = "Connections"
     CACHABLE = False
-    DESCRIPTION = "Load an accessible 1C OData connection from the DVT catalog."
+    DESCRIPTION = "Load an accessible 1C OData or Extractor Web connection from the DVT catalog."
 
     connection_id: IO.ONE_C_CONNECTION_ID = InputField(
         allow_expressions=False,
@@ -29,7 +29,7 @@ class GetExistOneCConnection(OneCConnectionOutputBaseNode):
         use_connection=False,
         use_widget=True,
         agent_description=(
-            "Select a saved connection with kind=one_c and type=one_c_odata. "
+            "Select a saved connection with kind=one_c and type one_c_odata or one_c_web. "
             "Supply only its catalog ID. Connect the output to a 1C input by an edge."
         ),
     )

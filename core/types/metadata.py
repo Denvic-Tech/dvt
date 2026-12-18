@@ -183,7 +183,7 @@ class OneCMetadata(MetadataBase):
     type: Literal[MetadataType.ONE_C] = MetadataType.ONE_C
     connection_id: str
     connection_revision: str
-    connection_type: Literal["one_c_odata"]
+    connection_type: Literal["one_c_odata", "one_c_web"]
     name: str
 
 

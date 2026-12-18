@@ -10,6 +10,7 @@ from src.modules.sql_template import (
     SQLTemplateRenderRequest,
     build_render_sql_template_use_case,
 )
+from src.node_dsl.connection_types import ConnectionRecordWrapper
 from src.node_dsl.core.input_values import (
     NodeInputConstantValue,
     NodeInputExpressionValue,
@@ -285,8 +286,19 @@ def collect_variable_source_node_ids(
 def select_runtime_inputs(
         node_class: type | None,
         inputs: NodeRuntimeInputValues,
+        node_outputs: dict[str, dict[str, NodeOutput]] | None = None,
 ) -> NodeRuntimeInputValues:
     """Use the same active inputs for argument resolution and cache fingerprints."""
+    selector = getattr(node_class, "runtime_inputs_for_connections", None)
+    if selector is not None and node_outputs:
+        types = {}
+        for name, link in inputs.items():
+            if isinstance(link, NodeInputLinkValue):
+                output = node_outputs.get(link.node_id, {}).get(link.output_name)
+                if output and isinstance(output.value, ConnectionRecordWrapper):
+                    types[name] = output.value.type
+        if types:
+            return selector(inputs, types)
     selector = getattr(node_class, "runtime_inputs", None)
     return inputs if selector is None else selector(inputs)
 
@@ -303,7 +315,7 @@ def build_node_kwargs(
     """
     Подготавливает входные данные для узла, используя информацию о выходах других узлов.
     """
-    inputs = select_runtime_inputs(node_class, node_data.inputs)
+    inputs = select_runtime_inputs(node_class, node_data.inputs, node_outputs)
     if inputs is not node_data.inputs:
         node_data = node_data.model_copy(update={"inputs": inputs})
     node_kwargs: dict[str, Any] = {}

@@ -1,4 +1,4 @@
-"""DVT-owned OData settings and bounded 1C publication probe."""
+"""DVT-owned publication settings and bounded 1C publication probe."""
 
 import asyncio
 from urllib.parse import unquote
@@ -10,11 +10,13 @@ from db_connection.connectors.base import Connector
 from db_connection.domain.entities import ConnectionCheckResult, ValidatedConnection
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from src.modules.extension_management.infra.runtime.registry import one_c_odata_available
+from src.modules.extension_management.domain.value_objects import ONE_C_ODATA, ONE_C_WEB
+from src.modules.extension_management.infra.runtime.registry import one_c_available
 
 import config
 
 _ODATA_PATH = "/odata/standard.odata"
+_WEB_PATH = "/hs/extractor-projects/v1"
 _MAX_BYTES = 64 * 1024**2
 _METADATA_TIMEOUT = 120
 _EDMX = "http://schemas.microsoft.com/ado/2007/06/edmx"
@@ -25,7 +27,7 @@ _EDM = {
 }
 
 
-def publication_url(value: str) -> str:
+def publication_url(value: str, connection_type: str = ONE_C_ODATA) -> str:
     value = value.strip()
     if any(c in value for c in ("?", "#", "\\", "@")) or not value.isprintable():
         raise ValueError("Provide a publication URL without credentials, query or fragment.")
@@ -40,38 +42,57 @@ def publication_url(value: str) -> str:
         raise ValueError("Invalid 1C publication path.")
     if not path.isprintable() and path:
         raise ValueError("Invalid 1C publication path.")
-    if not path.lower().endswith(_ODATA_PATH):
-        path += _ODATA_PATH
+    suffix = {ONE_C_ODATA: _ODATA_PATH, ONE_C_WEB: _WEB_PATH}[connection_type]
+    if path.lower().endswith(suffix):
+        path = path[:-len(suffix)]
+    if "/hs/" in path.lower() or "/odata/" in path.lower():
+        raise ValueError("Provide the publication root or the matching service URL.")
+    path += suffix
     normalized = str(url.copy_with(path=path))
     if len(normalized) > 2048:
         raise ValueError("The normalized publication URL is too long.")
     return normalized
 
 
-def require_one_c_available() -> None:
-    if not one_c_odata_available():
-        raise ValidationFailedError("Enable the 1C connector with OData support in DVT.")
+def require_one_c_available(connection_type: str = ONE_C_ODATA) -> None:
+    if not one_c_available(connection_type):
+        raise ValidationFailedError("Enable support for this 1C connection type in DVT.")
 
 
-def require_trusted_publication(url: str) -> None:
+def require_trusted_publication(url: str, connection_type: str = ONE_C_ODATA) -> None:
     for entry in config.ONE_C.TRUSTED_PUBLICATIONS:
         try:
-            if publication_url(entry) == url:
+            if publication_url(entry, connection_type) == url:
                 return
         except ValueError:
             continue
     raise ValidationFailedError("The 1C publication is not trusted by this DVT installation.")
 
 
-class OneCProperties(BaseModel):
+class OneCPublicationInput(BaseModel):
+    """PATCH has no type discriminator. Preserve the URL until the record type is known."""
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     url: str = Field(max_length=2048)
 
+
+class OneCProperties(OneCPublicationInput):
     @field_validator("url")
     @classmethod
     def normalize_url(cls, value: str) -> str:
         return publication_url(value)
+
+
+class OneCWebProperties(OneCPublicationInput):
+    @field_validator("url")
+    @classmethod
+    def normalize_url(cls, value: str) -> str:
+        return publication_url(value, ONE_C_WEB)
+
+
+def one_c_properties_model(connection_type: str) -> type[OneCProperties]:
+    return {ONE_C_ODATA: OneCProperties, ONE_C_WEB: OneCWebProperties}[connection_type]
 
 
 class OneCSecrets(BaseModel):
