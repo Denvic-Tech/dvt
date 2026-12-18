@@ -4039,3 +4039,6 @@
 
 ### 2026-12-16 18:29:57
 - Add native 1C Extractor Web catalog connections, normalize the publication URL after resolving the stored type on update and select active reader inputs by the linked type. Verify Web and OData against the same 458 keys on the local Worker.
+
+### 2026-12-18 15:30:08
+- Passed loop='none' to uvicorn.run on Windows in Gateway and Project Scheduler entrypoints so uvicorn 0.58.0 preserves WindowsSelectorEventLoopPolicy for async psycopg.

@@ -15,4 +15,9 @@ if sys.platform.startswith("win"):
 
 
 if __name__ == '__main__':
-    uvicorn.run("services.gateway.main:app", host=config.GATEWAY.GATEWAY_HOST, port=config.GATEWAY.GATEWAY_PORT)
+    uvicorn.run(
+        "services.gateway.main:app",
+        host=config.GATEWAY.GATEWAY_HOST,
+        port=config.GATEWAY.GATEWAY_PORT,
+        loop="none" if sys.platform.startswith("win") else "auto",
+    )
