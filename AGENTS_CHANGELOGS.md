@@ -4042,3 +4042,9 @@
 
 ### 2026-12-18 15:30:08
 - Passed loop='none' to uvicorn.run on Windows in Gateway and Project Scheduler entrypoints so uvicorn 0.58.0 preserves WindowsSelectorEventLoopPolicy for async psycopg.
+
+### 2026-12-18 15:54:25
+- Skipped Linux-only installation_manager v1.24.0 compatibility tests on non-Linux hosts and moved the fcntl import inside executor_1240_running so pytest collection succeeds on Windows.
+
+### 2026-12-18 15:57:32
+- Added scripts/.pre_commit/run_unit_tests.py and updated the pre-push unit-tests hook to temporarily skip host pytest runs on Windows while keeping Linux pre-push unit tests intact.

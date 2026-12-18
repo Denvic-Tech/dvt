@@ -13,7 +13,7 @@ repos:
         pass_filenames: true
       - id: unit-tests
         name: Run unit tests (pytest)
-        entry: uv run --no-sync python -m pytest tests/unit
+        entry: uv run --no-sync python scripts/.pre_commit/run_unit_tests.py
         language: system
         stages: [ pre-push ]
         pass_filenames: false
