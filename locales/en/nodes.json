@@ -4926,6 +4926,49 @@
             "display_name": "Schema Policy",
             "description": "Применяет к Dask DataFrame политики соответствия TableSchema."
         },
+        "GetExistOneCConnection": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "input_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Input variables"
+                },
+                "signal_in": {
+                    "display_name": "signal_in",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal input"
+                },
+                "connection_id": {
+                    "display_name": "connection_id",
+                    "display_type": "ONE_C_CONNECTION_ID",
+                    "description": "Saved 1C OData catalog entry"
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "output_variables",
+                    "display_type": "VARIABLE",
+                    "description": "Output variables"
+                },
+                "signal_out": {
+                    "display_name": "signal_out",
+                    "display_type": "SIGNAL",
+                    "description": "Execution signal output"
+                },
+                "signal_error": {
+                    "display_name": "signal_error",
+                    "display_type": "SIGNAL",
+                    "description": "Execution error signal output"
+                },
+                "connection": {
+                    "display_name": "connection",
+                    "display_type": "ONE_C_CONNECTION",
+                    "description": "Connection for 1C readers"
+                }
+            },
+            "display_name": "1C Connection",
+            "description": "Load an accessible 1C OData connection from the DVT catalog."
+        },
         "GetExistIcebergConnection": {
             "input_definitions": {
                 "input_variables": {

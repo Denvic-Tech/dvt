@@ -13,5 +13,9 @@ if __name__ == '__main__':
     from services.project_scheduler.main import app
     import config
 
-    uvicorn.run(app, host=config.PROJECT_SCHEDULER.PROJECT_SCHEDULER_HOST,
-                port=config.PROJECT_SCHEDULER.PROJECT_SCHEDULER_PORT)
+    uvicorn.run(
+        app,
+        host=config.PROJECT_SCHEDULER.PROJECT_SCHEDULER_HOST,
+        port=config.PROJECT_SCHEDULER.PROJECT_SCHEDULER_PORT,
+        loop="none" if sys.platform == 'win32' else "auto",
+    )

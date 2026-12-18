@@ -23,6 +23,7 @@ from .metadata import (
     FTPMetadata,
     JSONMetadata,
     KafkaMetadata,
+    OneCMetadata,
     Metadata,
     MetadataType,
     S3Metadata,

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import fcntl
 import functools
 import hashlib
 import hmac
@@ -61,6 +60,11 @@ from services.installation_manager.infrastructure.operation_store import Operati
 from services.installation_manager.infrastructure.staging_artifacts import (
     artifact_directory,
     write_artifact,
+)
+
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Linux file locks, modes, and symlinks",
 )
 
 REPOSITORY = Path(__file__).resolve().parents[4]
@@ -332,6 +336,8 @@ def journal_state(host) -> tuple:
 @contextlib.contextmanager
 def executor_1240_running(host):
     """Hold the instance lock as the running 1.24.0 executor does (a flock on executor.lock)."""
+    import fcntl
+
     fd = os.open(host.data / ".installation-state" / "executor.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

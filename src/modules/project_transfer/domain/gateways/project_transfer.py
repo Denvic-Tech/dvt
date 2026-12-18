@@ -24,7 +24,9 @@ class ConnectionCatalogGateway(Protocol):
         actor: TransferActor,
     ) -> dict[str, Any] | None: ...
 
-    async def exists(self, connection_id: str, *, actor: TransferActor) -> bool: ...
+    async def exists(
+        self, connection_id: str, *, actor: TransferActor, expected_type: str | None = None
+    ) -> bool: ...
 
     async def find_candidates(
         self,

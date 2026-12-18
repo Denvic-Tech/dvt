@@ -148,5 +148,6 @@ if __name__ == "__main__":
         "services.gateway.main:app",
         host=config.GATEWAY.GATEWAY_HOST,
         port=config.GATEWAY.GATEWAY_PORT,
-        log_level=logger.level(config.LOGGING.LOG_LEVEL).no
+        log_level=logger.level(config.LOGGING.LOG_LEVEL).no,
+        loop="none" if sys.platform == "win32" else "auto",
     )

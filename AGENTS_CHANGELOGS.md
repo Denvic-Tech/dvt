@@ -3903,6 +3903,15 @@
 ### 2026-11-20 17:46:07
 - При первом запуске install.sh запрашивает внешний IPv4 или IPv6 через ipify. Мастер добавляет внешнюю ссылку к локальным и предлагает оба адреса в форме. Явный --public-url и повторный запуск пропускают запрос. Добавлены автотесты и обновлена инструкция.
 
+### 2026-12-15 14:57:54
+- Подготовлено ТЗ на коннектор 1С для DVT с этапами OData, Web и DCC, контрактами нод, правилами чтения сегментов и сценариями приёмки.
+
+### 2026-12-15 15:13:04
+- Добавлен проект первой поставки OData для коннектора 1С с профилями подключения, интерфейсом двух нод, правилами чтения и 12 сценариями проверки. Обновлены ссылки в общем ТЗ.
+
+### 2026-12-15 15:27:34
+- Обновлены ТЗ коннектора 1С и проект OData. Согласованы штатный каталог DVT, типизированные порты и доступ из Gateway и Task Worker. Описаны активация типов через манифест и проверки переноса подключений.
+
 ### 2026-11-23 14:24:27
 - Добавлено обновление из UI DVT 1.22.0 и 1.23.0 через опубликованную 1.24.0 до выбранной стабильной версии. Менеджер сохраняет данные, исходный ID операции и маршрут при перезапуске, передаёт следующие шаги совместимому исполнителю и возвращает старое приложение при сбое до начала миграции. Добавлен приёмочный сценарий с запуском сохранённого проекта.
 
@@ -4006,3 +4015,36 @@
 
 ### 2026-12-17 03:55:39
 - Offer a local version-only commit after a successful bump, defaulting to No. Add --commit and --no-commit, preserve unrelated staged edits, and stop the commit if the version files or HEAD change during confirmation.
+
+### 2026-12-15 15:59:44
+- Добавлены каталог 1С OData, проверка доверенных публикаций, нода GetExistOneCConnection, типизированные порты, метаданные и разрешение подключения через Extension API. Реализованы активация типа по манифесту и готовности расширения, перенос привязок и защита реквизитов в диагностике. Исправлена проверка прав при частичном обновлении без полей владельца. Добавлены документация и тесты.
+
+### 2026-12-16 13:53:03
+- Добавлена проверка ревизии подключения 1С перед запросами из локальных партиций Dask и ошибка OneCRevisionError в Extension API. Для старых графов разрешён пустой необязательный порт 1С. Добавлены проверки смены ревизии, удаления и совместимости порта. Задокументированы результаты проверки пакета ReadDenvic1C 0.2.0.
+
+### 2026-12-16 14:31:20
+- Увеличены лимит метаданных 1С OData до 64 МиБ и время ожидания до 120 с в Gateway и коннекторе 0.2.1. Разделены ошибки размера, формата XML и сети. Добавлены тесты и проверен разбор схемы размером 21,66 МиБ.
+
+### 2026-12-16 15:25:04
+- Documented the 1C Connector 0.2.2 NULL filter fallback for OData HTTP 400 with 1C code 14. Verified the installed package in 12 local DVT runs, including mixed null and empty string values and 8,966 register rows.
+
+### 2026-12-16 16:00:30
+- Use active runtime inputs for metadata and execution fingerprints so inactive 1C routes cannot evaluate expressions. Add regressions for sparse Arrow nulls, shared 1C connection transfer and inactive expressions. Align the local PyArrow environment with the existing lock.
+
+### 2026-12-16 17:02:37
+- Expose DB Read V3 query planning and lazy DataFrame reads through dvt_extension_api.v1.db_read. Validate ClickHouse UUID partitions, decimal precision and segment reads against an isolated 1C Extractor Web project in DVT_Test.
+
+### 2026-12-16 18:01:20
+- Close R8 for 1C Connector 0.2.4. Verify DB Read V3 through DB_CONNECTION for PostgreSQL, MySQL, SQL Server and ClickHouse with isolated container tests. Verify the packaged reader against the DVT_Test table in ClickHouse.
+
+### 2026-12-16 18:29:57
+- Add native 1C Extractor Web catalog connections, normalize the publication URL after resolving the stored type on update and select active reader inputs by the linked type. Verify Web and OData against the same 458 keys on the local Worker.
+
+### 2026-12-18 15:30:08
+- Passed loop='none' to uvicorn.run on Windows in Gateway and Project Scheduler entrypoints so uvicorn 0.58.0 preserves WindowsSelectorEventLoopPolicy for async psycopg.
+
+### 2026-12-18 15:54:25
+- Skipped Linux-only installation_manager v1.24.0 compatibility tests on non-Linux hosts and moved the fcntl import inside executor_1240_running so pytest collection succeeds on Windows.
+
+### 2026-12-18 15:57:32
+- Added scripts/.pre_commit/run_unit_tests.py and updated the pre-push unit-tests hook to temporarily skip host pytest runs on Windows while keeping Linux pre-push unit tests intact.

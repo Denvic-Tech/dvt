@@ -313,6 +313,15 @@ class GATEWAY:
                        os.getenv("GATEWAY_ORIGINS", f"http://localhost:5173;http://localhost:8000").split(";")]
 
 
+class ONE_C:
+    # Exact publication roots. An empty list disables outbound 1C requests.
+    TRUSTED_PUBLICATIONS = tuple(
+        url.strip()
+        for url in os.getenv("DVT_ONE_C_TRUSTED_PUBLICATIONS", "").split(",")
+        if url.strip()
+    )
+
+
 class DB_CATALOG:
     CACHE_TTL_SEC = int(os.getenv("DB_CATALOG_CACHE_TTL_SEC", "60"))
     CONNECT_TIMEOUT_SEC = int(os.getenv("DB_CATALOG_CONNECT_TIMEOUT_SEC", "5"))

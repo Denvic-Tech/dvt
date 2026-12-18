@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 
@@ -31,6 +31,7 @@ class ExtensionRuntimeSpec:
     name: str
     root_dir: Path
     legacy_names: tuple[str, ...] = ()
+    connection_types_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,8 @@ def _load_all_extension_runtimes_locked(
                 resolve_nodes_dir_if_present(extension)
                 if spec.name in manifests:
                     raise ValueError(f"Duplicate extension package '{spec.name}'")
+                if extension.backend.connection_types:
+                    extension = replace(extension, connection_types_ready=spec.connection_types_ready)
                 manifests[spec.name] = extension
             except Exception as exc:
                 _record_failure(report, spec.name, "manifest", exc)

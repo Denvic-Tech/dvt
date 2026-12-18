@@ -8,6 +8,7 @@ from db_connection.domain import ConnectionListQuery, ConnectionRecord
 from db_connection.errors import SecretDecryptionError
 
 from src.logger import logger
+from src.modules.extension_management.domain.value_objects import ONE_C_TYPES
 from src.modules.project_transfer.domain.entities import BundleConnection
 from src.modules.project_transfer.domain.gateways import ConnectionCatalogGateway
 from src.modules.project_transfer.domain.value_objects import ExistingConnection, TransferActor
@@ -78,8 +79,23 @@ class ConnectionServiceGateway(ConnectionCatalogGateway):
             return None
         return dict(record.secrets or {})
 
-    async def exists(self, connection_id: str, *, actor: TransferActor) -> bool:  # noqa: ARG002
-        return await self._get(connection_id) is not None
+    def _one_c_available(self, connection_type: str) -> bool:
+        return any(spec.name == connection_type for spec in self._service.list_types())
+
+    async def exists(
+        self, connection_id: str, *, actor: TransferActor, expected_type: str | None = None
+    ) -> bool:
+        record = await self._get(connection_id)
+        if record is None:
+            return False
+        if expected_type in ONE_C_TYPES or record.type in ONE_C_TYPES:
+            return (
+                record.kind == "one_c"
+                and record.type in ONE_C_TYPES
+                and expected_type in (None, "", record.type)
+                and self._one_c_available(record.type)
+            )
+        return True
 
     async def find_candidates(
         self,
@@ -87,6 +103,8 @@ class ConnectionServiceGateway(ConnectionCatalogGateway):
         *,
         actor: TransferActor,  # noqa: ARG002
     ) -> list[ExistingConnection]:
+        if connection.type in ONE_C_TYPES and not self._one_c_available(connection.type):
+            return []
         try:
             records = await self._service.list(
                 ConnectionListQuery(type=connection.type, name=connection.name),

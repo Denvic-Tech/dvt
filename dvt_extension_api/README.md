@@ -95,6 +95,71 @@ propagate. The processor treats it as cancellation only when the task STOP
 signal is set, without node-error callbacks or error-signal branches. Other
 exceptions remain errors. Task execution still owns terminal-reason precedence.
 
+## 1C OData and Extractor Web connections
+
+Only the canonical package `1c-connector-for-dvt-denvic` can activate these built-in
+catalog types. Declare the supported types in the extension's existing backend table.
+
+```toml
+[tool.dvt_extension.backend]
+connection_types = ["one_c_odata", "one_c_web"]
+```
+
+Each type is inactive unless explicitly listed. Activation also requires successful loading,
+an enabled installation and ready dependencies. Disabling the extension preserves
+stored records. DVT owns the schemas, permission checks, encryption and catalog routes.
+
+Configure the same comma-separated list of exact publication roots on Gateway and
+every Task Worker, for example `DVT_ONE_C_TRUSTED_PUBLICATIONS=https://erp.example/erp`.
+The list defaults to empty. DVT accepts the publication root or the full path ending
+in `/odata/standard.odata` for OData or `/hs/extractor-projects/v1` for Web. Use HTTPS
+with a trusted certificate. Only use an explicit HTTP entry for an isolated test publication.
+Catalog checks use Basic authentication and disable redirects. The OData check requests
+`$metadata` with a 64 MiB limit and a 120 second timeout. The Web check posts to
+`service/readiness` with a 1 MiB limit and a 30 second timeout. It does not start an export.
+Changing the publication or login requires both credentials.
+
+A reader that supports several routes can define the class method
+`runtime_inputs_for_connections(inputs, types)`. DVT passes a mapping of linked input names
+to connection type strings before it evaluates expressions and computes cache fingerprints.
+Return the inputs for the selected route. Validate the actual connection again in the reader.
+
+Use `OneCConnectionRecord` from `dvt_extension_api.v1.node` as the input annotation
+for a single edge from `GetExistOneCConnection.connection`. Never serialize or log
+the record or its secrets. Only `OneCMetadata` from `dvt_extension_api.v1.metadata`
+is intended for the editor. Resolve again on the server for Gateway requests.
+
+```python
+from dvt_extension_api.v1.gateway import CurrentUserDep, resolve_one_c_connection
+
+async def load_catalog(connection_id: str, connection_revision: str, user: CurrentUserDep):
+    connection = await resolve_one_c_connection(
+        connection_id, user=user, connection_revision=connection_revision
+    )
+    # Use connection.properties["url"] and connection.secrets only on the server.
+    return {"name": connection.name}
+```
+
+During a local threaded Dask read, call `connection.ensure_current()` before each HTTP
+request. The method checks the authorized revision and the active provider without
+fetching another password. An edit or deletion raises `OneCRevisionError` (a subclass
+of `ValueError` from `dvt_extension_api.v1.gateway`). The caller must stop the read.
+
+The resolver rejects a stale revision, a missing or inaccessible record, an unavailable
+extension and an untrusted publication. A record with the wrong kind or type raises
+`TypeError`. Map failures to safe extension responses. Never take the actor, publication
+address or credentials from the graph or the editor request.
+
+## SQL reads using DB Read V3
+
+Use `dvt_extension_api.v1.db_read.read_query_dataframe` with an SQLAlchemy engine
+for a data source the user is authorized to read. The caller supplies one trusted
+SELECT and an output column for partitioning. The function uses DVT's query planner,
+partition limits and dialect concurrency policy. Pass `partition_grouping={"mode": "hash"}`
+when source ordering differs from pandas ordering. The planner runs during the call.
+The returned Dask DataFrame fetches partitions when evaluated. Handle planning
+failures with `ReadV3Error`. Keep credentials and user data out of diagnostic messages.
+
 ## Scope
 
 This packaging is intentionally development-focused. A later SDK extraction can

@@ -40,7 +40,7 @@ class FakeConnections:
     async def read_secrets(self, connection_id, *, actor):
         return {"password": "pw"} if connection_id in self.ids else None
 
-    async def exists(self, connection_id, *, actor):
+    async def exists(self, connection_id, *, actor, expected_type=None):
         return connection_id in self.ids
 
     async def find_candidates(self, connection, *, actor):

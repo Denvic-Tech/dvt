@@ -29,11 +29,26 @@ class ExtensionNodeManifest:
         }
 
 
+ONE_C_EXTENSION = "1c-connector-for-dvt-denvic"
+ONE_C_ODATA = "one_c_odata"
+ONE_C_WEB = "one_c_web"
+ONE_C_TYPES = frozenset({ONE_C_ODATA, ONE_C_WEB})
+
+
 @dataclass(frozen=True)
 class ExtensionBackendManifest:
     nodes_dir: str | None = None
     gateway_entrypoint: str | None = None
     migrations_dir: str | None = None
+    connection_types: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        types = self.connection_types
+        if not isinstance(types, (list, tuple)) or not all(isinstance(t, str) for t in types):
+            raise ValueError("backend.connection_types must be a list of strings")
+        if len(set(types)) != len(types):
+            raise ValueError("Duplicate backend.connection_types declaration")
+        object.__setattr__(self, "connection_types", tuple(types))
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> ExtensionBackendManifest:
@@ -42,6 +57,7 @@ class ExtensionBackendManifest:
             nodes_dir=data.get("nodes_dir"),
             gateway_entrypoint=data.get("gateway_entrypoint"),
             migrations_dir=data.get("migrations_dir"),
+            connection_types=data.get("connection_types", ()),
         )
 
     def model_dump(self, *, mode: str | None = None, exclude_none: bool = False) -> dict[str, Any]:
@@ -51,6 +67,8 @@ class ExtensionBackendManifest:
             "gateway_entrypoint": self.gateway_entrypoint,
             "migrations_dir": self.migrations_dir,
         }
+        if self.connection_types:
+            payload["connection_types"] = list(self.connection_types)
         return _drop_none(payload) if exclude_none else payload
 
 
@@ -105,6 +123,11 @@ class ExtensionManifest:
                 "backend",
                 ExtensionBackendManifest.from_mapping(self.backend),
             )
+        for connection_type in self.backend.connection_types:
+            if connection_type not in ONE_C_TYPES or self.name != ONE_C_EXTENSION:
+                raise ValueError(
+                    f"Extension '{self.name}' cannot provide connection type '{connection_type}'"
+                )
         if self.frontend is not None and isinstance(self.frontend, Mapping):
             object.__setattr__(
                 self,

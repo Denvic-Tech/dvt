@@ -7,11 +7,15 @@ import sqlalchemy as sa
 from db_connection import StoredConnectionRecordMapper
 from db_connection.domain import ConnectionDraft, ConnectionListQuery, ConnectionRecord
 from db_connection.domain.drivers import DriverOptionsBase
+from db_connection.domain.entities import StoredConnectionIssue
 from db_connection.domain.repositories import ConnectionRepository
 from db_connection.errors import ValidationFailedError
 from db_connection.runtime.encryption import EncryptionProvider, NoOpEncryptionProvider
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.modules.extension_management.domain.value_objects import ONE_C_TYPES
+
+from .connectors.one_c import OneCSecrets, one_c_properties_model
 from .db_models import DVTStoredConnectionRecord
 
 
@@ -108,7 +112,7 @@ class DVTConnectionRepository(ConnectionRepository):
         extra["organization_id"] = row.organization_id
         extra["user_id"] = row.user_id
 
-        return self._record_mapper.to_record(
+        record = self._record_mapper.to_record(
             id=row.id,
             name=row.name,
             kind=row.kind,
@@ -124,6 +128,28 @@ class DVTConnectionRepository(ConnectionRepository):
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
         )
+        if record.type in ONE_C_TYPES:
+            self._protect_invalid_one_c_fields(record)
+        return record
+
+    @staticmethod
+    def _protect_invalid_one_c_fields(record: ConnectionRecord) -> None:
+        # The library otherwise includes raw values and Pydantic inputs in repair responses.
+        properties_model = one_c_properties_model(record.type)
+        for field, model in (("secrets", OneCSecrets), ("properties", properties_model)):
+            setattr(record, f"raw_{field}", None)
+            try:
+                model.model_validate(getattr(record, field))
+            except ValueError:
+                setattr(record, field, {})
+                if not any(issue.field == field for issue in record.read_issues):
+                    record.read_issues.append(
+                        StoredConnectionIssue(
+                            field=field,
+                            code=f"invalid_{field}",
+                            message=f"Re-enter the 1C {field} in the connection catalog.",
+                        )
+                    )
 
     def _matches_filters(self, row: DVTStoredConnectionRecord, query: ConnectionListQuery) -> bool:
         return (

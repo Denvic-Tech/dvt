@@ -16,6 +16,7 @@ class ExtensionManifestBackendSchema(BaseModel):
     nodes_dir: str | None = None
     gateway_entrypoint: str | None = None
     migrations_dir: str | None = None
+    connection_types: list[str] = Field(default_factory=list)
 
 
 class ExtensionManifestFrontendSchema(BaseModel):

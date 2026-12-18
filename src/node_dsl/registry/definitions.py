@@ -3,6 +3,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from src.logger import logger
+from src.modules.extension_management.infra.runtime.registry import one_c_available
 from src.node_dsl.localization import get_localization_manager
 from src.node_dsl.variables.system_variables import build_system_variable_definition_payloads
 from src.schemas.node_definition import NodeDefinition, SystemVariableDefinitionModel
@@ -203,7 +204,10 @@ def get(node_name: str, lang: str = "default") -> "NodeDefinition":
             if not definition:
                 raise KeyError(f"Default definition for node '{node_name}' is not registered.")
 
-        return definition.model_copy(deep=True)
+        result = definition.model_copy(deep=True)
+        if node_name == "GetExistOneCConnection" and not one_c_available():
+            result.visible = False
+        return result
 
 
 def get_all(lang: str = "default") -> dict[str, "NodeDefinition"]:

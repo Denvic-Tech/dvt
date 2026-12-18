@@ -4739,6 +4739,49 @@
             "display_name": "Чтение из Yandex Metrica Logs",
             "description": "Выгружает Logs из Yandex Metrica и возвращает Dataframe"
         },
+        "GetExistOneCConnection": {
+            "input_definitions": {
+                "input_variables": {
+                    "display_name": "вход_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "входящие переменные"
+                },
+                "signal_in": {
+                    "display_name": "сигнал_вход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (вход)"
+                },
+                "connection_id": {
+                    "display_name": "connection_id",
+                    "display_type": "ONE_C_CONNECTION_ID",
+                    "description": "Запись 1С OData из каталога подключений"
+                }
+            },
+            "output_definitions": {
+                "output_variables": {
+                    "display_name": "исх_переменные",
+                    "display_type": "VARIABLE",
+                    "description": "Переменные (выход)"
+                },
+                "signal_out": {
+                    "display_name": "сигнал_выход",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения (выход)"
+                },
+                "signal_error": {
+                    "display_name": "сигнал_ошибки",
+                    "display_type": "SIGNAL",
+                    "description": "Сигнал исполнения по ошибке (выход)"
+                },
+                "connection": {
+                    "display_name": "подключение",
+                    "display_type": "ONE_C_CONNECTION",
+                    "description": "Подключение для чтения 1С"
+                }
+            },
+            "display_name": "Подключение 1С",
+            "description": "Получает доступное подключение 1С OData из каталога DVT."
+        },
         "GetExistIcebergConnection": {
             "input_definitions": {
                 "input_variables": {

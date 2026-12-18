@@ -5,6 +5,7 @@ from typing import Any
 
 from packaging.version import Version
 
+from src.enums import ExtensionDepsStatus
 from src.logger import logger
 from src.modules.extension_management.domain.catalog import CatalogRelease, stable_upgrade
 from src.modules.extension_management.domain.entities import ExtensionCreate
@@ -648,6 +649,7 @@ class ExtensionManager:
         specs = [
             ExtensionRuntimeSpec(
                 name=item.name, root_dir=Path(item.install_path),
+                connection_types_ready=getattr(item, "deps_status", None) == ExtensionDepsStatus.READY,
                 legacy_names=tuple((item.manifest_json or {}).get("legacy_names") or ()),
             )
             for item in records

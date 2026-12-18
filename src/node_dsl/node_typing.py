@@ -31,6 +31,8 @@ class IO(StrEnum):
     KAFKA_CONNECTION_ID = "KAFKA_CONNECTION_ID"
     ICEBERG_CONNECTION = "ICEBERG_CONNECTION"
     ICEBERG_CONNECTION_ID = "ICEBERG_CONNECTION_ID"
+    ONE_C_CONNECTION = "ONE_C_CONNECTION"
+    ONE_C_CONNECTION_ID = "ONE_C_CONNECTION_ID"
     DATETIME = "DATETIME"
     TIMEDELTA = "TIMEDELTA"
     OBJECT = "OBJECT"  # Для неизвестных или смешанных типов
@@ -52,11 +54,15 @@ class IO(StrEnum):
         return not self.__eq__(value)
 
     def is_subset(self, other: Union[IO, str]) -> bool:
+        if self is IO.ONE_C_CONNECTION or other == IO.ONE_C_CONNECTION:
+            return self == other
         if str(self) == "*" or str(other) == "*": return True
         if not isinstance(other, str): return False
         return frozenset(str(self).split(",")).issubset(frozenset(str(other).split(",")))
 
     def intersects(self, other: Union[IO, str]) -> bool:
+        if self is IO.ONE_C_CONNECTION or other == IO.ONE_C_CONNECTION:
+            return self == other
         if str(self) == "*" or str(other) == "*": return True
         if not isinstance(other, str): return False
         return not frozenset(str(self).split(",")).isdisjoint(frozenset(str(other).split(",")))
