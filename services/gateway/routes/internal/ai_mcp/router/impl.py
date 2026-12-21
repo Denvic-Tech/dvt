@@ -18,7 +18,9 @@ from .failures import translate_failure
 from .registry import get_tool
 
 
-def _safe_operation_summary(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _safe_operation_summary(
+    tool_name: str, arguments: dict[str, Any], result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "project_id": arguments.get("project_id"),
         "connection_id": arguments.get("connection_id"),
@@ -48,6 +50,17 @@ def _safe_operation_summary(tool_name: str, arguments: dict[str, Any]) -> dict[s
         }
     if tool_name == "auto_layout_project":
         summary["dry_run"] = arguments.get("dry_run", True)
+    if result and tool_name in {
+        "install_extension", "update_extension", "install_extension_package",
+        "set_extension_enabled", "uninstall_extension",
+    }:
+        # Audit the resolved identity, never the package bytes or staging handles.
+        summary["extension_name"] = result.get("name")
+        summary["extension_version"] = result.get("current_version")
+        if tool_name == "uninstall_extension":
+            summary["drop_extension_data"] = arguments.get("drop_extension_data") is True
+        if tool_name == "set_extension_enabled":
+            summary["enabled"] = result.get("is_enabled")
     return {key: value for key, value in summary.items() if value is not None}
 
 
@@ -67,6 +80,7 @@ async def call_tool(
     # Rollback expires ORM identities; audit must use values captured before it.
     user_id, token_id = principal.user.id, principal.token.id
     outcome = "success"
+    result = None
     try:
         arguments = prepare_arguments(
             tool_name,
@@ -98,5 +112,5 @@ async def call_tool(
             token_id=token_id,
             duration_ms=round((time.monotonic() - started) * 1000, 3),
             outcome=outcome,
-            **_safe_operation_summary(tool_name, payload.arguments),
+            **_safe_operation_summary(tool_name, payload.arguments, result),
         ).info("AI MCP tool call")
