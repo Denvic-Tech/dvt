@@ -4048,3 +4048,6 @@
 
 ### 2026-12-18 15:57:32
 - Added scripts/.pre_commit/run_unit_tests.py and updated the pre-push unit-tests hook to temporarily skip host pytest runs on Windows while keeping Linux pre-push unit tests intact.
+
+### 2026-12-21 01:12:07
+- Added eight superadmin MCP tools for extension discovery, marketplace installs and updates, chunked .dvtx preview and installation, enablement and removal with optional data erasure. Documented the workflow and tested scope checks, audit redaction and package lifecycle.

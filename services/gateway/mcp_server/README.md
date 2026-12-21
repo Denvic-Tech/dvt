@@ -64,6 +64,74 @@ them; rules that concern one tool or parameter live in that tool's or parameter'
 Procedures that span several tools live in agent skills (see below); the instructions tell the
 agent to load the `dvt-mcp-projects` skill before its first change or project run in a session.
 
+## Extension management
+
+Extensions can run code across the DVT instance. All eight tools require a superadmin whose MCP
+token covers all projects and connections (`projects.mode=all` and `db_connections.mode=all`).
+Other callers get `SCOPE_DENIED`. Use trusted releases and packages only.
+
+| Tool | Behavior |
+| --- | --- |
+| `list_extensions(extension_name?)` | Read installed and cached marketplace entries, optionally by exact technical name. |
+| `sync_extensions()` | Refresh the local marketplace catalog and return the available entries. |
+| `install_extension(extension_name, version?)` | Install a new extension listed by the marketplace. |
+| `update_extension(extension_name, version?)` | Update an installed extension from the marketplace. |
+| `preview_extension_package(content_base64, upload_id?, final=true)` | Stage a local `.dvtx` and check compatibility without installing it. |
+| `install_extension_package(package_id)` | Install or update from a completed preview using the offline installer. |
+| `set_extension_enabled(extension_name, enabled)` | Enable or disable an installed extension without removing files. |
+| `uninstall_extension(extension_name, drop_extension_data=false)` | Remove the runtime and files. Keep the catalog record. Erase the extension schema and state only if explicitly requested. |
+
+Start with `sync_extensions` for marketplace discovery. Both list and sync return `items` with
+the technical `name`, `current_version`, `recommended_version`, and per-release compatibility
+and operation in `catalog_versions`. Omitting the version selects the latest compatible stable
+release. An installed version at least that new stays in place. Specify an RC explicitly.
+`update_extension` and `install_extension_package` accept `allow_downgrade` and `allow_reinstall`,
+both false by default. Only set the corresponding flag for an explicitly requested operation.
+
+After installation, read `list_extensions(extension_name)` to check the version and `ready`.
+Workers may still be installing dependencies. A ready extension is installed, enabled and has
+`deps_status=ready`. If `has_error` is true, consult the extension screen for diagnostics.
+Tool results omit private state, manifests, download URLs, installation paths and raw errors.
+After a timeout, check the current state before deciding whether another change is needed.
+
+### Upload a local .dvtx
+
+Send standard base64 of the file bytes, without line breaks. The Gateway accepts up to 2 MiB
+of decoded data per call to stay within the 4 MiB HTTP request limit. Larger files use sequential
+calls with the same token. Each non-final response gives `received_bytes` and a new single-use
+`upload_id`. If a continuation is lost or expires, restart the upload. The existing
+`EXTENSION_PACKAGE_MAX_SIZE_BYTES` limit applies to the complete file. Abandoned uploads share
+the package staging cleanup policy.
+
+With a connected Python MCP client, stream the file from the client machine without sending
+file paths or package bytes through chat.
+
+```python
+import base64
+import json
+from pathlib import Path
+
+
+async def preview_dvtx(client, path: Path):
+    args = {}
+    with path.open("rb") as stream:
+        while chunk := stream.read(2 * 1024 * 1024):
+            args["content_base64"] = base64.b64encode(chunk).decode("ascii")
+            args["final"] = not stream.peek(1)
+            response = await client.call_tool("preview_extension_package", args)
+            if response.is_error:
+                raise RuntimeError(response.content[0].text)
+            result = json.loads(response.content[0].text)
+            if args["final"]:
+                return result
+            args["upload_id"] = result["upload_id"]
+    raise ValueError("Empty extension package")
+```
+
+Check the returned name, version, operation, warnings, `compatible` and `offline_ready`
+before passing the resulting `package_id` to `install_extension_package`. A partial upload ID
+cannot be installed. An expired or consumed package needs a fresh preview.
+
 ## Agent skills
 
 Skills are directories in the Agent Skills format: `<skill-id>/SKILL.md` with YAML frontmatter
@@ -436,7 +504,7 @@ default_tools_approval_mode = "writes"
 tool_timeout_sec = 60
 ```
 
-The server contains 45 tools for project and graph discovery, node search, agent skills,
+The server offers tools for extension management, project and graph discovery, node search, agent skills,
 atomic graph validation and patching, server-side graph layout, connection listing (SQL, file and
 Kafka connections; other queue types are excluded), SQL/file catalogs, bounded read-only previews,
 read partitioning advice, scoped idempotent creation of missing databases/schemas/tables,
@@ -446,7 +514,7 @@ search, usage, global descriptions, schema refresh, rename confirmation), column
 project creation, scheduling, and task lifecycle.
 It does not expose arbitrary write SQL, MCP resources or prompts, OAuth, stdio, legacy SSE,
 project update/deletion, folder management, subgraph CRUD, schedule deletion, connection CRUD,
-queue read/write tools, or file writes.
+queue read/write tools, or general file writes.
 
 
 ## Graph identities and layout

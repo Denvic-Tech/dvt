@@ -10,6 +10,7 @@ from .. import (
     data,
     ddl,
     ddl_columns,
+    extensions,
     graph,
     master_forms,
     partitioning,
@@ -41,6 +42,16 @@ class Tool:
         )
 
 
+def _extension_tool(handler: ToolHandler) -> Tool:
+    return Tool(
+        handler,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    )
+
+
 # Policies intentionally preserve existing differences between tool contracts.
 # Tools whose use cases own their transaction do not request a router commit.
 TOOLS: dict[str, Tool] = {
@@ -48,6 +59,14 @@ TOOLS: dict[str, Tool] = {
     "get_project": Tool(context.get_project, ("session",)),
     "search_nodes": Tool(context.search_nodes, ("session",)),
     "get_node_definition": Tool(context.get_node_definition, ("session",)),
+    "list_extensions": _extension_tool(extensions.list_extensions),
+    "sync_extensions": _extension_tool(extensions.sync_extensions),
+    "install_extension": _extension_tool(extensions.install_extension),
+    "update_extension": _extension_tool(extensions.update_extension),
+    "preview_extension_package": _extension_tool(extensions.preview_extension_package),
+    "install_extension_package": _extension_tool(extensions.install_extension_package),
+    "set_extension_enabled": _extension_tool(extensions.set_extension_enabled),
+    "uninstall_extension": _extension_tool(extensions.uninstall_extension),
     "list_skills": Tool(
         skills.list_skills,
         ("session",),
