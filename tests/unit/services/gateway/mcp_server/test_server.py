@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from importlib.metadata import version
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -517,7 +518,12 @@ async def _fake_provider():
 async def _call_through_gateway(monkeypatch, error, tool="get_project_schedule", arguments=None):
     """Run a tool through the real in-process caller with a facade call that raises `error`."""
     monkeypatch.setattr(calls, "AsyncSessionLocal", _FakeSession)
-    monkeypatch.setattr(calls, "authenticate_mcp_token", AsyncMock(return_value=object()))
+    principal = SimpleNamespace(token=SimpleNamespace(access_scope=SimpleNamespace(schema_only=False)))
+    monkeypatch.setattr(calls, "authenticate_mcp_token", AsyncMock(return_value=principal))
+    monkeypatch.setattr(
+        calls.ai_mcp_deps, "read_ai_mcp_settings",
+        AsyncMock(return_value=SimpleNamespace(access_mode="full")),
+    )
     monkeypatch.setattr(calls, "get_redis_bytes", _fake_provider)
     monkeypatch.setattr(calls, "get_orchestrator_client", _fake_provider)
     monkeypatch.setattr(calls, "call_mcp_tool", AsyncMock(side_effect=error))

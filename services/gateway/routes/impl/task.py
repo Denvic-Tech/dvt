@@ -2,7 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.exceptions import TaskNotFoundException
-from src.infra.task import enqueue_task_from_project
+from src.infra.task import ExecutionGraph, enqueue_task_from_project
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.types import TaskSource
 from src.modules.task_execution.infra.http_mapping import task_read_to_info
@@ -23,8 +23,10 @@ async def create_task_route_impl(
         force_exec: bool,
         source: TaskSource,
         variables: dict[str, ProjectVariableBase] | None = None,
+        checked_graph: ExecutionGraph | None = None,
 ):
     task = await enqueue_task_from_project(
+        checked_graph=checked_graph,
         project=project,
         target_nodes=target_nodes,
         mode=mode,

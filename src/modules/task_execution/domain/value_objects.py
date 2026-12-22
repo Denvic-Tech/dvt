@@ -22,6 +22,9 @@ class TerminationDetail:
     scope: str | None = None
     memory_bytes: int | None = None
     memory_limit_bytes: int | None = None
+    node_id: str | None = None
+    node_type: str | None = None
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)

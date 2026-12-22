@@ -15,6 +15,22 @@ async def clear_settings_cache():
     await helpers.invalidate_settings_cache()
 
 
+@pytest.mark.parametrize(("old", "mode"), [("true", "strict"), ("false", "full")])
+async def test_existing_mcp_mode_is_preserved_once(async_test_db_session, old, mode):
+    from src.modules.app_settings.infra.db_models import AppSettingValueRecord
+
+    session = async_test_db_session
+    session.add(AppSettingValueRecord(key="ai_mcp.schema_only", value=old))
+    await session.commit()
+    await lifespan_module.carry_over_mcp_mode(session)
+    assert (await helpers.get_app_settings(session=session)).ai_mcp.access_mode == mode
+    await helpers.set_setting_value("ai_mcp.access_mode", "anonymized", session=session)
+    await session.commit()
+    await helpers.invalidate_settings_cache()
+    await lifespan_module.carry_over_mcp_mode(session)
+    assert (await helpers.get_app_settings(session=session)).ai_mcp.access_mode == "anonymized"
+
+
 async def _stored(session) -> tuple[bool, list]:
     settings = await helpers.get_app_settings(session=session)
     return settings.ai_mcp.enabled, await helpers.get_setting_history("ai_mcp.enabled", session)

@@ -63,6 +63,7 @@ async def validate_graph_changes(
     expected_graph_revision: int,
     expected_graph_etag: str,
     patch: dict[str, Any] | GraphPatchSchema,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     project, snapshot = await _checked_snapshot(
         session,
@@ -77,6 +78,7 @@ async def validate_graph_changes(
         principal=principal,
         project=project,
         patch=GraphPatchSchema.model_validate(patch),
+        schema_only=schema_only,
     )
     return {"valid": True, "warnings": prepared.warnings, "preview": prepared.preview}
 
@@ -89,6 +91,7 @@ async def apply_graph_changes(
     expected_graph_revision: int,
     expected_graph_etag: str,
     patch: dict[str, Any] | GraphPatchSchema,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     project, snapshot = await _checked_snapshot(
         session,
@@ -104,6 +107,7 @@ async def apply_graph_changes(
         principal=principal,
         project=project,
         patch=GraphPatchSchema.model_validate(patch),
+        schema_only=schema_only,
     )
     node_ids_by_ref = prepared.references.materialize(prepared.payload)
     result = await ApplyGraphOperationsUseCase().execute(
@@ -112,6 +116,7 @@ async def apply_graph_changes(
         user=principal.user,
         session=session,
         source=TaskSource.MCP,
+        infer_metadata=not schema_only,
     )
     refreshed = await get_accessible_project(session, principal, project_id)
     saved = await load_snapshot(session, refreshed, populate_existing=True)

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 
 class ResourceScopeSchema(BaseModel):
@@ -19,6 +19,11 @@ class ResourceScopeSchema(BaseModel):
 class MCPAccessScopeSchema(BaseModel):
     schema_version: Literal[1] = 1
     purpose: Literal["mcp"] = "mcp"
+    schema_only: StrictBool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="Keep this token restricted even when the instance allows data access.",
+    )
     projects: ResourceScopeSchema
     db_connections: ResourceScopeSchema
 

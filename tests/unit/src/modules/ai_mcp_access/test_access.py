@@ -17,7 +17,7 @@ from src.modules.ai_mcp_access.domain import (
     parse_token_id,
     verify_token,
 )
-from src.modules.ai_mcp_access.flow import AuthenticateMCPToken, CreateMCPToken
+from src.modules.ai_mcp_access.flow import AuthenticateMCPToken, CreateMCPToken, UpdateMCPToken
 
 
 class InMemoryTokenRepository:
@@ -81,6 +81,20 @@ async def test_created_token_has_256_bit_secret_and_only_digest_is_persisted() -
     assert len(result.raw_token.rsplit(".", 1)[1]) >= 40
     authenticated = await AuthenticateMCPToken(repository).execute(raw_token=result.raw_token)
     assert authenticated.id == result.token.id
+
+
+async def test_resource_edit_from_legacy_client_cannot_remove_schema_only() -> None:
+    repository = InMemoryTokenRepository()
+    scope = replace(_scope(), schema_only=True)
+    created = await CreateMCPToken(repository).execute(
+        user_id="user-a", name=None, access_scope=scope, expires_at=None,
+    )
+    updated = await UpdateMCPToken(repository).execute(
+        token_id=created.token.id, user_id="user-a", update_access_scope=True,
+        access_scope=replace(_scope(), db_connections=ResourceScope(ResourceScopeMode.ALL)),
+    )
+    assert updated.access_scope.schema_only
+    assert updated.access_scope.allows_connection("new")
 
 
 def test_digest_verification_distinguishes_invalid_expired_and_revoked() -> None:

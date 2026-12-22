@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from uuid import uuid4
 
@@ -8,6 +8,7 @@ from src.dto import (
     project as project_dto,
 )
 from src.modules.extension_management.infra.dependency_manager import get_dependency_manager
+from src.modules.pipeline_graph.infra.db_models import GraphEdgeRecord, GraphNodeRecord
 from src.modules.project.infra.db_models import ProjectRecord
 from src.modules.task_execution.domain.entities import NestedTaskParent
 from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed
@@ -22,6 +23,8 @@ from src.schemas.http.project_variable import ProjectVariableBase
 from src.schemas.internal import ProjectVariables, TaskInternal
 from src.utils.access_control import get_access_scope
 from src.utils.project_variables import normalize_project_variables_storage_map
+
+ExecutionGraph = tuple[Sequence[GraphNodeRecord], Sequence[GraphEdgeRecord]]
 
 
 def _normalize_target_nodes(target_nodes: list[str] | None = None) -> list[str] | None:
@@ -68,17 +71,22 @@ async def build_pending_task_from_project(
         schedule_run_id: str | None = None,
         schedule_attempt: int | None = None,
         nested_parent: NestedTaskParent | None = None,
+        checked_graph: ExecutionGraph | None = None,
 ):
     access_scope = get_access_scope(user)
     target_nodes = _normalize_target_nodes(target_nodes)
 
-    graph_nodes, graph_edges, _ = await graph_crud.get_graph_by(
-        session,
-        organization_id=access_scope.organization_id,
-        owner_user_id=access_scope.owner_user_id,
-        project_id=project.id,
-        target_nodes=target_nodes,
-    )
+    if checked_graph is None:
+        graph_nodes, graph_edges, _ = await graph_crud.get_graph_by(
+            session,
+            organization_id=access_scope.organization_id,
+            owner_user_id=access_scope.owner_user_id,
+            project_id=project.id,
+            target_nodes=target_nodes,
+        )
+    else:
+        # A concurrent edit must not replace the graph authorized by the caller.
+        graph_nodes, graph_edges = checked_graph
 
     pipeline = build_pipeline_from_graph(
         nodes=graph_nodes,
@@ -162,8 +170,10 @@ async def enqueue_task_from_project(
         source: TaskSource = TaskSource.API,
         schedule_run_id: str | None = None,
         schedule_attempt: int | None = None,
+        checked_graph: ExecutionGraph | None = None,
 ):
     task = await build_pending_task_from_project(
+        checked_graph=checked_graph,
         project=project,
         task_id=task_id,
         target_nodes=target_nodes,

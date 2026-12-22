@@ -258,6 +258,7 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
         memory_peak_bytes: int | None = None,
+        termination_detail: TerminationDetail | None = None,
     ) -> bool:
         if status not in TERMINAL_STATUSES:
             raise ValueError(f"Unsupported terminal status: {status}")
@@ -305,6 +306,8 @@ class SQLTaskExecutionRepository(TaskExecutionRepository, DispatchOutbox):
                 task.message = message
             if effective_reason is not None:
                 task.termination_reason = effective_reason
+            elif status == TaskExecutionStatus.ERROR and termination_detail is not None:
+                task.termination_detail = termination_detail_to_json(termination_detail)
             if memory_peak_bytes is not None:
                 task.memory_peak_bytes = memory_peak_bytes
             await session.commit()

@@ -25,6 +25,7 @@ async def list_master_forms(
     search: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     limit = max(1, min(limit, 200))
     offset = decode_cursor(cursor)
@@ -35,8 +36,11 @@ async def list_master_forms(
         return {"items": [], "next_cursor": None}
 
     forms = await SQLMasterFormRepository(session).list_for_organization(
-        organization_id, search=search
+        organization_id, search=None if schema_only else search
     )
+    if schema_only and search:
+        # The repository search also matches hidden descriptions.
+        forms = [form for form in forms if search.casefold() in form.name.casefold()]
     page = forms[offset : offset + limit]
     if not page:
         return {"items": [], "next_cursor": None}

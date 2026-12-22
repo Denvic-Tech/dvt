@@ -78,6 +78,8 @@ if TYPE_CHECKING:
 class ProcessResult:
     success: bool
     error_message: str | None = None
+    failed_node_id: str | None = None
+    error_code: str | None = None
 
 
 # ---------- База: общая логика исполнения графа ----------
@@ -156,6 +158,7 @@ class PipelineProcessor:
         # Результаты текущего запуска
         self.executed_nodes: list[str] = []
         self.failed_nodes: list[str] = []
+        self._first_error_code: str | None = None
         self.skipped_nodes: list[str] = []
         self.restored_nodes: list[str] = []
 
@@ -794,6 +797,8 @@ class PipelineProcessor:
         try:
             await current_node_instance.validate()
         except NodeValidationError as ve:
+            if not self.failed_nodes:
+                self._first_error_code = "INVALID_INPUT"
             logger.error(
                 f"Validation error for node {current_node_instance.node_id} "
                 f"({current_node_instance.__class__.__name__}): {ve}"
@@ -865,6 +870,12 @@ class PipelineProcessor:
             if isinstance(node_exec_error, NodeExecutionCancelled) and self._stop_requested():
                 return True, False, False, None
             logger.exception(f"Error executing node {node_id} ({current_node_name}): {node_exec_error}")
+            if not self.failed_nodes:
+                self._first_error_code = {
+                    KeyError: "MISSING_KEY",
+                    TypeError: "TYPE_MISMATCH",
+                    ValueError: "INVALID_VALUE",
+                }.get(type(node_exec_error), "NODE_EXECUTION_FAILED")
             error_message = str(node_exec_error)
             if self.on_node_error:
                 await utils.async_run_callable(
@@ -1076,7 +1087,12 @@ class PipelineProcessor:
                         task=self.task,
                         message=result_error_message,
                     )
-                return ProcessResult(success=False, error_message=result_error_message)
+                return ProcessResult(
+                    success=False,
+                    error_message=result_error_message,
+                    failed_node_id=self.failed_nodes[0] if self.failed_nodes else None,
+                    error_code=self._first_error_code,
+                )
             else:
                 if self.on_task_success:
                     await utils.async_run_callable(

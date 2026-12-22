@@ -124,6 +124,24 @@ async def form_session():
         await engine.dispose()
 
 
+async def test_protected_form_never_reads_samples_or_exposes_defaults(form_session, monkeypatch):
+    fetch = AsyncMock(side_effect=AssertionError("Read live rows"))
+    monkeypatch.setattr(master_forms.SQLFormRowStorageGateway, "list_rows", fetch)
+
+    async def call(name, **kwargs):
+        response = await router.call_tool(
+            name, ToolCallSchema(arguments=kwargs), form_session, _principal(),
+            None, None, access_mode="strict",
+        )
+        return response.result
+
+    assert not (await call("list_master_forms", search="Reference"))["items"]
+    form = await call("get_master_form", form_id="regions", sample_rows=50)
+    assert form["synthetic_example"]["Статус"] == "example"
+    assert "default_value" not in json.dumps(form) and "sample_rows" not in form
+    assert "synthetic_example" not in await call("get_master_form", form_id="regions", sample_rows=0)
+
+
 async def test_list_master_forms_pages_scoped_results_and_counts_active_rows(form_session):
     options = {"session": form_session, "principal": _principal()}
     first = await master_forms.list_master_forms(**options, search="REFERENCE", limit=0)

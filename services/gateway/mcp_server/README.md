@@ -37,6 +37,81 @@ A tool call is limited to 58 seconds. After that the agent gets `GATEWAY_TIMEOUT
 keeps running in the Gateway to its commit or rollback; Gateway shutdown cancels the calls still
 running.
 
+## MCP access modes
+
+A superadmin can change **MCP access mode** in AI settings or send a JSON string to
+`POST /api/app-settings/ai_mcp.access_mode`. The Gateway checks the mode on each tool call.
+
+| Value | Effect |
+| --- | --- |
+| `anonymized` (default) | All authorized tools operate on live resources. The Gateway masks the responses described below. |
+| `strict` | Schema-only access with the execution restrictions below. |
+| `full` | Standard tool responses, including live data, subject to normal permissions and secret filtering. |
+
+On upgrade an explicitly stored `ai_mcp.schema_only` becomes `strict` for true or `full`
+for false. Installations that relied on the previous implicit strict default now allow
+authorized writes and code execution. Review existing tokens before upgrading.
+
+Set `access_scope.schema_only` to `true` when issuing a token, creating an agent connect code,
+or restricting an existing token. The restriction persists across resource scope edits.
+Issue a new token to restore standard access. The token response describes its own restriction.
+Such a token always uses strict mode regardless of the installation setting.
+
+### Anonymized responses
+
+Results carry `access_mode: "anonymized"`. SQL keeps its existing read-only checks. For
+example, `SELECT email, amount FROM sales` can return
+`{"email":"user1@example.invalid","amount":"[INT_1]"}`. The placeholders preserve
+repetition within a column and response. Nulls remain null. Aggregates are masked too.
+Never use these values as real inputs or compare them across requests.
+
+Master Form samples and file previews follow the same convention. File headers become
+positional column names. Use `list_storage` item paths as supplied for subsequent listings,
+previews and constant graph `path` inputs. Valkey stores the token-scoped mappings for
+30 minutes. Graphs save the resolved path. File sizes and common extensions remain visible.
+
+Graph reads hide constants and expressions. Omit hidden inputs from updates to preserve them.
+Task logs expose timestamp, level, event category and task diagnostics. Raw messages,
+tracebacks, free-form error details and comments are withheld. Published agent skills,
+node contracts, technical names and identifiers are visible. Keep private data out of them.
+
+Masking protects ordinary MCP responses. SQL filters can still reveal facts through row
+counts, nulls and equality patterns. Python, extensions and writers can process or send
+real data outside MCP. Use strict mode for agents that should lack those capabilities.
+
+### Strict access
+
+Protected results carry `schema_only: true`. The standard tool descriptions below describe
+standard access. In strict mode the following limits apply.
+
+- Project, connection, table, column and Master Form names and technical identifiers remain
+  visible. Treat names as public metadata. Never put personal data in them.
+- `get_database_table` and `get_master_form` return one `synthetic_example` built only from
+  types. An unknown type yields null. The example makes no claim about real values, uniqueness,
+  row counts or relationships. Passing `sample_rows=0` omits the form example.
+- Graph reads retain topology, accessible connection references and concurrency tokens.
+  Leave inputs marked `redacted` out of a patch to preserve their values. Project variables,
+  comments, connection settings, task messages and detailed error text are withheld.
+- Use `search_nodes` and `get_node_definition` for the supported built-ins. The agent can create
+  projects and validate and save graphs within the token's scope. Both the original and the
+  proposed graph must use approved nodes and no expressions. Saves skip automatic metadata
+  inference. Existing schedules and other users can still run saved projects independently.
+- `run_project` executes the approved graph or a target and its upstream dependencies on
+  real data inside DVT. Connection permissions still apply. Code, extensions, expressions,
+  runtime variable overrides and external writers are blocked. Use fixed source identifiers
+  and connect a DB reader to its connection node. A run can consume resources
+  and populate DVT caches. Its status can reveal whether an operation succeeded on real data.
+- Poll `wait_task` to a terminal state. On error, `wait_task` and `get_task` return a known
+  termination reason or a `diagnostic` with a fixed code and hint. For node failures recorded
+  by an updated MCP worker it also identifies the failing approved node by ID and type.
+  Check its definition and upstream schema, patch only the affected inputs and retry.
+  Older tasks and failures without node attribution get a generic hint.
+- Other operations, including live SQL, storage, skills, logs, scheduling, DDL and extension
+  management, return `SCHEMA_ONLY`.
+
+This boundary covers the Gateway MCP endpoint. Data pasted into a chat, other tools and
+previously returned results are outside its scope.
+
 ## Tool results and errors
 
 Every tool returns exactly one text content holding compact JSON (no indentation, non-ASCII

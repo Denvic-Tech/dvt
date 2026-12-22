@@ -3,6 +3,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src import enums
+from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
 
 from ..domain import SettingsModel, SettingsRegistry, TypedAppSettings, setting
 
@@ -122,6 +123,17 @@ class AIMCPSettings(SettingsModel):
         default=False,
         description="Lets AI agents work with projects and data through MCP tokens",
         setup_label="MCP server for AI agents",
+        superadmin_only=True,
+    )
+    access_mode: MCPAccessMode = setting(
+        section="ai",
+        default=MCPAccessMode.ANONYMIZED,
+        description=(
+            "strict: approved tools only. anonymized: all authorized tools with masked results. "
+            "SQL, code and external writes run on real data. full: original results. "
+            "Token restrictions still apply."
+        ),
+        setup_label="MCP access mode",
         superadmin_only=True,
     )
     skills_fetch_enabled: bool = setting(

@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from services.gateway.deps import get_node_documentation_repository
 
 from src.enums import ExtensionDepsStatus
+from src.modules.ai_mcp_access.domain.schema_only import DESIGN_NODES
 from src.modules.extension_management.infra.db_models import ExtensionRecord
 from src.modules.node_documentation.domain.exceptions import (
     NodeDocumentationNotFound,
@@ -124,6 +125,7 @@ async def search_nodes(
     output_type: str | None = None,
     limit: int = 50,
     locale: str = "en",
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     _ = principal  # Authentication is enforced by the dispatcher; the catalog is instance-wide.
     definitions = await _available_definitions(session, locale)
@@ -131,6 +133,8 @@ async def search_nodes(
     required_tags = {tag.lower() for tag in tags or []}
     scored: list[tuple[int, str, Any]] = []
     for name, definition in definitions.items():
+        if schema_only and (name not in DESIGN_NODES or definition.extension_name):
+            continue
         if category and definition.category.lower() != category.lower():
             continue
         definition_tags = {tag.lower() for tag in definition.tags}

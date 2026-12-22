@@ -60,6 +60,10 @@ from src.modules.task_execution.domain.types import (
 )
 from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.modules.task_execution.facade import build_task_execution_facade
+from src.modules.task_execution.infra.mappers import (
+    termination_detail_from_json,
+    termination_detail_to_json,
+)
 from src.schemas.internal import TaskInternal
 
 import config
@@ -807,6 +811,7 @@ class ExecutionSupervisor:
                 outcome_kind,
                 message=_text_or_none(record.get("message")),
                 reason=_text_or_none(record.get("reason")),
+                detail=termination_detail_from_json(record.get("detail")),
             ),
             payload=payload,
         )
@@ -1093,6 +1098,7 @@ def report_intent(task_id: str, outcome: TaskOutcome) -> bool:
             outcome=outcome.kind,
             message=outcome.message,
             reason=outcome.reason,
+            detail=termination_detail_to_json(outcome.detail) if outcome.detail else None,
         )
     except Exception:
         _write_stderr(f"cannot hand over the final state:\n{traceback.format_exc()}")

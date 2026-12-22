@@ -21,6 +21,7 @@ from services.task_worker.deps.pipeline_callbacks import (
 from src.crud import project as project_crud
 from src.modules.task_execution.domain.policies import terminal_status_for_termination_reason
 from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskTerminationReason
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 OUTCOME_SUCCESS = "success"
@@ -47,6 +48,7 @@ class TaskOutcome:
     kind: str
     message: str | None = None
     reason: str | None = None
+    detail: TerminationDetail | None = None
 
 
 class FinalWrite(StrEnum):
@@ -148,7 +150,8 @@ class _OutcomeWriter:
         return written
 
     async def _error(self, message: str | None) -> FinalWrite:
-        if not await self._finalize(TaskExecutionStatus.ERROR, message=message):
+        fields = {"termination_detail": self._outcome.detail} if self._outcome.detail else {}
+        if not await self._finalize(TaskExecutionStatus.ERROR, message=message, **fields):
             return FinalWrite.NOT_WRITABLE
         await self._emit(TaskExecutionStatus.ERROR, message)
         return FinalWrite.WRITTEN
@@ -159,7 +162,7 @@ class _OutcomeWriter:
         await self._emit(TaskExecutionStatus.CANCELLED)
         return FinalWrite.WRITTEN
 
-    async def _finalize(self, status: TaskExecutionStatus, **fields: str | None) -> bool:
+    async def _finalize(self, status: TaskExecutionStatus, **fields: str | TerminationDetail | None) -> bool:
         if await self._execution.finalize_task.execute(
             task_id=self._task_id,
             worker_id=self._deps.worker_id,

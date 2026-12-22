@@ -47,6 +47,7 @@ class MCPAccessScope:
     db_connections: ResourceScope
     schema_version: int = MCP_SCOPE_SCHEMA_VERSION
     purpose: str = "mcp"
+    schema_only: bool = False
 
     def __post_init__(self) -> None:
         if self.schema_version != MCP_SCOPE_SCHEMA_VERSION:
@@ -55,6 +56,8 @@ class MCPAccessScope:
             )
         if self.purpose != "mcp":
             raise InvalidAccessScopeError("MCP access scope purpose must be 'mcp'.")
+        if not isinstance(self.schema_only, bool):
+            raise InvalidAccessScopeError("schema_only must be a boolean.")
 
     def allows_project(self, project_id: str) -> bool:
         return self.projects.allows(project_id)
@@ -66,6 +69,7 @@ class MCPAccessScope:
         return {
             "schema_version": self.schema_version,
             "purpose": self.purpose,
+            **({"schema_only": True} if self.schema_only else {}),
             "projects": self.projects.to_mapping(),
             "db_connections": self.db_connections.to_mapping(),
         }
@@ -83,6 +87,7 @@ class MCPAccessScope:
         return cls(
             schema_version=int(payload.get("schema_version", 0)),
             purpose=str(payload.get("purpose", "")),
+            schema_only=payload.get("schema_only", False),
             projects=ResourceScope.from_mapping(projects, field_name="projects"),
             db_connections=ResourceScope.from_mapping(
                 db_connections,
