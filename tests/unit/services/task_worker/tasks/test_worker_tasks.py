@@ -9,7 +9,7 @@ from services.task_worker import final_write, supervisor
 from services.task_worker.tasks import worker_tasks
 
 from src import enums
-from src.modules.task_execution.domain.types import TaskTerminationReason
+from src.modules.task_execution.domain.types import TaskSource, TaskTerminationReason
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 
@@ -74,6 +74,7 @@ def _task(mode=PipelineExecutionMode.METADATA_ONLY, *, changed_node_ids=None, gr
         task_id="t1",
         project_id="p1",
         send_ws_messages=False,
+        source=TaskSource.API,
         mode=mode,
         changed_node_ids=changed_node_ids,
         graph_revision=graph_revision,
@@ -201,6 +202,25 @@ def test_processor_unsuccessful_finalizes_error(monkeypatch):
     assert facade.finalize_task.calls[-1]["status"] == "ERROR"
     assert facade.finalize_task.calls[-1]["message"] == "node failed"
     final_write.on_task_error.assert_awaited_once()
+
+
+def test_mcp_failure_records_location_separately_from_raw_error(monkeypatch):
+    task = _task(PipelineExecutionMode.FULL)
+    task.source = TaskSource.MCP
+    task.pipeline = {"cast": SimpleNamespace(name="DataFrameCastColumnType")}
+    processor = _Processor(SimpleNamespace(
+        success=False, error_message="private", failed_node_id="cast", error_code="MISSING_KEY"
+    ))
+    facade = _facade()
+    _install_common(monkeypatch, facade=facade, processor=processor, task=task)
+
+    worker_tasks.handle_task({})
+
+    detail = facade.finalize_task.calls[-1]["termination_detail"]
+    assert (detail.node_id, detail.node_type, detail.error_code) == (
+        "cast", "DataFrameCastColumnType", "MISSING_KEY"
+    )
+    assert "private" not in repr(detail)
 
 
 def test_processor_exception_finalizes_error(monkeypatch):

@@ -33,6 +33,7 @@ class TaskExecutionRepository(Protocol):
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
         memory_peak_bytes: int | None = None,
+        termination_detail: TerminationDetail | None = None,
     ) -> bool: ...
 
     async def finalize_reconciled(

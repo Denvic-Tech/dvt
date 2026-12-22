@@ -1,5 +1,6 @@
 from ...domain.repositories import TaskExecutionRepository
 from ...domain.types import TaskExecutionStatus, TaskTerminationReason
+from ...domain.value_objects import TerminationDetail
 
 
 class FinalizeTaskUseCase:
@@ -15,6 +16,7 @@ class FinalizeTaskUseCase:
         message: str | None = None,
         termination_reason: TaskTerminationReason | str | None = None,
         memory_peak_bytes: int | None = None,
+        termination_detail: TerminationDetail | None = None,
     ) -> bool:
         return await self._repository.finalize(
             task_id=task_id,
@@ -23,4 +25,5 @@ class FinalizeTaskUseCase:
             message=message,
             termination_reason=termination_reason,
             memory_peak_bytes=memory_peak_bytes,
+            termination_detail=termination_detail,
         )

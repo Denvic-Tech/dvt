@@ -37,6 +37,50 @@ A tool call is limited to 58 seconds. After that the agent gets `GATEWAY_TIMEOUT
 keeps running in the Gateway to its commit or rollback; Gateway shutdown cancels the calls still
 running.
 
+## Schema-only access
+
+The superadmin setting `ai_mcp.schema_only` defaults to **true**, including on upgrade.
+It applies to all MCP tokens on each tool call. Use the settings screen or
+`POST /api/app-settings/ai_mcp.schema_only` with the JSON boolean `false` to restore standard
+access for tokens without a personal restriction. This can expose live rows and allow
+unrestricted execution. Review existing tokens before disabling the setting.
+
+Set `access_scope.schema_only` to `true` when issuing a token, creating an agent connect code,
+or restricting an existing token. The restriction persists across resource scope edits.
+Issue a new token to restore standard access. The token response describes its own restriction.
+The installation setting always takes precedence when enabled. No data migration is needed.
+
+Protected results carry `schema_only: true`. The standard tool descriptions below describe
+unrestricted access. In protected mode the following limits apply.
+
+- Project, connection, table, column and Master Form names and technical identifiers remain
+  visible. Treat names as public metadata. Never put personal data in them.
+- `get_database_table` and `get_master_form` return one `synthetic_example` built only from
+  types. An unknown type yields null. The example makes no claim about real values, uniqueness,
+  row counts or relationships. Passing `sample_rows=0` omits the form example.
+- Graph reads retain topology, accessible connection references and concurrency tokens.
+  Leave inputs marked `redacted` out of a patch to preserve their values. Project variables,
+  comments, connection settings, task messages and detailed error text are withheld.
+- Use `search_nodes` and `get_node_definition` for the supported built-ins. The agent can create
+  projects and validate and save graphs within the token's scope. Both the original and the
+  proposed graph must use approved nodes and no expressions. Saves skip automatic metadata
+  inference. Existing schedules and other users can still run saved projects independently.
+- `run_project` executes the approved graph or a target and its upstream dependencies on
+  real data inside DVT. Connection permissions still apply. Code, extensions, expressions,
+  runtime variable overrides and external writers are blocked. Use fixed source identifiers
+  and connect a DB reader to its connection node. A run can consume resources
+  and populate DVT caches. Its status can reveal whether an operation succeeded on real data.
+- Poll `wait_task` to a terminal state. On error, `wait_task` and `get_task` return a known
+  termination reason or a `diagnostic` with a fixed code and hint. For node failures recorded
+  by an updated MCP worker it also identifies the failing approved node by ID and type.
+  Check its definition and upstream schema, patch only the affected inputs and retry.
+  Older tasks and failures without node attribution get a generic hint.
+- Other operations, including live SQL, storage, skills, logs, scheduling, DDL and extension
+  management, return `SCHEMA_ONLY`.
+
+This boundary covers the Gateway MCP endpoint. Data pasted into a chat, other tools and
+previously returned results are outside its scope.
+
 ## Tool results and errors
 
 Every tool returns exactly one text content holding compact JSON (no indentation, non-ASCII

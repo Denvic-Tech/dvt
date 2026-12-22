@@ -39,7 +39,12 @@ from src.modules.app_settings.public import helpers as app_settings_helpers
 from src.modules.extension_management.infra.dependency_manager import (
     ExtensionDependencyManager,
 )
-from src.modules.task_execution.domain.types import TaskTerminationReason
+from src.modules.task_execution.domain.types import (
+    TaskSource,
+    TaskTerminationReason,
+    TerminationMechanism,
+)
+from src.modules.task_execution.domain.value_objects import TerminationDetail
 from src.modules.task_execution.facade import build_task_execution_facade
 from src.modules.task_execution.infra.admission import task_admission_state
 from src.node_dsl import ExecutionSettings
@@ -297,9 +302,18 @@ def _handle_task_payload(task: TaskInternal) -> None:
             elif result.success:
                 outcome = TaskOutcome(OUTCOME_SUCCESS)
             else:
+                detail = None
+                if task.source == TaskSource.MCP and result.failed_node_id in task.pipeline:
+                    detail = TerminationDetail(
+                        mechanism=TerminationMechanism.NODE_ERROR,
+                        node_id=result.failed_node_id,
+                        node_type=task.pipeline[result.failed_node_id].name,
+                        error_code=result.error_code,
+                    )
                 outcome = TaskOutcome(
                     OUTCOME_ERROR,
                     message=result.error_message or "Task processing finished unsuccessfully",
+                    detail=detail,
                 )
         except Exception as exc:
             _persist(TaskOutcome(OUTCOME_CRASHED, message=str(exc)))

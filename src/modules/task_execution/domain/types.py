@@ -35,6 +35,7 @@ class TerminationMechanism(StrEnum):
     """What ended an execution, as recorded in its termination detail."""
 
     KERNEL = "kernel"
+    NODE_ERROR = "node_error"
 
 
 class TerminationScope(StrEnum):

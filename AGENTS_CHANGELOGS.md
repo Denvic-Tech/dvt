@@ -4051,3 +4051,9 @@
 
 ### 2026-12-21 01:12:07
 - Added eight superadmin MCP tools for extension discovery, marketplace installs and updates, chunked .dvtx preview and installation, enablement and removal with optional data erasure. Documented the workflow and tested scope checks, audit redaction and package lifecycle.
+
+### 2026-12-22 04:49:18
+- Добавлен включённый по умолчанию режим MCP «только схема» с ограничением на уровне токена, синтетическими примерами и проверкой графа. Закрыта передача исходных значений и запуск задач через защищённый MCP. Добавлены документация и тесты.
+
+### 2026-12-22 09:59:10
+- Enable schema-only MCP runs using the checked graph and scoped connections. Return structured node diagnostics without exposing worker messages or rows. Verify failure, graph repair and successful reruns on local DVT 1.25.0.

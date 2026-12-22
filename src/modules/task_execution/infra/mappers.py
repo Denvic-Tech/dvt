@@ -2,7 +2,7 @@ from src.pipeline.execution_mode import PipelineExecutionMode
 from src.schemas.internal import TaskInternal
 
 from ..domain.entities import TaskExecution
-from ..domain.types import TaskExecutionStatus, TaskSource
+from ..domain.types import TaskExecutionStatus, TaskSource, TerminationMechanism
 from ..domain.value_objects import TerminationDetail
 
 
@@ -23,6 +23,13 @@ def task_internal_to_execution(task: TaskInternal) -> TaskExecution:
 
 
 def termination_detail_to_json(detail: TerminationDetail) -> dict[str, object]:
+    if detail.mechanism == TerminationMechanism.NODE_ERROR:
+        return {
+            "mechanism": str(detail.mechanism),
+            "node_id": detail.node_id,
+            "node_type": detail.node_type,
+            "error_code": detail.error_code,
+        }
     return {
         "mechanism": str(detail.mechanism),
         "scope": str(detail.scope) if detail.scope is not None else None,
@@ -44,6 +51,9 @@ def termination_detail_from_json(value: object) -> TerminationDetail | None:
         scope=scope if isinstance(scope, str) else None,
         memory_bytes=_optional_int(value.get("memory_bytes")),
         memory_limit_bytes=_optional_int(value.get("memory_limit_bytes")),
+        node_id=value.get("node_id") if isinstance(value.get("node_id"), str) else None,
+        node_type=value.get("node_type") if isinstance(value.get("node_type"), str) else None,
+        error_code=value.get("error_code") if isinstance(value.get("error_code"), str) else None,
     )
 
 

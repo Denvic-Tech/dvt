@@ -38,7 +38,9 @@ PRINCIPAL = SimpleNamespace(
     user=SimpleNamespace(id="user-1"),
     token=SimpleNamespace(
         id="token-1",
-        access_scope=SimpleNamespace(to_mapping=lambda: {"projects": {"mode": "all"}}),
+        access_scope=SimpleNamespace(
+            to_mapping=lambda: {"projects": {"mode": "all"}}, schema_only=False,
+        ),
     ),
 )
 
@@ -61,6 +63,10 @@ def gateway(monkeypatch):
         yield orchestrator
 
     monkeypatch.setattr(calls, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(
+        calls.ai_mcp_deps, "read_ai_mcp_settings",
+        AsyncMock(return_value=SimpleNamespace(schema_only=False)),
+    )
     monkeypatch.setattr(calls, "authenticate_mcp_token", AsyncMock(return_value=PRINCIPAL))
     monkeypatch.setattr(calls, "get_redis_bytes", redis_provider)
     monkeypatch.setattr(calls, "get_orchestrator_client", orchestrator_provider)
@@ -206,7 +212,7 @@ async def test_time_limit_reports_timeout_and_the_call_runs_to_its_end(monkeypat
     monkeypatch.setattr(calls, "TOOL_CALL_TIMEOUT_SEC", 0.01)
     release, finished = asyncio.Event(), asyncio.Event()
 
-    async def slow_call(*args):
+    async def slow_call(*args, schema_only):
         await release.wait()
         finished.set()
         return ToolResultSchema(result={"saved": True})
@@ -228,7 +234,7 @@ async def test_time_limit_reports_timeout_and_the_call_runs_to_its_end(monkeypat
 async def test_cancelled_caller_leaves_the_call_running(gateway, monkeypatch):
     started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def slow_call(*args):
+    async def slow_call(*args, schema_only):
         started.set()
         await release.wait()
         finished.set()
@@ -249,7 +255,7 @@ async def test_cancelled_caller_leaves_the_call_running(gateway, monkeypatch):
 async def test_close_cancels_a_running_call(gateway, monkeypatch):
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def endless_call(*args):
+    async def endless_call(*args, schema_only):
         started.set()
         try:
             await asyncio.Event().wait()

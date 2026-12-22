@@ -42,12 +42,17 @@ from .models import (
 INSTRUCTIONS = """
 You work with DVT visual ETL projects. Rules, most important first.
 
+With schema_only=true or SCHEMA_ONLY use search_nodes, schemas and run_project without
+runtime overrides. On ERROR use wait_task.diagnostic instead of logs. Patch only the inputs
+that need fixing. Never save synthetic examples or redaction markers. Skip skills, SQL,
+files and external writes.
+
 Projects: if the user's intent does not clearly identify an existing project or a new one, ask
 before changing anything; explicit intent needs no repeat confirmation. Never substitute a similar
 existing project for a requested new one. Names are only for discovery: if several projects
 match, present the candidates instead of guessing. Use project_id for every mutation and run.
 
-Skills: before the first change (graph, schedule, DDL) or project run in a session, load the skill
+Outside schema-only mode, before the first change or project run in a session, load the skill
 dvt-mcp-projects with get_skill, then load the reference documents its routing table names for
 the task at hand. list_skills shows every skill on this instance. Read-only lookups do not need
 it. If the skill is not available, continue with these instructions and the tool descriptions.
@@ -63,8 +68,8 @@ for new and {id} for existing nodes.
 4. Call apply_graph_changes with the current tokens. Apply runs the full validation atomically
 before saving, so validate_graph_changes first is optional: use it to preview warnings and
 layout, or with an empty patch to check whether the existing graph validates.
-5. Run with run_project and call wait_task until terminal is true. On ERROR read get_task_logs,
-fix the graph, apply, run and wait again. Never claim success before status SUCCESS.
+5. Run with run_project and call wait_task until terminal is true. On ERROR use diagnostic or,
+if allowed, get_task_logs. Fix, apply and rerun. Never claim success before status SUCCESS.
 
 Node choice: prefer specialized low-code source, transform and sink nodes over generic code
 nodes, with meaningful display names and comments. Never add or switch to a deprecated node
@@ -1389,8 +1394,9 @@ async def run_project(
     Every connection the run uses must be accessible to this token; dynamic or unresolved
     connection inputs fail with SCOPE_DENIED, unknown target nodes with
     GRAPH_VALIDATION_FAILED. Returns task_id and status QUEUED. Then call wait_task until
-    terminal is true; on ERROR read get_task_logs. A newer MCP, UI, API or scheduler run of the
-    same project cancels an older one not yet started (CANCELLED, SUPERSEDED_BY_NEWER_EXECUTION).
+    terminal is true. On ERROR use diagnostic in schema-only mode or get_task_logs otherwise.
+    A newer MCP, UI, API or scheduler run of the same project cancels an older one not yet
+    started (CANCELLED, SUPERSEDED_BY_NEWER_EXECUTION).
     """
     return await _call("run_project", locals())
 
@@ -1398,6 +1404,9 @@ async def run_project(
 @mcp.tool(annotations=READ_CLOSED)
 async def get_task(project_id: ProjectId, task_id: TaskId) -> CallToolResult:
     """Get the current lifecycle state of an accessible project task.
+
+    In schema-only mode use diagnostic.code, hint and the available node_id and node_type
+    to fix a failure without accessing raw messages or logs.
 
     Includes status, `terminal`, timestamps, message, termination reason and detail, and the
     worker memory peak. termination_reason: USER_STOP or USER_HARD_STOP (CANCELLED by a user),

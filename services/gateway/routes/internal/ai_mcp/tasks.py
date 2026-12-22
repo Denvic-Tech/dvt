@@ -12,11 +12,13 @@ from services.gateway.routes.impl import task as task_impl
 
 from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.crud import graph as graph_crud
+from src.infra.task import ExecutionGraph
 from src.models import LogRecord
 from src.modules.task_execution.domain.types import (
     TERMINAL_STATUSES,
     TaskExecutionStatus,
     TaskSource,
+    TerminationMechanism,
 )
 from src.modules.task_execution.infra.http_termination_detail import (
     TaskTerminationDetailSchema,
@@ -28,12 +30,28 @@ from src.utils.access_control import get_access_scope
 
 from .access import get_accessible_connection, get_accessible_project
 from .auth import MCPPrincipal
+from .context import _available_definitions
 from .errors import AIMCPHTTPError, denied
 from .graph import analyze_graph_connection_dependencies
+from .privacy import check_node, check_source_link
 from .redaction import redact_log_message
 
 
-def _task_payload(task) -> dict[str, Any]:
+def _task_payload(task, *, schema_only: bool = False) -> dict[str, Any]:
+    if schema_only:
+        payload = {
+            "task_id": task.task_id,
+            "project_id": task.project_id,
+            "status": task.status.value,
+            "terminal": task.status in TERMINAL_STATUSES,
+            "termination_reason": task.termination_reason,
+        }
+        detail = task.termination_detail
+        if detail and detail.mechanism == TerminationMechanism.NODE_ERROR:
+            payload.update(
+                node_id=detail.node_id, node_type=detail.node_type, error_code=detail.error_code
+            )
+        return payload
     return {
         "task_id": task.task_id,
         "project_id": task.project_id,
@@ -84,12 +102,24 @@ async def _check_execution_connections(
     principal: MCPPrincipal,
     project_id: str,
     target_node_ids: list[str] | None,
-) -> None:
-    nodes, _, _ = await graph_crud.get_graph_by(
+    schema_only: bool = False,
+) -> ExecutionGraph:
+    scope = get_access_scope(principal.user)
+    nodes, edges, _ = await graph_crud.get_graph_by(
         session=session,
+        organization_id=scope.organization_id,
+        owner_user_id=scope.owner_user_id,
         project_id=project_id,
         target_nodes=target_node_ids,
     )
+    if schema_only:
+        definitions = await _available_definitions(session, "en")
+        for node in nodes:
+            check_node(node.name, node.input_values or {}, definitions)
+        node_types = {node.ui_id: node.name for node in nodes}
+        for edge in edges:
+            port = (edge.target_handle or "").replace("input-", "")
+            check_source_link(node_types[edge.target], port)
     if target_node_ids:
         actual_ids = {node.ui_id for node in nodes}
         missing = sorted(set(target_node_ids) - actual_ids)
@@ -113,6 +143,7 @@ async def _check_execution_connections(
         )
     for connection_id in sorted(connection_ids):
         await get_accessible_connection(principal, connection_id)
+    return nodes, edges
 
 
 async def run_project(
@@ -123,14 +154,18 @@ async def run_project(
     target_node_ids: list[str] | None = None,
     runtime_variables: dict[str, Any] | None = None,
     force_exec: bool = False,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
+    if schema_only and runtime_variables:
+        raise AIMCPHTTPError(403, "SCHEMA_ONLY", "Runtime overrides are disabled.")
     project = await get_accessible_project(session, principal, project_id)
     target_node_ids = list(dict.fromkeys(target_node_ids or [])) or None
-    await _check_execution_connections(
+    checked_graph = await _check_execution_connections(
         session=session,
         principal=principal,
         project_id=project_id,
         target_node_ids=target_node_ids,
+        schema_only=schema_only,
     )
     try:
         variables = (
@@ -157,12 +192,13 @@ async def run_project(
         force_exec=force_exec,
         source=TaskSource.MCP,
         variables=variables,
+        checked_graph=checked_graph,
     )
     return {"task_id": response.task_id, "status": TaskExecutionStatus.QUEUED.value}
 
 
 async def get_task(
-    *, session, principal: MCPPrincipal, project_id: str, task_id: str
+    *, session, principal: MCPPrincipal, project_id: str, task_id: str, schema_only: bool = False
 ) -> dict[str, Any]:
     return _task_payload(
         await _get_task(
@@ -170,7 +206,8 @@ async def get_task(
             principal=principal,
             project_id=project_id,
             task_id=task_id,
-        )
+        ),
+        schema_only=schema_only,
     )
 
 
@@ -181,6 +218,7 @@ async def wait_task(
     project_id: str,
     task_id: str,
     timeout_sec: float = 20,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     timeout_sec = max(0.0, min(float(timeout_sec), 50.0))
     deadline = asyncio.get_running_loop().time() + timeout_sec
@@ -192,7 +230,7 @@ async def wait_task(
             task_id=task_id,
         )
         if task.status in TERMINAL_STATUSES or asyncio.get_running_loop().time() >= deadline:
-            return _task_payload(task)
+            return _task_payload(task, schema_only=schema_only)
         await asyncio.sleep(min(0.5, max(0.0, deadline - asyncio.get_running_loop().time())))
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import uuid4
 
@@ -32,8 +32,10 @@ from src.modules.app_settings.infra.db_models import AppSettingChangeRecord, App
 from src.modules.app_settings.public import helpers as settings_helpers
 from src.modules.pipeline_graph.infra.db_models import GraphEdgeRecord, GraphNodeRecord
 from src.modules.project.infra.db_models import ProjectRecord
+from src.modules.task_execution.domain.types import TaskExecutionStatus, TaskSource
 from src.modules.task_execution.infra.db_models import TaskRecord
 from src.modules.user.infra.db_models import UserRecord
+from src.pipeline.execution_mode import PipelineExecutionMode
 
 import config
 
@@ -47,6 +49,7 @@ pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio(loop_scope="sessi
 
 BASE_URL = "http://localhost:8000"
 SWITCH = "ai_mcp.enabled"
+SCHEMA_ONLY = "ai_mcp.schema_only"
 MARKER = "mcp-endpoint-integration-test"
 INITIALIZE = {
     "protocolVersion": LATEST_HANDSHAKE_VERSION,
@@ -79,12 +82,13 @@ async def sessions(monkeypatch: pytest.MonkeyPatch, test_db_async_engine):
         async with factory.begin() as cleanup:
             await cleanup.execute(
                 sa.delete(AppSettingValueRecord).where(
-                    AppSettingValueRecord.key == SWITCH, AppSettingValueRecord.updated_by == MARKER
+                    AppSettingValueRecord.key.in_([SWITCH, SCHEMA_ONLY]),
+                    AppSettingValueRecord.updated_by == MARKER,
                 )
             )
             await cleanup.execute(
                 sa.delete(AppSettingChangeRecord).where(
-                    AppSettingChangeRecord.key == SWITCH,
+                    AppSettingChangeRecord.key.in_([SWITCH, SCHEMA_ONLY]),
                     AppSettingChangeRecord.changed_by == MARKER,
                 )
             )
@@ -169,11 +173,13 @@ async def set_switch(sessions, enabled: bool) -> None:
     await settings_helpers.invalidate_settings_cache()
 
 
-async def issue_token(sessions, user_id: str, *, expires_at: int | None = None) -> str:
+async def issue_token(
+    sessions, user_id: str, *, expires_at: int | None = None, scope: MCPAccessScope = FULL_SCOPE,
+) -> str:
     async with sessions() as session:
         repository = SQLAlchemyMCPTokenRepository(session)
         created = await CreateMCPToken(repository).execute(
-            user_id=user_id, name="integration", access_scope=FULL_SCOPE, expires_at=expires_at
+            user_id=user_id, name="integration", access_scope=scope, expires_at=expires_at
         )
         await session.commit()
     return created.raw_token
@@ -282,6 +288,72 @@ async def test_create_project_is_committed(mcp, sessions, owner):
         record = await session.get(ProjectRecord, project["id"])
     assert record is not None
     assert (record.name, record.user_id) == ("MCP endpoint project", owner)
+
+
+async def test_schema_only_protects_existing_tokens_and_survives_relaxing_policy(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+    restricted = await issue_token(sessions, owner, scope=replace(FULL_SCOPE, schema_only=True))
+    _, project = await call_tool(mcp.client, token, "create_project", {"name": "Design"})
+    assert project["schema_only"] is True
+    args = {"project_id": project["id"]}
+    _, graph = await call_tool(mcp.client, token, "get_project_graph", args)
+    error, saved = await call_tool(mcp.client, token, "apply_graph_changes", {
+        **args,
+        "expected_graph_revision": graph["graph_revision"],
+        "expected_graph_etag": graph["graph_etag"],
+        "patch": {"add_nodes": [
+            {"ref": "source", "node_type": "JsonToDataFrame", "comment": "private-comment",
+             "inputs": {"json": {"kind": "constant", "value": [{"n": "private-row"}]}}},
+            {"ref": "sink", "node_type": "DataFrameToJson"},
+        ], "add_connections": [{
+            "source": {"ref": "source"}, "source_output": "output",
+            "target": {"ref": "sink"}, "target_input": "df",
+        }]},
+    })
+    assert not error, saved
+    assert "private-" not in json.dumps(saved)
+    async with sessions() as session:
+        assert await session.scalar(
+            sa.select(sa.func.count()).select_from(TaskRecord).where(TaskRecord.user_id == owner)
+        ) == 0
+    for name, params in [
+        ("run_project", {**args, "runtime_variables": {"x": {"type": "STRING", "value": "a"}}}),
+        ("get_task_logs", {**args, "task_id": "unavailable"}),
+        ("query_database_readonly", {"connection_id": "unavailable", "sql": "SELECT 1"}),
+    ]:
+        error, failure = await call_tool(mcp.client, token, name, params)
+        assert error and failure["error"]["code"] == "SCHEMA_ONLY"
+    async with sessions.begin() as session:
+        await settings_helpers.set_setting_value(SCHEMA_ONLY, False, session=session, changed_by=MARKER)
+    await settings_helpers.invalidate_settings_cache()
+    _, full = await call_tool(mcp.client, token, "get_project_graph", args)
+    assert "private-row" in json.dumps(full) and "private-comment" in json.dumps(full)
+    _, limited = await call_tool(mcp.client, restricted, "get_project_graph", args)
+    assert limited["graph_etag"] == full["graph_etag"]
+    assert len(limited["nodes"]) == 2 and len(limited["connections"]) == 1
+    assert "private-" not in json.dumps(limited)
+
+    task_id = str(uuid4())
+    node_id = saved["node_ids_by_ref"]["source"]
+    async with sessions.begin() as session:
+        user = await session.get(UserRecord, owner)
+        session.add(TaskRecord(
+            task_id=task_id, project_id=project["id"], user_id=owner,
+            organization_id=user.organization_id, mode=PipelineExecutionMode.FULL,
+            source=TaskSource.MCP, status=TaskExecutionStatus.ERROR,
+            message="invalid private-row",
+            termination_detail={
+                "mechanism": "node_error", "node_id": node_id, "node_type": "JsonToDataFrame",
+                "error_code": "INVALID_VALUE", "scope": "private-trace",
+            },
+        ))
+    for tool in ("wait_task", "get_task"):
+        error, state = await call_tool(mcp.client, restricted, tool, {**args, "task_id": task_id})
+        assert not error and state["terminal"] and state["status"] == "ERROR"
+        assert state["diagnostic"]["code"] == "INVALID_VALUE"
+        assert state["diagnostic"]["node_id"] == node_id
+        assert "private-" not in json.dumps(state)
 
 
 async def test_failed_graph_change_is_rolled_back_and_reports_its_code(mcp, sessions, owner):

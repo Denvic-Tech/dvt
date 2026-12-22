@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from services.gateway.deps import ai_mcp as ai_mcp_deps
 from services.gateway.deps.clients import get_orchestrator_client
 from services.gateway.deps.redis import get_redis_bytes
 from services.gateway.routes.internal.ai_mcp.auth import authenticate_mcp_token
@@ -164,6 +165,7 @@ class InProcessGateway:
         try:
             async with AsyncSessionLocal() as session:
                 principal = await authenticate_mcp_token(session, token)
+                settings = await ai_mcp_deps.read_ai_mcp_settings()
                 async with (
                     asynccontextmanager(get_redis_bytes)() as redis,
                     asynccontextmanager(get_orchestrator_client)() as orchestrator,
@@ -175,6 +177,7 @@ class InProcessGateway:
                         principal,
                         redis,
                         orchestrator,
+                        schema_only=settings.schema_only or principal.token.access_scope.schema_only,
                     )
                 return result.model_dump(mode="json", by_alias=True)["result"]
         except Exception as exc:

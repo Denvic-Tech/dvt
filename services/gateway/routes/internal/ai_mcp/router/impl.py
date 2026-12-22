@@ -12,6 +12,7 @@ from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.logger import logger
 
 from ..auth import MCPPrincipal
+from ..privacy import check_tool, protected_error, protected_result
 from ..schemas import ToolCallSchema, ToolResultSchema
 from .arguments import prepare_arguments
 from .failures import translate_failure
@@ -72,6 +73,8 @@ async def call_tool(
     redis: Redis,
     orchestrator: GrpcOrchestratorClient,
     correlation_id: str | None = None,
+    *,
+    schema_only: bool = False,
 ) -> ToolResultSchema:
     correlation_id = correlation_id or str(uuid4())
     started = time.monotonic()
@@ -82,6 +85,8 @@ async def call_tool(
     outcome = "success"
     result = None
     try:
+        if schema_only:
+            check_tool(tool_name)
         arguments = prepare_arguments(
             tool_name,
             tool,
@@ -91,7 +96,17 @@ async def call_tool(
             redis=redis,
             orchestrator=orchestrator,
         )
+        if schema_only:
+            if tool_name == "get_master_form":
+                arguments["sample_rows"] = 0
+            if tool_name in {
+                "search_nodes", "list_master_forms", "validate_graph_changes", "apply_graph_changes",
+                "run_project", "get_task", "wait_task",
+            }:
+                arguments["schema_only"] = True
         result = await tool.handler(**arguments)
+        if schema_only:
+            result = protected_result(tool_name, result, payload.arguments)
         if tool.should_commit(arguments):
             await session.commit()
         return ToolResultSchema(result=result)
@@ -101,6 +116,8 @@ async def call_tool(
         await session.rollback()
         if failure.log_message is not None:
             logger.error(failure.log_message, tool_name, correlation_id, type(exc).__name__)
+        if schema_only:
+            raise protected_error(failure.response) from None
         if failure.response is exc:
             raise
         raise failure.response from exc

@@ -60,6 +60,25 @@ def context(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("node_type", ["ExecutePython", "HTTPRequest", "ExecuteProject", "ExecuteSQL"])
+async def test_schema_only_rejects_code_and_side_effects(context, node_type):
+    session, principal, project = context
+    with pytest.raises(AIMCPHTTPError) as error:
+        await router.call_tool(
+            "apply_graph_changes",
+            ToolCallSchema(arguments={
+                "project_id": project.id,
+                "expected_graph_revision": 0,
+                "expected_graph_etag": compute_graph_etag([], [], []),
+                "patch": {"add_nodes": [{"node_type": node_type, "ref": "action"}]},
+            }),
+            session, principal, None, None, schema_only=True,
+        )
+    assert error.value.detail["code"] == "SCHEMA_ONLY"
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_validation_preview_and_materialization_have_identical_geometry(context):
     session, principal, project = context
     kwargs = {

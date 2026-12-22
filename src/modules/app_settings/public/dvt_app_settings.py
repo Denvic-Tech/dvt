@@ -124,6 +124,16 @@ class AIMCPSettings(SettingsModel):
         setup_label="MCP server for AI agents",
         superadmin_only=True,
     )
+    schema_only: bool = setting(
+        section="ai",
+        default=True,
+        description=(
+            "Hide rows and logs from MCP while allowing approved graphs to run on real data. "
+            "Names remain visible. Disabling this allows unrestricted tokens to read rows."
+        ),
+        setup_label="Restrict MCP to schemas and approved pipelines",
+        superadmin_only=True,
+    )
     skills_fetch_enabled: bool = setting(
         section="ai",
         default=True,

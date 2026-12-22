@@ -217,6 +217,7 @@ async def _process_graph_op_impl(
     session,
     *,
     source: TaskSource,
+    infer_metadata: bool = True,
 ):
     access_scope = get_access_scope(user)
     project_filters = [
@@ -478,7 +479,9 @@ async def _process_graph_op_impl(
 
     task_id = None
     affected_target_node_ids = None
-    should_infer_metadata = computational_graph_changed and bool(metadata_seed_node_ids)
+    should_infer_metadata = (
+        infer_metadata and computational_graph_changed and bool(metadata_seed_node_ids)
+    )
     if should_infer_metadata:
         graph_nodes, graph_edges, _ = await graph_crud.get_graph_by(
             session=session,
@@ -532,6 +535,7 @@ class ApplyGraphOperationsUseCase:
         user,
         session,
         source: TaskSource,
+        infer_metadata: bool = True,
     ) -> GraphOperationResponse:
         return await _process_graph_op_impl(
             project_id=project_id,
@@ -539,6 +543,7 @@ class ApplyGraphOperationsUseCase:
             user=user,
             session=session,
             source=source,
+            infer_metadata=infer_metadata,
         )
 
 

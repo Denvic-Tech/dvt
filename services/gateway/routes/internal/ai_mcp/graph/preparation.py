@@ -11,6 +11,7 @@ from src.modules.project.infra.db_models import ProjectRecord
 
 from ..auth import MCPPrincipal
 from ..context import _available_definitions
+from ..privacy import check_design_graph
 from .arrangement import arrange_graph
 from .connection_validation import existing_service_references
 from .diagnostics import Diagnostic, Diagnostics
@@ -37,8 +38,11 @@ async def prepare_patch(
     principal: MCPPrincipal,
     project: ProjectRecord,
     patch: GraphPatchSchema,
+    schema_only: bool = False,
 ) -> PreparedPatch:
     graph = snapshot.state.working_copy()
+    if schema_only:
+        check_design_graph(graph)
     references = resolve_patch(patch, set(graph.nodes), set(graph.edges))
     service_references = existing_service_references(snapshot.state, project.id)
     diagnostics = Diagnostics()
@@ -50,6 +54,8 @@ async def prepare_patch(
         graph.nodes[node_id].position = position
 
     definitions = await _available_definitions(session, "en")
+    if schema_only:
+        check_design_graph(graph, definitions)
     diagnostics = await validate_prepared_graph(
         graph,
         changes,

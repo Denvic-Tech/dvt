@@ -25,6 +25,9 @@ class UpdateMCPToken:
         token = await self._repository.get_for_user(token_id, user_id)
         if token is None:
             raise MCPTokenNotFoundError("MCP token not found.")
+        if update_access_scope and access_scope is not None and token.access_scope.schema_only:
+            # A client editing resource IDs must never unprotect an already issued secret.
+            access_scope = replace(access_scope, schema_only=True)
         updated = replace(
             token,
             name=(name.strip() if name else None) if update_name else token.name,
