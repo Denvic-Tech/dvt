@@ -20,6 +20,7 @@ from services.gateway.routes.internal.ai_mcp.schemas import ToolCallSchema
 
 from src.db.session import AsyncSessionLocal
 from src.logger import logger
+from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
 
 bearer_token_context: contextvars.ContextVar[str] = contextvars.ContextVar("dvt_mcp_token")
 
@@ -177,7 +178,10 @@ class InProcessGateway:
                         principal,
                         redis,
                         orchestrator,
-                        schema_only=settings.schema_only or principal.token.access_scope.schema_only,
+                        access_mode=(
+                            MCPAccessMode.STRICT if principal.token.access_scope.schema_only
+                            else settings.access_mode
+                        ),
                     )
                 return result.model_dump(mode="json", by_alias=True)["result"]
         except Exception as exc:

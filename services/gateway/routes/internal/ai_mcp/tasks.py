@@ -45,6 +45,10 @@ def _task_payload(task, *, schema_only: bool = False) -> dict[str, Any]:
             "status": task.status.value,
             "terminal": task.status in TERMINAL_STATUSES,
             "termination_reason": task.termination_reason,
+            "queued_at": task.queued_at.isoformat(),
+            "started_at": task.started_at.isoformat() if task.started_at else None,
+            "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+            "memory_peak_bytes": task.memory_peak_bytes,
         }
         detail = task.termination_detail
         if detail and detail.mechanism == TerminationMechanism.NODE_ERROR:
@@ -262,8 +266,9 @@ async def get_task_logs(
     cursor: str | None = None,
     limit: int = 100,
     level: str | None = None,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
-    await _get_task(
+    task = await _get_task(
         session=session,
         principal=principal,
         project_id=project_id,
@@ -282,6 +287,35 @@ async def get_task_logs(
                 sa.and_(LogRecord.created_at == created_at, LogRecord.id > log_id),
             )
         )
+    if schema_only:
+        # Do not even load log messages or tracebacks for a masked response.
+        statement = (
+            sa.select(
+                LogRecord.id, LogRecord.created_at, LogRecord.level,
+                LogRecord.module, LogRecord.function,
+            )
+            .where(*filters)
+            .order_by(LogRecord.created_at.asc(), LogRecord.id.asc())
+            .limit(limit + 1)
+        )
+        entries = (await session.execute(statement)).all()
+        page = entries[:limit]
+        return {
+            "task": _task_payload(task, schema_only=True),
+            "items": [
+                {
+                    "created_at": row.created_at.isoformat(),
+                    "level": row.level,
+                    "module": row.module,
+                    "function": row.function,
+                }
+                for row in page
+            ],
+            "next_cursor": (
+                _encode_log_cursor(page[-1].created_at, page[-1].id)
+                if len(entries) > limit else None
+            ),
+        }
     rows = list(
         (
             await session.execute(
@@ -323,6 +357,7 @@ async def cancel_task(
     orchestrator: GrpcOrchestratorClient,
     project_id: str,
     task_id: str,
+    schema_only: bool = False,
 ) -> dict[str, Any]:
     task = await _get_task(
         session=session,
@@ -331,6 +366,6 @@ async def cancel_task(
         task_id=task_id,
     )
     if task.status in TERMINAL_STATUSES:
-        return _task_payload(task)
+        return _task_payload(task, schema_only=schema_only)
     await orchestrator.cancel_task(task_id=task.task_id)
     return {"task_id": task.task_id, "status": "CANCEL_REQUESTED"}

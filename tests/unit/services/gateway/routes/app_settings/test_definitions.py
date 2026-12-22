@@ -67,7 +67,10 @@ async def test_get_app_setting_definitions_reports_superadmin_only(client):
     assert response.status_code == 200
     payload = {item["key"]: item for item in response.json()}
     assert payload["ai_mcp.enabled"]["superadmin_only"] is True
-    assert payload["ai_mcp.schema_only"]["superadmin_only"] is True
+    mode = payload["ai_mcp.access_mode"]
+    assert mode["superadmin_only"] is True
+    assert mode["default"] == "anonymized"
+    assert set(mode["value_type"]["enum"]) == {"strict", "anonymized", "full"}
     assert payload["ai_mcp.skills_fetch_enabled"]["superadmin_only"] is True
     assert payload["ai_mcp.skills_fetch_interval_sec"]["superadmin_only"] is True
     assert payload["dcc.url"]["superadmin_only"] is False

@@ -22,7 +22,7 @@ async def _call(name):
         principal,
         None,
         None,
-        schema_only=True,
+        access_mode="strict",
     )
 
 
@@ -150,7 +150,7 @@ def test_existing_expressions_and_extension_implementations_are_refused():
 )
 def test_unapproved_fields_are_private(name, private):
     result = protected_result(name, {**private, "future_field": "secret"}, {})
-    assert result == {"schema_only": True}
+    assert result == {"schema_only": True, "access_mode": "strict"}
 
 
 @pytest.mark.parametrize("name", ["get_task", "wait_task"])

@@ -522,7 +522,7 @@ async def _call_through_gateway(monkeypatch, error, tool="get_project_schedule",
     monkeypatch.setattr(calls, "authenticate_mcp_token", AsyncMock(return_value=principal))
     monkeypatch.setattr(
         calls.ai_mcp_deps, "read_ai_mcp_settings",
-        AsyncMock(return_value=SimpleNamespace(schema_only=False)),
+        AsyncMock(return_value=SimpleNamespace(access_mode="full")),
     )
     monkeypatch.setattr(calls, "get_redis_bytes", _fake_provider)
     monkeypatch.setattr(calls, "get_orchestrator_client", _fake_provider)

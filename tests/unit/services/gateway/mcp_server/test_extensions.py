@@ -74,7 +74,7 @@ def tools(monkeypatch, tmp_path, async_test_db_engine, principal):
     monkeypatch.setattr(calls, "AsyncSessionLocal", sessions)
     monkeypatch.setattr(
         calls.ai_mcp_deps, "read_ai_mcp_settings",
-        AsyncMock(return_value=SimpleNamespace(schema_only=False)),
+        AsyncMock(return_value=SimpleNamespace(access_mode="full")),
     )
     monkeypatch.setattr(calls, "authenticate_mcp_token", AsyncMock(return_value=principal))
     monkeypatch.setattr(calls, "get_redis_bytes", unused_dependency)

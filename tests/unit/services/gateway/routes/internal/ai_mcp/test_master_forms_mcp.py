@@ -131,7 +131,7 @@ async def test_protected_form_never_reads_samples_or_exposes_defaults(form_sessi
     async def call(name, **kwargs):
         response = await router.call_tool(
             name, ToolCallSchema(arguments=kwargs), form_session, _principal(),
-            None, None, schema_only=True,
+            None, None, access_mode="strict",
         )
         return response.result
 

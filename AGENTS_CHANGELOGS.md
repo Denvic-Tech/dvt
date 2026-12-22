@@ -4057,3 +4057,6 @@
 
 ### 2026-12-22 09:59:10
 - Enable schema-only MCP runs using the checked graph and scoped connections. Return structured node diagnostics without exposing worker messages or rows. Verify failure, graph repair and successful reruns on local DVT 1.25.0.
+
+### 2026-12-22 16:24:25
+- Add strict, anonymized and full MCP access modes. Preserve authorized operations in anonymized mode and mask SQL rows, file previews, paths, form samples and task logs. Verify live SQL, table creation, Python execution and pipeline correction on local DVT 1.25.0.

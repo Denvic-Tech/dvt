@@ -22,7 +22,7 @@ from starlette.routing import Route
 from services.gateway.mcp_server import calls
 from services.gateway.mcp_server.mount import McpEndpoint, McpServerHolder
 
-from src.models import OrganizationRecord, UsersTokenRecord
+from src.models import LogRecord, OrganizationRecord, UsersTokenRecord
 from src.modules.ai_mcp_access import CreateMCPToken, MCPAccessScope, RevokeMCPToken
 from src.modules.ai_mcp_access.domain.policies import parse_token_id
 from src.modules.ai_mcp_access.domain.types import ResourceScopeMode
@@ -49,7 +49,7 @@ pytestmark = [pytest.mark.docker_required, pytest.mark.asyncio(loop_scope="sessi
 
 BASE_URL = "http://localhost:8000"
 SWITCH = "ai_mcp.enabled"
-SCHEMA_ONLY = "ai_mcp.schema_only"
+ACCESS_MODE = "ai_mcp.access_mode"
 MARKER = "mcp-endpoint-integration-test"
 INITIALIZE = {
     "protocolVersion": LATEST_HANDSHAKE_VERSION,
@@ -82,13 +82,13 @@ async def sessions(monkeypatch: pytest.MonkeyPatch, test_db_async_engine):
         async with factory.begin() as cleanup:
             await cleanup.execute(
                 sa.delete(AppSettingValueRecord).where(
-                    AppSettingValueRecord.key.in_([SWITCH, SCHEMA_ONLY]),
+                    AppSettingValueRecord.key.in_([SWITCH, ACCESS_MODE]),
                     AppSettingValueRecord.updated_by == MARKER,
                 )
             )
             await cleanup.execute(
                 sa.delete(AppSettingChangeRecord).where(
-                    AppSettingChangeRecord.key.in_([SWITCH, SCHEMA_ONLY]),
+                    AppSettingChangeRecord.key.in_([SWITCH, ACCESS_MODE]),
                     AppSettingChangeRecord.changed_by == MARKER,
                 )
             )
@@ -119,6 +119,7 @@ async def owner(sessions) -> str:
     finally:
         async with sessions.begin() as cleanup:
             for model, condition in (
+                (LogRecord, LogRecord.user_id == user_id),
                 (TaskRecord, TaskRecord.user_id == user_id),
                 (GraphEdgeRecord, GraphEdgeRecord.user_id == user_id),
                 (GraphNodeRecord, GraphNodeRecord.user_id == user_id),
@@ -290,8 +291,48 @@ async def test_create_project_is_committed(mcp, sessions, owner):
     assert (record.name, record.user_id) == ("MCP endpoint project", owner)
 
 
+async def test_masked_logs_paginate_and_strict_token_stays_strict(mcp, sessions, owner):
+    await set_switch(sessions, True)
+    token = await issue_token(sessions, owner)
+    strict = await issue_token(sessions, owner, scope=replace(FULL_SCOPE, schema_only=True))
+    _, project = await call_tool(mcp.client, token, "create_project", {"name": "Logs"})
+    assert project["access_mode"] == "anonymized"
+    args = {"project_id": project["id"], "task_id": str(uuid4()), "level": "ERROR", "limit": 1}
+    async with sessions.begin() as session:
+        user = await session.get(UserRecord, owner)
+        session.add(TaskRecord(
+            task_id=args["task_id"], project_id=project["id"], user_id=owner,
+            organization_id=user.organization_id, mode=PipelineExecutionMode.FULL,
+            source=TaskSource.MCP, status=TaskExecutionStatus.ERROR, message="private",
+            termination_detail={
+                "mechanism": "node_error", "node_id": "n1", "node_type": "ExecutePython",
+                "error_code": "INVALID_VALUE",
+            },
+        ))
+        await session.flush()
+        for level in ("ERROR", "INFO", "ERROR"):
+            session.add(LogRecord(
+                task_id=args["task_id"], user_id=owner, message="private", level=level,
+                service_name="private", module="processor", function="_process_node",
+                exception_traceback="private",
+            ))
+    error, page = await call_tool(mcp.client, token, "get_task_logs", args)
+    assert not error and "private" not in json.dumps(page)
+    assert page["task"]["diagnostic"]["node_type"] == "ExecutePython"
+    assert page["items"][0]["event"] == "NODE_EXECUTION" and page["next_cursor"]
+    error, last = await call_tool(
+        mcp.client, token, "get_task_logs", {**args, "cursor": page["next_cursor"]},
+    )
+    assert not error and len(last["items"]) == 1 and last["next_cursor"] is None
+    error, denied = await call_tool(mcp.client, strict, "get_task_logs", args)
+    assert error and denied["error"]["code"] == "SCHEMA_ONLY"
+
+
 async def test_schema_only_protects_existing_tokens_and_survives_relaxing_policy(mcp, sessions, owner):
     await set_switch(sessions, True)
+    async with sessions.begin() as session:
+        await settings_helpers.set_setting_value(ACCESS_MODE, "strict", session=session, changed_by=MARKER)
+    await settings_helpers.invalidate_settings_cache()
     token = await issue_token(sessions, owner)
     restricted = await issue_token(sessions, owner, scope=replace(FULL_SCOPE, schema_only=True))
     _, project = await call_tool(mcp.client, token, "create_project", {"name": "Design"})
@@ -325,7 +366,7 @@ async def test_schema_only_protects_existing_tokens_and_survives_relaxing_policy
         error, failure = await call_tool(mcp.client, token, name, params)
         assert error and failure["error"]["code"] == "SCHEMA_ONLY"
     async with sessions.begin() as session:
-        await settings_helpers.set_setting_value(SCHEMA_ONLY, False, session=session, changed_by=MARKER)
+        await settings_helpers.set_setting_value(ACCESS_MODE, "full", session=session, changed_by=MARKER)
     await settings_helpers.invalidate_settings_cache()
     _, full = await call_tool(mcp.client, token, "get_project_graph", args)
     assert "private-row" in json.dumps(full) and "private-comment" in json.dumps(full)

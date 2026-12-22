@@ -1,5 +1,14 @@
 """Operations permitted for protected ETL design and execution. Deny new tools by default."""
 
+from enum import StrEnum
+
+
+class MCPAccessMode(StrEnum):
+    STRICT = "strict"
+    ANONYMIZED = "anonymized"
+    FULL = "full"
+
+
 DESIGN_NODES = frozenset(
     {
         "GetExistDBConnection",

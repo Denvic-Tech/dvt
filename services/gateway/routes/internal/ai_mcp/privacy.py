@@ -98,7 +98,7 @@ def protected_error(error: AIMCPHTTPError) -> AIMCPHTTPError:
     return AIMCPHTTPError(
         error.status_code,
         code,
-        "MCP operation failed in schema-only mode.",
+        "MCP operation failed. Sensitive details are hidden.",
         details=safe,
     )
 
@@ -142,17 +142,20 @@ def _example(dtype: str) -> Any:
     return "2000-01-01" if kind == "DATE" else None
 
 
+def safe_dtype(dtype: str) -> str:
+    # A SQL type can include actual enum labels or nested field values.
+    if re.fullmatch(r"[a-zA-Z0-9_ ]+(\([0-9, ]+\))?", dtype):
+        return dtype
+    return dtype.partition("(")[0] if re.fullmatch(r"\w+\(.*\)", dtype) else "UNKNOWN"
+
+
 def _table(result: Payload) -> Payload:
     table = result["item"]
     item = _fields(table, "name", "kind", "database_name", "schema_name")
     columns = []
     for source in table["columns"]:
         column = _fields(source, "name", "ordinal", "nullable", "indexed", "primary_key")
-        # A SQL type can include actual enum labels or nested field values.
-        dtype = str(source["dtype"])
-        if not re.fullmatch(r"[a-zA-Z0-9_ ]+(\([0-9, ]+\))?", dtype):
-            dtype = dtype.partition("(")[0] if re.fullmatch(r"\w+\(.*\)", dtype) else "UNKNOWN"
-        column["dtype"] = dtype
+        column["dtype"] = safe_dtype(str(source["dtype"]))
         columns.append(column)
     item["columns"] = columns
     return {
@@ -195,14 +198,20 @@ _ERROR_HINTS = {
 }
 
 
-def _task(result: Payload) -> Payload:
+def _task(result: Payload, *, all_nodes: bool = False) -> Payload:
     task = _fields(result, "task_id", "project_id", "status", "terminal")
+    if all_nodes:
+        task.update(_fields(result, "queued_at", "started_at", "finished_at", "memory_peak_bytes"))
     reason = result.get("termination_reason")
     if "termination_reason" in result:
         task["termination_reason"] = reason if reason in set(TaskTerminationReason) else None
     if result.get("status") == "ERROR" and not task.get("termination_reason"):
         diagnostic = {"code": "TASK_FAILED"}
-        if result.get("node_type") in DESIGN_NODES and isinstance(result.get("node_id"), str):
+        node_type = result.get("node_type")
+        if (
+            isinstance(node_type, str) and (all_nodes or node_type in DESIGN_NODES)
+            and isinstance(result.get("node_id"), str)
+        ):
             code = result.get("error_code")
             diagnostic = {
                 "node_id": result["node_id"],
@@ -215,7 +224,7 @@ def _task(result: Payload) -> Payload:
 
 
 def protected_result(name: str, result: Payload, arguments: Payload) -> Payload:
-    return {"schema_only": True, **_project_result(name, result, arguments)}
+    return {"schema_only": True, "access_mode": "strict", **_project_result(name, result, arguments)}
 
 
 def _project_result(name: str, result: Payload, arguments: Payload) -> Payload:  # noqa: PLR0911

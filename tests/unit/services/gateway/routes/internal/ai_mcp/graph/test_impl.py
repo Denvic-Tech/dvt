@@ -72,7 +72,7 @@ async def test_schema_only_rejects_code_and_side_effects(context, node_type):
                 "expected_graph_etag": compute_graph_etag([], [], []),
                 "patch": {"add_nodes": [{"node_type": node_type, "ref": "action"}]},
             }),
-            session, principal, None, None, schema_only=True,
+            session, principal, None, None, access_mode="strict",
         )
     assert error.value.detail["code"] == "SCHEMA_ONLY"
     session.commit.assert_not_awaited()

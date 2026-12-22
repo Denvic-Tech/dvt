@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import grpc
 from fastapi import FastAPI
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from ws_forward.v1 import forward_pb2_grpc
@@ -33,6 +34,8 @@ from src.db.session import AsyncSessionLocal
 from src.logger import DB_SINK, DB_SINK_HANDLER_ID, logger
 
 # from src.managers.dcc_manager import get_dcc_manager  # TODO: Waiting DDC v2 before fixes and implementation
+from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
+from src.modules.app_settings.infra.db_models import AppSettingChangeRecord, AppSettingValueRecord
 from src.modules.app_settings.public import helpers as app_settings_helpers
 from src.modules.extension_management.infra.dependency_bootstrap import (
     ensure_extension_deps_installed,
@@ -52,6 +55,24 @@ def scheduled_cleanup(
     threshold = datetime.now(UTC) - timedelta(days=retention_days)
     deleted = clean_old_logs(engine=db_engine, threshold=threshold, batch_size=batch_size)
     logger.info("Logs cleanup done. Deleted={} older than {}", deleted, threshold.isoformat())
+
+
+async def carry_over_mcp_mode(session: AsyncSession) -> None:
+    """Preserve an explicit legacy policy once, including after a later reset to defaults."""
+    key = "ai_mcp.access_mode"
+    old = await session.scalar(
+        select(AppSettingValueRecord).where(AppSettingValueRecord.key == "ai_mcp.schema_only")
+    )
+    if old is None or await session.scalar(
+        select(AppSettingChangeRecord.id).where(AppSettingChangeRecord.key == key).limit(1)
+    ):
+        return
+    mode = MCPAccessMode.FULL if old.value == "false" else MCPAccessMode.STRICT
+    if await app_settings_helpers.seed_setting_value(
+        key, mode, session=session, changed_by="system", change_reason="Converted ai_mcp.schema_only"
+    ):
+        await session.commit()
+        await app_settings_helpers.invalidate_settings_cache()
 
 
 async def carry_over_ai_mcp_switch(session: AsyncSession) -> bool:
@@ -102,6 +123,7 @@ async def lifespan(_app: FastAPI):
         )
         await session.commit()
         await carry_over_ai_mcp_switch(session)
+        await carry_over_mcp_mode(session)
 
     await ensure_extension_deps_installed()
     distributor_client = DenvicExtensionsDistributor(config.EXTENSIONS.DISTRIBUTOR_URL)

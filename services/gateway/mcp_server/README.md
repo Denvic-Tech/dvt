@@ -37,21 +37,52 @@ A tool call is limited to 58 seconds. After that the agent gets `GATEWAY_TIMEOUT
 keeps running in the Gateway to its commit or rollback; Gateway shutdown cancels the calls still
 running.
 
-## Schema-only access
+## MCP access modes
 
-The superadmin setting `ai_mcp.schema_only` defaults to **true**, including on upgrade.
-It applies to all MCP tokens on each tool call. Use the settings screen or
-`POST /api/app-settings/ai_mcp.schema_only` with the JSON boolean `false` to restore standard
-access for tokens without a personal restriction. This can expose live rows and allow
-unrestricted execution. Review existing tokens before disabling the setting.
+A superadmin can change **MCP access mode** in AI settings or send a JSON string to
+`POST /api/app-settings/ai_mcp.access_mode`. The Gateway checks the mode on each tool call.
+
+| Value | Effect |
+| --- | --- |
+| `anonymized` (default) | All authorized tools operate on live resources. The Gateway masks the responses described below. |
+| `strict` | Schema-only access with the execution restrictions below. |
+| `full` | Standard tool responses, including live data, subject to normal permissions and secret filtering. |
+
+On upgrade an explicitly stored `ai_mcp.schema_only` becomes `strict` for true or `full`
+for false. Installations that relied on the previous implicit strict default now allow
+authorized writes and code execution. Review existing tokens before upgrading.
 
 Set `access_scope.schema_only` to `true` when issuing a token, creating an agent connect code,
 or restricting an existing token. The restriction persists across resource scope edits.
 Issue a new token to restore standard access. The token response describes its own restriction.
-The installation setting always takes precedence when enabled. No data migration is needed.
+Such a token always uses strict mode regardless of the installation setting.
+
+### Anonymized responses
+
+Results carry `access_mode: "anonymized"`. SQL keeps its existing read-only checks. For
+example, `SELECT email, amount FROM sales` can return
+`{"email":"user1@example.invalid","amount":"[INT_1]"}`. The placeholders preserve
+repetition within a column and response. Nulls remain null. Aggregates are masked too.
+Never use these values as real inputs or compare them across requests.
+
+Master Form samples and file previews follow the same convention. File headers become
+positional column names. Use `list_storage` item paths as supplied for subsequent listings,
+previews and constant graph `path` inputs. Valkey stores the token-scoped mappings for
+30 minutes. Graphs save the resolved path. File sizes and common extensions remain visible.
+
+Graph reads hide constants and expressions. Omit hidden inputs from updates to preserve them.
+Task logs expose timestamp, level, event category and task diagnostics. Raw messages,
+tracebacks, free-form error details and comments are withheld. Published agent skills,
+node contracts, technical names and identifiers are visible. Keep private data out of them.
+
+Masking protects ordinary MCP responses. SQL filters can still reveal facts through row
+counts, nulls and equality patterns. Python, extensions and writers can process or send
+real data outside MCP. Use strict mode for agents that should lack those capabilities.
+
+### Strict access
 
 Protected results carry `schema_only: true`. The standard tool descriptions below describe
-unrestricted access. In protected mode the following limits apply.
+standard access. In strict mode the following limits apply.
 
 - Project, connection, table, column and Master Form names and technical identifiers remain
   visible. Treat names as public metadata. Never put personal data in them.

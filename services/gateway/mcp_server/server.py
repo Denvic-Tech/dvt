@@ -42,17 +42,16 @@ from .models import (
 INSTRUCTIONS = """
 You work with DVT visual ETL projects. Rules, most important first.
 
-With schema_only=true or SCHEMA_ONLY use search_nodes, schemas and run_project without
-runtime overrides. On ERROR use wait_task.diagnostic instead of logs. Patch only the inputs
-that need fixing. Never save synthetic examples or redaction markers. Skip skills, SQL,
-files and external writes.
+In anonymized mode tools operate on real sources. Results use per-response placeholders.
+Never save placeholders or infer actual values. In strict mode (SCHEMA_ONLY) use search_nodes,
+schemas, approved graphs and wait_task.diagnostic. Skip SQL, logs, skills, files and writes.
 
 Projects: if the user's intent does not clearly identify an existing project or a new one, ask
 before changing anything; explicit intent needs no repeat confirmation. Never substitute a similar
 existing project for a requested new one. Names are only for discovery: if several projects
 match, present the candidates instead of guessing. Use project_id for every mutation and run.
 
-Outside schema-only mode, before the first change or project run in a session, load the skill
+Outside strict mode, before the first change or project run in a session, load the skill
 dvt-mcp-projects with get_skill, then load the reference documents its routing table names for
 the task at hand. list_skills shows every skill on this instance. Read-only lookups do not need
 it. If the skill is not available, continue with these instructions and the tool descriptions.
@@ -945,6 +944,9 @@ async def query_database_readonly(
 ) -> CallToolResult:
     """Run one read-only query on a PostgreSQL, MySQL, Oracle or ClickHouse connection.
 
+    In anonymized mode SQL runs on the real source but cells, including aggregates, are
+    masked per response. Never use these placeholders as facts or input values.
+
     Allowed: a single SELECT/WITH or a plain EXPLAIN of one (no EXPLAIN ANALYZE). The statement
     is AST-checked and runs in a read-only transaction that is rolled back. Default limits: 30 s
     (QUERY_TIMEOUT), 1000 rows, 1 MiB response (RESULT_TOO_LARGE). Returns columns, rows,
@@ -1128,7 +1130,11 @@ async def list_storage(
     cursor: Cursor = None,
     limit: Annotated[int, _page_size(100, 500, "Items per page")] = 100,
 ) -> CallToolResult:
-    """List a safe relative path in S3, SMB, FTP, SFTP, or DVT service storage."""
+    """List a safe relative path in S3, SMB, FTP, SFTP, or DVT service storage.
+
+    In anonymized mode reuse item.path verbatim for listing, previews or a constant path
+    input in a graph patch. Handles are scoped to your token and expire after 30 minutes.
+    """
     return await _call("list_storage", locals())
 
 
@@ -1446,6 +1452,9 @@ async def get_task_logs(
     ] = None,
 ) -> CallToolResult:
     """Read task logs oldest first, secret-redacted and without exception tracebacks.
+
+    Anonymized responses include event times, levels and a separate task diagnostic
+    without free-form messages. A task may have no stored log entries.
 
     Follow next_cursor for newer entries. `level` matches one level exactly: ERROR does not
     include CRITICAL.
