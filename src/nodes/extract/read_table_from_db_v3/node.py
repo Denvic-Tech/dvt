@@ -288,6 +288,11 @@ class ReadTableFromDBV3(DFOutputBaseNode):
         return create_engine(new_url)
 
     def process(self):
+        if getattr(self, "time_zone", None):
+            logger.warning(
+                "Read Table V3 preserves source datetime semantics. Its legacy time_zone input "
+                "is inactive. Apply Set Timezone explicitly to interpret or convert a column."
+            )
         engine = self.create_new_connection()
 
         planner = resolve_planner(mode="table")

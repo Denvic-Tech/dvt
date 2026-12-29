@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from core.db.concurrency import DIALECT_CONCURRENCY
 from core.security import derive_legacy_auth_secret
@@ -219,7 +220,13 @@ class POSTGRES:
     POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres")
     MIGRATION_WAIT_TIMEOUT_SEC = _get_positive_int_env("MIGRATION_WAIT_TIMEOUT_SEC", 300)
 
-    DATABASE_URL = f"postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+    # Applies to DVT metadata connections, including auth, Alembic and recycled pools.
+    # Customer source/target databases use their own connection URLs.
+    CLOCK_OPTIONS = "-c timezone=UTC -c dvt.clock_writer=utc_v1"
+    DATABASE_URL = (
+        f"postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:"
+        f"{POSTGRES_PORT}/{POSTGRES_DB}?options={quote(CLOCK_OPTIONS)}"
+    )
 
 
 class VALKEY:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
 class SDKBaseModel(BaseModel):
@@ -84,6 +84,11 @@ class AIAnalysisCreateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
     task_id: str = Field(...)
 
+class UnknownClock(SDKBaseModel):
+    status: Literal['unknown'] = Field('unknown')
+    raw: str = Field(...)
+    instant: None = Field(None)
+
 class AIAnalysisHistoryItemSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
     request_id: str = Field(...)
@@ -96,6 +101,7 @@ class AIAnalysisHistoryItemSchema(SDKBaseModel):
     started_at: str | None = Field(...)
     finished_at: str | None = Field(...)
     error: str | None = Field(...)
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class AIAnalysisHistoryResponseSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -116,6 +122,7 @@ class AIAnalysisReadSchema(SDKBaseModel):
     updated_at: str = Field(...)
     started_at: str | None = Field(...)
     finished_at: str | None = Field(...)
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class AIServiceAnalysisResultSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='forbid')
@@ -196,12 +203,150 @@ class AppSettingsLicenseUpdateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
     key: str | None = Field(None, description='License key')
 
+type DateTimePrecision = Literal['Nanoseconds', 'Microseconds', 'Seconds']
+
+type ProjectScheduleRunStatus = Literal['PENDING', 'STARTING', 'RUNNING', 'WAITING_RETRY', 'SUCCESS', 'ERROR', 'CANCELLED']
+
+type RetryBackoff = Literal['fixed', 'exponential']
+
+type TaskExecutionStatus = Literal['PENDING', 'QUEUED', 'ASSIGNED', 'STARTED', 'RUNNING', 'SUCCESS', 'ERROR', 'CANCELLED', 'CANCEL_REQUESTED']
+
+class TaskTerminationDetailSchema(SDKBaseModel):
+    mechanism: str = Field(..., description="What ended the task, for example 'kernel'")
+    scope: str | None = Field(None, description="Exhausted memory limit: 'container', 'host', or null when unknown")
+    memory_bytes: int | None = Field(None, description='Highest working memory of the worker container during the task, bytes')
+    memory_limit_bytes: int | None = Field(None, description='Memory limit of the worker container in bytes; null when unlimited')
+
+class ClockHold(SDKBaseModel):
+    project_id: str = Field(...)
+    run_id: str = Field(...)
+    reason: str = Field(...)
+    field: str = Field(...)
+    raw: str | None = Field(...)
+    attempt_number: int = Field(...)
+    fingerprint: str = Field(...)
+
+class ClockCorrection(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    fingerprint: str = Field(..., pattern='^[0-9a-f]{64}$')
+    instant: AwareDatetime = Field(...)
+    source_zone: str = Field(...)
+    evidence: str = Field(..., min_length=1, max_length=512, description='Evidence reference, no secrets')
+
+class UserTimeZoneUpdate(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    mode: Literal['device', 'named', 'instance'] = Field(...)
+    time_zone: str | None = Field(None)
+
+class ScheduleCapabilities(SDKBaseModel):
+    zoned_schedules_enabled: bool = Field(...)
+    calculation_version: str = Field(...)
+    instance_time_zone: str = Field(...)
+    instance_time_zone_revision: int = Field(...)
+
+class ScheduleForecastItem(SDKBaseModel):
+    planned_at: str = Field(...)
+    local_time: str = Field(...)
+    offset_seconds: int = Field(...)
+    ambiguous: bool = Field(...)
+
+class ScheduleOccurrence(SDKBaseModel):
+    id: str = Field(...)
+    rule_revision: int = Field(...)
+    cron: str = Field(...)
+    time_zone: str = Field(...)
+    local_slot: str = Field(...)
+    offset_seconds: int | None = Field(...)
+    planned_at: str | None = Field(...)
+    observed_at: str = Field(...)
+    disposition: str = Field(...)
+    run_id: str | None = Field(...)
+    skipped_until: str | None = Field(None)
+
+class SchedulePreviewRequest(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    project_id: str = Field(..., min_length=1)
+    cron: str = Field(..., min_length=1, max_length=256)
+    time_zone: str = Field(..., min_length=1, max_length=128)
+    instance_revision: str | None = Field(None)
+
+class SchedulePreviewResponse(SDKBaseModel):
+    project_id: str = Field(..., min_length=1)
+    cron: str = Field(..., min_length=1, max_length=256)
+    time_zone: str = Field(..., min_length=1, max_length=128)
+    instance_revision: str | None = Field(None)
+    next_runs: list[ScheduleForecastItem] = Field(...)
+    skipped_slots: list[str] = Field(...)
+    repeated_slots: list[str] = Field(...)
+    seasonal_example: ScheduleForecastItem | None = Field(None)
+    calculation_version: str = Field(...)
+    preview_token: str = Field(...)
+    gap_policy: str = Field('skip')
+    fold_policy: str = Field('first')
+
+class ScheduleSuspensionRequest(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    expected_row_version: int = Field(..., ge=1)
+    reason: str | None = Field(...)
+
+class ProjectScheduleV2Patch(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    expected_row_version: int = Field(..., ge=1)
+    cron: str | None = Field(None)
+    time_zone: str | None = Field(None)
+    preview_token: str | None = Field(None)
+    instance_revision: str | None = Field(None)
+    mode: PipelineExecutionMode | None = Field(None)
+    force_exec: bool | None = Field(None)
+    disabled: bool | None = Field(None)
+    max_retries: int | None = Field(None)
+    retry_delay_seconds: int | None = Field(None)
+    retry_backoff: RetryBackoff | None = Field(None)
+    retry_max_delay_seconds: int | None = Field(None)
+
+class ProjectScheduleV2Request(SDKBaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    project_id: str = Field(..., description='ID проекта')
+    mode: PipelineExecutionMode = Field('full', description='Режим выполнения задачи')
+    force_exec: bool = Field(False, description='Принудительное выполнение')
+    cron: str = Field(..., min_length=1, max_length=256)
+    max_retries: int = Field(0, ge=0, le=10, description='Количество повторов после ошибки')
+    retry_delay_seconds: int = Field(60, ge=1, le=86400, description='Базовая задержка между попытками в секундах')
+    retry_backoff: RetryBackoff = Field('fixed', description='Стратегия увеличения задержки между попытками')
+    retry_max_delay_seconds: int = Field(3600, ge=1, le=86400, description='Максимальная задержка exponential backoff')
+    time_zone: str = Field(..., min_length=1, max_length=128)
+    instance_revision: str | None = Field(None)
+    preview_token: str = Field(..., min_length=1, max_length=128)
+    expected_row_version: int | None = Field(None)
+    disabled: bool = Field(False)
+
+class ProjectScheduleRunChainResponse(SDKBaseModel):
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    clock_hold_reason: str | None = Field(None)
+    occurrence: ScheduleOccurrence | None = Field(None)
+    run_id: str = Field(..., description='ID цепочки запуска')
+    state: ProjectScheduleRunStatus = Field(..., description='Состояние цепочки запуска')
+    attempt_number: int = Field(..., ge=0, description='Номер текущей или последней попытки')
+    max_attempts: int = Field(..., ge=1, description='Первичный запуск плюс допустимые повторы')
+    current_task_id: str | None = Field(None, description='ID текущей или последней Task')
+    next_retry_at: str | None = Field(None, description='Время следующего повтора')
+    last_error: str | None = Field(None, description='Последняя ошибка цепочки')
+    started_at: str = Field(..., description='Время создания цепочки')
+    finished_at: str | None = Field(None, description='Время завершения цепочки')
+
 class AppSettingsRuntimeReadSchema(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
+    time_zone: str | None = Field(None, description='IANA zone for inherited displays and newly suggested schedules.')
+    zoned_schedules_enabled: bool | None = Field(None, description='Allow new local rules and conversions. Existing rules keep running.')
+    max_task_duration_sec: int | None = Field(None, description='Maximum task duration in seconds, excluding queue time. Leave empty for no limit. Changes apply to tasks starting after save.')
+    datetime_precision: DateTimePrecision | None = Field(None, description='DateTime precision in Dask')
     oom_guard: OOMGuardConfig | None = Field(None, description='OOM guard policy settings configurable from UI')
 
 class AppSettingsRuntimeUpdateSchema(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
+    model_config = ConfigDict(populate_by_name=True, extra='forbid')
+    time_zone: str | None = Field(None, description='IANA zone for inherited displays and newly suggested schedules.')
+    zoned_schedules_enabled: bool | None = Field(None, description='Allow new local rules and conversions. Existing rules keep running.')
+    max_task_duration_sec: int | None = Field(None, description='Maximum task duration in seconds, excluding queue time. Leave empty for no limit. Changes apply to tasks starting after save.')
+    datetime_precision: DateTimePrecision | None = Field(None, description='DateTime precision in Dask')
     oom_guard: OOMGuardConfig | None = Field(None, description='OOM guard policy settings configurable from UI')
 
 class AppSettingsReadSchema(SDKBaseModel):
@@ -708,6 +853,7 @@ class ExtensionReadSchema(SDKBaseModel):
     license_status: ExtensionLicenseStatus | None = Field(None)
     license_activated_at: str | None = Field(None)
     license_expires_at: str | None = Field(None)
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class ExtensionStateReadSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -1057,6 +1203,7 @@ class LogEntrySchema(SDKBaseModel):
     module: str | None = Field(None, description='Модуль, откуда пришёл лог')
     function: str | None = Field(None, description='Функция')
     line: int | None = Field(None, description='Номер строки')
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class MongodbSqlNoDriverConnectionCreateRequest(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -1421,6 +1568,7 @@ class OrganizationReadSchema(SDKBaseModel):
     description: str | None = Field(None, description='Organization description')
     inn: str | None = Field(None, description='Organization INN')
     is_active: bool | None = Field(True, description='Is organization active')
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class OrganizationUpdateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -1610,6 +1758,7 @@ class ProjectFolderReadSchema(SDKBaseModel):
     is_deleted: bool | None = Field(False, description='Удалена ли папка')
     created_at: str = Field(..., description='Дата создания')
     updated_at: str = Field(..., description='Дата обновления')
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class ProjectFolderUpdateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -1650,48 +1799,72 @@ class ProjectReadSchema(SDKBaseModel):
     store_enabled: bool | None = Field(False, description='Включен ли кеш данных для этого проекта')
     ttl_time: int | None = Field(0, description='Время жизни кеша данных в секундах')
     workers_count: int | None = Field(0, description='Количество потоков для подключений')
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class ProjectSchedulePatchRequest(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
-    cron: str | None = Field(None, description='Новое выражение CRON для расписания проекта')
+    cron: str | None = Field(None, description='New five-field cron in UTC on legacy routes')
     scheduled_by_user_id: str | None = Field(None, description='ID пользователя, который последним сохранил расписание')
     mode: PipelineExecutionMode | None = Field(None, description='Новый режим выполнения задачи')
     force_exec: bool | None = Field(None, description='Новое значение принудительного выполнения')
     disabled: bool | None = Field(None, description='Новое состояние расписания')
+    max_retries: int | None = Field(None, description='Новое количество повторов')
+    retry_delay_seconds: int | None = Field(None, description='Новая базовая задержка между попытками')
+    retry_backoff: RetryBackoff | None = Field(None, description='Новая retry-стратегия')
+    retry_max_delay_seconds: int | None = Field(None, description='Новая максимальная задержка exponential backoff')
 
 class ProjectScheduleRequest(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
     project_id: str = Field(..., description='ID проекта')
-    mode: PipelineExecutionMode | None = Field('full', description='Режим выполнения задачи')
-    force_exec: bool | None = Field(False, description='Принудительное выполнение')
-    cron: str = Field(..., description='Выражение CRON для планирования проекта')
+    mode: PipelineExecutionMode = Field('full', description='Режим выполнения задачи')
+    force_exec: bool = Field(False, description='Принудительное выполнение')
+    cron: str = Field(..., description='Five fields, UTC on legacy routes. Monday is 0.')
+    max_retries: int = Field(0, ge=0, le=10, description='Количество повторов после ошибки')
+    retry_delay_seconds: int = Field(60, ge=1, le=86400, description='Базовая задержка между попытками в секундах')
+    retry_backoff: RetryBackoff = Field('fixed', description='Стратегия увеличения задержки между попытками')
+    retry_max_delay_seconds: int = Field(3600, ge=1, le=86400, description='Максимальная задержка exponential backoff')
 
 class ProjectScheduleResponse(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
     project_id: str = Field(..., description='ID проекта')
-    mode: PipelineExecutionMode | None = Field('full', description='Режим выполнения задачи')
-    force_exec: bool | None = Field(False, description='Принудительное выполнение')
-    cron: str = Field(..., description='Выражение CRON для планирования проекта')
-    disabled: bool | None = Field(False, description='Отключено ли расписание')
+    mode: PipelineExecutionMode = Field('full', description='Режим выполнения задачи')
+    force_exec: bool = Field(False, description='Принудительное выполнение')
+    cron: str = Field(..., description='Five fields, UTC on legacy routes. Monday is 0.')
+    max_retries: int = Field(0, ge=0, le=10, description='Количество повторов после ошибки')
+    retry_delay_seconds: int = Field(60, ge=1, le=86400, description='Базовая задержка между попытками в секундах')
+    retry_backoff: RetryBackoff = Field('fixed', description='Стратегия увеличения задержки между попытками')
+    retry_max_delay_seconds: int = Field(3600, ge=1, le=86400, description='Максимальная задержка exponential backoff')
+    time_zone: str = Field('UTC')
+    row_version: int = Field(1)
+    rule_revision: int = Field(1)
+    registration_state: str = Field('unknown')
+    suspension_reason: str | None = Field(None)
+    latest_occurrence: ScheduleOccurrence | None = Field(None)
+    project_name: str | None = Field(None, description='Название проекта')
+    disabled: bool = Field(False, description='Отключено ли расписание')
     scheduled_by_user_id: str | None = Field(None, description='ID пользователя, который последним сохранил расписание')
     task_id: str | None = Field(None, description='ID задачи в планировщике')
     next_run_time: str | None = Field(None, description='Время следующего запуска')
     last_run_time: str | None = Field(None, description='Время последнего запуска проекта')
-    last_run_status: TaskStatus | None = Field(None, description='Статус последнего запуска проекта')
+    last_run_status: TaskExecutionStatus | None = Field(None, description='Статус последнего запуска проекта')
     last_run_task_id: str | None = Field(None, description='ID последнего запуска проекта')
     last_run_message: str | None = Field(None, description='Сообщение последнего запуска проекта')
     last_run_termination_reason: str | None = Field(None, description='Причина аварийного завершения последнего запуска проекта')
-    recent_runs: list[ProjectScheduleRunResponse] | None = Field(None, description='История последних scheduler-запусков проекта')
+    last_run_termination_detail: TaskTerminationDetailSchema | None = Field(None, description='How the last run of the project was terminated, when recorded')
+    last_run_memory_peak_bytes: int | None = Field(None, description='Peak working memory of the whole worker container during the last run')
+    recent_runs: list[ProjectScheduleRunResponse] = Field(default_factory=list, description='История последних scheduler-запусков проекта')
+    latest_run_chain: ProjectScheduleRunChainResponse | None = Field(None, description='Состояние последней цепочки запуска расписания')
 
 class ProjectScheduleRunResponse(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
     task_id: str = Field(..., description='ID запуска проекта')
-    status: TaskStatus = Field(..., description='Статус запуска проекта')
+    status: TaskExecutionStatus = Field(..., description='Статус запуска проекта')
     queued_at: str = Field(..., description='Время постановки запуска в очередь')
     started_at: str | None = Field(None, description='Время начала запуска проекта')
     finished_at: str | None = Field(None, description='Время завершения запуска проекта')
     message: str | None = Field(None, description='Краткое сообщение о результате запуска')
     termination_reason: str | None = Field(None, description='Причина аварийного завершения запуска')
+    termination_detail: TaskTerminationDetailSchema | None = Field(None, description='How the run was terminated, when recorded')
+    memory_peak_bytes: int | None = Field(None, description='Peak working memory of the whole worker container during the run')
+    schedule_run_id: str | None = Field(None, description='ID цепочки scheduler-запуска')
+    attempt_number: int | None = Field(None, description='Номер попытки в цепочке')
+    is_retry: bool = Field(False, description='Является ли запуск повторной попыткой')
 
 class ProjectSearchPageSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -1821,6 +1994,7 @@ class QueueTopicReadSchema(SDKBaseModel):
     id: str | None = Field(None)
     name: str = Field(..., description='Name of the topic')
     columns_schema: list[Column] = Field(..., description="Data's schema of the topic")
+    unresolved_times: dict[str, UnknownClock] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 class QueueTopicUpdateSchema(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -2190,12 +2364,23 @@ class UserFileTreeSchema(SDKBaseModel):
     next_token: str | None = Field(None)
 
 class UserReadSchema(SDKBaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra='allow')
     external_id: str | None = Field(None)
-    email: str = Field(...)
+    email: str = Field(..., max_length=255)
     user_name: str | None = Field(None)
-    role: DVTDefaultRoles | str | None = Field('user')
+    role: DVTDefaultRoles | str = Field('user')
     organization_id: str = Field(..., description='ID организации пользователя')
+    time_zone_mode: Literal['device', 'named', 'instance'] | None = Field(None)
+    time_zone: str | None = Field(None)
+    master_form_instant_fields_enabled: bool = Field(False)
+    time_zone_preferences_enabled: bool = Field(False)
+    server_time: str | None = Field(None)
+    instance_time_zone: str = Field('UTC')
+    instance_time_zone_revision: int = Field(0)
+    instance_time_zone_source: str = Field('default')
+    time_zone_rules_version: str = Field('')
+    zoned_schedules_enabled: bool = Field(False)
+    instance_time_zone_available: bool = Field(True)
+    personal_time_zone_available: bool = Field(True)
     permissions: list[ModulePermission] = Field(default_factory=list)
     assignable_roles: list[DVTDefaultRoles] = Field(default_factory=list)
 
@@ -3295,6 +3480,7 @@ DBConnectionUpdateV1: TypeAlias = ClickhouseSqlNativeDefaultDriverConnectionUpda
 
 AIAnalysisCreateResponseSchema.model_rebuild()
 AIAnalysisCreateSchema.model_rebuild()
+UnknownClock.model_rebuild()
 AIAnalysisHistoryItemSchema.model_rebuild()
 AIAnalysisHistoryResponseSchema.model_rebuild()
 AIAnalysisReadSchema.model_rebuild()
@@ -3456,6 +3642,19 @@ ProjectFolderUpdateSchema.model_rebuild()
 ProjectItemsPageSchema.model_rebuild()
 ProjectLastRunSchema.model_rebuild()
 ProjectReadSchema.model_rebuild()
+TaskTerminationDetailSchema.model_rebuild()
+ClockHold.model_rebuild()
+ClockCorrection.model_rebuild()
+UserTimeZoneUpdate.model_rebuild()
+ScheduleCapabilities.model_rebuild()
+ScheduleForecastItem.model_rebuild()
+ScheduleOccurrence.model_rebuild()
+SchedulePreviewRequest.model_rebuild()
+SchedulePreviewResponse.model_rebuild()
+ScheduleSuspensionRequest.model_rebuild()
+ProjectScheduleV2Patch.model_rebuild()
+ProjectScheduleV2Request.model_rebuild()
+ProjectScheduleRunChainResponse.model_rebuild()
 ProjectSchedulePatchRequest.model_rebuild()
 ProjectScheduleRequest.model_rebuild()
 ProjectScheduleResponse.model_rebuild()
@@ -3661,6 +3860,7 @@ __all__ = [
     'SDKBaseModel',
     'AIAnalysisCreateResponseSchema',
     'AIAnalysisCreateSchema',
+    'UnknownClock',
     'AIAnalysisHistoryItemSchema',
     'AIAnalysisHistoryResponseSchema',
     'AIAnalysisReadSchema',
@@ -3838,6 +4038,23 @@ __all__ = [
     'ProjectItemsPageSchema',
     'ProjectLastRunSchema',
     'ProjectReadSchema',
+    'DateTimePrecision',
+    'ProjectScheduleRunStatus',
+    'RetryBackoff',
+    'TaskExecutionStatus',
+    'TaskTerminationDetailSchema',
+    'ClockHold',
+    'ClockCorrection',
+    'UserTimeZoneUpdate',
+    'ScheduleCapabilities',
+    'ScheduleForecastItem',
+    'ScheduleOccurrence',
+    'SchedulePreviewRequest',
+    'SchedulePreviewResponse',
+    'ScheduleSuspensionRequest',
+    'ProjectScheduleV2Patch',
+    'ProjectScheduleV2Request',
+    'ProjectScheduleRunChainResponse',
     'ProjectSchedulePatchRequest',
     'ProjectScheduleRequest',
     'ProjectScheduleResponse',

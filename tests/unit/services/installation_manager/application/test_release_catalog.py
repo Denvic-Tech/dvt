@@ -453,3 +453,20 @@ def test_selection_endpoint_reports_the_installer_to_install_first(tmp_path, rel
     assert (error.value.status_code, error.value.detail) == (
         422, {"reason": "incompatible_release", "install_first": "1.24.0"},
     )
+
+
+@pytest.mark.parametrize("source", ["0079", "0080"])
+def test_zoned_schema_floor_applies_even_to_a_newer_signed_release(tmp_path, release, source):
+    release["schema"]["from_releases"][0]["revision"] = source
+    release["schema"]["target_revision"] = "0078"
+    network = Network(offer(release))
+    catalog = client(tmp_path, network)
+    snapshot = catalog.refresh()
+    observed = SourceFacts("1.23.0", source)
+    assert not catalog.paths(snapshot, observed)
+    with pytest.raises(StagingError, match="0079"):
+        catalog.select(snapshot.releases[0], observed)
+    assert len(network.requests) == 1
+    release["schema"]["target_revision"] = "0081"
+    compatible = client(tmp_path, Network(offer(release)))
+    assert compatible.paths(compatible.refresh(), observed)

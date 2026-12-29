@@ -3,6 +3,8 @@ from uuid import uuid4
 
 from sqlmodel import Field, SQLModel
 
+from src.models.mixins.timestamped import event_time_field
+
 
 class LogRecord(SQLModel, table=True):
     __tablename__ = "logs"
@@ -22,6 +24,8 @@ class LogRecord(SQLModel, table=True):
     """
 
     id: str | None = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    created_at_utc: datetime | None = event_time_field()
+
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(tz=UTC), nullable=False, index=True
     )

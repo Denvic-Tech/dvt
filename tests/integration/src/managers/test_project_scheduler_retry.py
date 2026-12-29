@@ -106,6 +106,17 @@ async def test_reconciler_retries_failed_task_and_finishes_on_success(
     )
     manager = ProjectSchedulerManager()
     operation_id = uuid4()
+    # Exercise a real registration with an injectable clock, including its
+    # revision and planned instant. Keep automatic firing paused for the test.
+    manager.scheduler.start(paused=True)
+    await manager.init_from_project_schedules()
+
+    async def fire():
+        identity = manager.get_job(project.id).kwargs
+        with monkeypatch.context() as clock:
+            clock.setattr(project_scheduler_module, "_utcnow", lambda: identity["planned_at"])
+            await manager.start_scheduled_run(**identity)
+
 
     async def admission(*, closed: bool) -> None:
         async with session_factory.begin() as session:
@@ -115,7 +126,7 @@ async def test_reconciler_retries_failed_task_and_finishes_on_success(
 
     await admission(closed=True)
     try:
-        await manager.start_scheduled_run(project.id)
+        await fire()
         async with session_factory() as session:
             assert await session.scalar(sa.select(ProjectScheduleRunRecord.id).where(
                 ProjectScheduleRunRecord.schedule_id == schedule.id
@@ -130,8 +141,8 @@ async def test_reconciler_retries_failed_task_and_finishes_on_success(
             "UPDATE task_admission_control SET worker_operation_id=:operation WHERE singleton=1"
         ), {"operation": operation_id})
     try:
-        await manager.start_scheduled_run(project.id)
-        await manager.start_scheduled_run(project.id)
+        await fire()
+        await fire()
         await manager.reconcile_once()
         async with session_factory() as session:
             pending = (await session.scalars(sa.select(ProjectScheduleRunRecord).where(
@@ -226,3 +237,5 @@ async def test_reconciler_retries_failed_task_and_finishes_on_success(
         assert finished_run.finished_at is not None
 
     assert [attempt for _run_id, attempt in enqueue_calls] == [1, 2]
+
+    await manager.shutdown()

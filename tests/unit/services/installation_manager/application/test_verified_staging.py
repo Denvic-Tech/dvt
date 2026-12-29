@@ -44,7 +44,11 @@ from services.installation_manager.domain.release_manifest import (
     canonical_json,
     digest_of,
 )
-from services.installation_manager.infrastructure import application_host, staging_compose, staging_host
+from services.installation_manager.infrastructure import (
+    application_host,
+    staging_compose,
+    staging_host,
+)
 from services.installation_manager.infrastructure.operation_store import OperationStore
 from services.installation_manager.infrastructure.operator_wiring import operator_binds
 from services.installation_manager.infrastructure.release_verification import TrustPolicy
@@ -515,7 +519,7 @@ def test_local_ui_overrides_only_the_verified_ui_service(setup, monkeypatch, cas
         assert result.images["gateway"] == TARGET_IMAGE
         assert service.docker.pulls == [TARGET_IMAGE]
     else:
-        with pytest.raises(StagingError, match="(local UI image|Compose images)"):
+        with pytest.raises(StagingError, match=r"(local UI image|Compose images)"):
             service.prepare(operation.id, MANIFEST_URL)
         assert not service.docker.pulls
 
@@ -1080,3 +1084,35 @@ def test_gateway_release_applies_what_staging_prepared(setup, tmp_path, monkeypa
     start.assert_called_once_with(
         "postgres", path=prepared.compose_path.parent / "database.compose.yaml",
     )
+
+
+def test_zoned_contract_blocks_a_signed_revision_regression_before_image_pull(setup):
+    service, config_id, manifest, _ = setup
+    manifest["schema"]["from_releases"][0]["revision"] = "0079"
+    manifest["schema"]["target_revision"] = "0078"
+    pin, service.downloader.content[MANIFEST_URL] = sign_manifest(manifest)
+    current = ReleasePin("current", digest_of(b"zoned schema"))
+    observed = ObservedRelease(
+        version="1.23.0", revision="0079", pin=current,
+        images=dict.fromkeys(set(CORE) - {"migrate"}, SOURCE_IMAGE),
+    )
+    operation = _admit(service, config_id, pin, OperationKind.UPDATE)
+    with pytest.raises(StagingError, match="0079"):
+        service.prepare(operation.id, MANIFEST_URL, observed=observed, applied=current)
+    assert service.docker.pulls == []
+
+
+def test_install_zone_validated_before_staging(setup):
+    service, _, _, _ = setup
+    pin = _gateway_release(service)
+    request = OperationRequest(OperationKind.INSTALL, pin)
+
+    def stage(value):
+        return staging_compose.effective_config(
+            {"DVT_INITIAL_TIME_ZONE": value}, service.store.identity(), request,
+            "1.24.0", container_mcp=False,
+        )[0]
+
+    assert stage("US/Eastern")["DVT_INITIAL_TIME_ZONE"] == "America/New_York"
+    with pytest.raises(StagingError, match="IANA"):
+        stage("MSK")

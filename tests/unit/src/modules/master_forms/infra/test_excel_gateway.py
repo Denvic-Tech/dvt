@@ -227,3 +227,15 @@ def test_export_skips_options_that_excel_cannot_represent_inline():
     workbook = load_workbook(BytesIO(output))
     assert not workbook.active.data_validations.dataValidation
     workbook.close()
+
+
+def test_instant_exports_as_iso_text_and_roundtrips_without_excel_zone_loss():
+    stamp = FieldSpec("t", "Timestamp", FieldKind.DATETIME, type_params={"time_semantics": "instant_v1"})
+    version = _version([stamp])
+    row = MasterFormRow(
+        "row", "form", 1024, 1, 1, None, False,
+        {"t": "2026-01-05T00:30:00+03:00"}, "user", version.updated_at,
+    )
+    gateway = OpenpyxlFormExcelGateway()
+    workbook = gateway.export_workbook("Events", version, [row])
+    assert gateway.parse_workbook(workbook).raw_rows == ({"Timestamp": "2026-01-04T21:30:00Z"},)

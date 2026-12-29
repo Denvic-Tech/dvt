@@ -29,6 +29,7 @@ from ..domain.release_manifest import (
     StagingError,
     canonical_json,
     digest_of,
+    preserves_schedule_contract,
     strict_json,
 )
 from ..host_bootstrap import (
@@ -279,6 +280,7 @@ class ApplicationApply:
         elif (
             observation.backup_id != operation.id
             or observation.source_revision is None
+            or not preserves_schedule_contract(observation.source_revision, schema.target_revision)
             or plan["transition"]
             not in [route.model_dump(mode="json") for route in schema.from_releases]
             or plan["transition"]["revision"] != observation.source_revision

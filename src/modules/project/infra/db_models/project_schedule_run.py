@@ -6,6 +6,7 @@ from sqlmodel import Field, SQLModel
 
 from src.enums import RetryBackoff
 from src.models.mixins import TimestampedModel
+from src.models.mixins.timestamped import event_time_field
 from src.pipeline.execution_mode import PipelineExecutionMode
 
 from ...domain import ProjectScheduleRunStatus
@@ -38,6 +39,12 @@ class ProjectScheduleRunRecord(TimestampedModel, SQLModel, table=True):
     next_retry_at: datetime | None = Field(default=None, nullable=True, index=True)
     last_error: str | None = Field(default=None, nullable=True)
     finished_at: datetime | None = Field(default=None, nullable=True)
+
+    scheduled_at_utc: datetime | None = event_time_field()
+    attempt_started_at_utc: datetime | None = event_time_field()
+    next_retry_at_utc: datetime | None = event_time_field()
+    finished_at_utc: datetime | None = event_time_field()
+    clock_hold_reason: str | None = Field(default=None, nullable=True)
 
     max_retries: int = Field(default=0, nullable=False, ge=0, le=10)
     retry_delay_seconds: int = Field(default=60, nullable=False, ge=1, le=86400)

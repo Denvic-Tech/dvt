@@ -6,6 +6,7 @@ from services.gateway.policies import organization as org_policy
 from src.crud import organization as org_crud
 from src.modules.user.infra.db_models import UserRecord
 from src.schemas.http.common import CommonResponse
+from src.schemas.http.event_time import event_payload
 from src.schemas.http.organization import (
     OrganizationCreateSchema,
     OrganizationReadSchema,
@@ -21,7 +22,7 @@ def _organization_to_read_schema(
 ) -> OrganizationReadSchema:
     return OrganizationReadSchema.model_validate(
         {
-            **organization.model_dump(),
+            **event_payload(organization),
             "projects_count": projects_count,
         }
     )

@@ -34,6 +34,7 @@ from ..domain.release_manifest import (
     StagingError,
     canonical_json,
     digest_of,
+    preserves_schedule_contract,
     strict_json,
 )
 from ..host_bootstrap import (
@@ -551,7 +552,9 @@ def _update_through_installer(
         minimum = bundle.release.compatibility.minimum_preparer_version
         if not kernel_allows(info.version, minimum):
             raise InstallerTooOld(minimum)
-        _, values = _configuration(config, store, deadline, local)
+        observed, values = _configuration(config, store, deadline, local)
+        if not preserves_schedule_contract(observed.revision, bundle.release.database_schema.target_revision):
+            raise incompatible("Zoned schedules require database revision 0079 or newer")
         if args.confirm_rc:
             values["DVT_ALLOW_PRERELEASE"] = "true"
         if bundle.release.channel == "rc" and values.get("DVT_ALLOW_PRERELEASE") != "true":
@@ -645,6 +648,11 @@ def run(args) -> dict:
         if args.action == "install" and args.config is not None:
             values = strict_json(_read_input(Path(args.config), MAX_CONFIG_BYTES))
             validate_config(values)
+            if "DVT_INITIAL_TIME_ZONE" not in values and not config:
+                local = Path("/etc/localtime").resolve()
+                if local.is_relative_to("/usr/share/zoneinfo"):
+                    values["DVT_INITIAL_TIME_ZONE"] = str(local.relative_to("/usr/share/zoneinfo"))
+                    values["DVT_INITIAL_TIME_ZONE_SOURCE"] = "host"
         if args.confirm_rc:
             values["DVT_ALLOW_PRERELEASE"] = "true"
         if not config:

@@ -206,6 +206,7 @@ async def get_scheduled_runs_widget(
                 project_id=schedule.project_id,
                 project_name=projects[schedule.project_id].name,
                 cron=schedule.cron,
+                time_zone=schedule.time_zone,
                 next_run_time=_ensure_utc(schedule.next_run_time),
                 last_run_status=last_run_status,
                 last_run_time=last_run_time,

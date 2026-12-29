@@ -6,6 +6,7 @@ from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.types import Column, DataFrameMetadata, DataType
+from core.types.column import DTypeMetadata
 
 from src import utils
 from src.db.session import engine as default_metadata_engine
@@ -97,6 +98,10 @@ class ReadMasterForm(DFOutputBaseNode):
             Column(
                 name=field.name,
                 dtype=_COLUMN_TYPES[field.kind],
+                dtype_metadata=DTypeMetadata(
+                    name="datetime64[us, UTC]", class_name="DatetimeTZDtype", origin="pandas",
+                    timezone="UTC", unit="us", is_extension=True,
+                ) if field.is_instant else None,
                 nullable=field.nullable,
                 index=False,
                 comment=field.description,

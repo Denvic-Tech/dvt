@@ -1,6 +1,9 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from uuid import uuid4
+
+from sqlalchemy import select
 
 from src.crud import graph as graph_crud
 from src.db.fastapi.dependencies import AsyncSessionDepends
@@ -9,13 +12,14 @@ from src.dto import (
 )
 from src.modules.extension_management.infra.dependency_manager import get_dependency_manager
 from src.modules.pipeline_graph.infra.db_models import GraphEdgeRecord, GraphNodeRecord
-from src.modules.project.infra.db_models import ProjectRecord
+from src.modules.project.infra.db_models import ProjectRecord, ScheduleOccurrenceRecord
 from src.modules.task_execution.domain.entities import NestedTaskParent
 from src.modules.task_execution.domain.exceptions import TaskAdmissionClosed
 from src.modules.task_execution.domain.types import TaskSource
 from src.modules.task_execution.facade import build_task_lifecycle_commands
 from src.modules.task_execution.infra.mappers import task_internal_to_execution
 from src.modules.user.infra.fastapi.dependencies import UserAnyAuth
+from src.node_dsl.input_expressions.run_clock import inherited_run_instant
 from src.pipeline.execution_mode import PipelineExecutionMode
 from src.pipeline.graph import build_pipeline_from_graph, resolve_execution_target_nodes
 from src.runtime.async_runtime import shared_orchestrator
@@ -53,6 +57,20 @@ def _merge_project_variables(
     ) or {}
     base_variables.update(override_variables)
     return ProjectVariables(variables=base_variables)
+
+
+async def _run_instant(session, source: TaskSource, schedule_run_id: str | None) -> datetime | None:
+    if source == TaskSource.NODE:
+        return inherited_run_instant()
+    if source == TaskSource.SCHEDULER and schedule_run_id:
+        # Retries share the same unique occurrence, including across a midnight
+        # or rule edit. Never recalculate an old slot against today's rule.
+        instant = await session.scalar(
+            select(ScheduleOccurrenceRecord.planned_at).where(ScheduleOccurrenceRecord.run_id == schedule_run_id)
+        )
+        if instant is not None:
+            return instant.astimezone(UTC) if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
+    return None
 
 
 async def build_pending_task_from_project(
@@ -122,6 +140,7 @@ async def build_pending_task_from_project(
     project_variables = _merge_project_variables(project, variables=variables)
 
     task = TaskInternal(
+        planned_at_utc=await _run_instant(session, source, schedule_run_id),
         user_id=user.id,
         organization_id=project.organization_id,
         project_id=project.id,

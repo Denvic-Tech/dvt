@@ -20,6 +20,18 @@ class UserRecord(UserModelBase, table=True):
 
     id: str | None = Field(default_factory=lambda: str(uuid4()), primary_key=True)
 
+    time_zone_mode: str | None = Field(default="instance", nullable=True, max_length=12)
+    time_zone: str | None = Field(default=None, nullable=True, max_length=128)
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(time_zone_mode IS NULL AND time_zone IS NULL) OR "
+            "(time_zone_mode IS NOT NULL AND ("
+            "(time_zone_mode IN ('device', 'instance') AND time_zone IS NULL) OR "
+            "(time_zone_mode = 'named' AND time_zone IS NOT NULL AND length(time_zone) > 0)))",
+            name="ck_users_time_zone_pair",
+        ),
+    )
+
     role: enums.DVTDefaultRoles | str = Field(
         sa_column=sa.Column(sa.String, index=True, nullable=False),
         default=enums.DVTDefaultRoles.USER,

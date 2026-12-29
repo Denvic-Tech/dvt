@@ -542,3 +542,49 @@ async def test_excel_requires_key_checks_upload_size_and_exports_template(app):
     assert result == ("Inventory-v1-template.xlsx", b"template")
     assert app.excel.export_workbook.call_args.args[2] == []
     app.rows.list_rows.assert_not_awaited()
+
+
+async def test_instant_preview_detects_colliding_offsets_and_freezes_previous_version(app):
+    form_id = await _create(app)
+    app.snapshots[form_id, 1] = [
+        _row(form_id, "r1", 1, "2026-01-05T00:30:00+03:00"),
+        _row(form_id, "r2", 2, "2026-01-04T21:30:00Z", sort_key=2048),
+        _row(form_id, "r3", 3, "2026-01-05T00:30:00", sort_key=3072),
+    ]
+    save = SaveFormSchema(app.forms, app.versions, app.rows)
+    instant = replace(
+        VALUE_FIELD, kind=FieldKind.DATETIME, type_params={"time_semantics": "instant_v1"}
+    )
+    schema = FormSchemaSnapshot((ID_FIELD, instant), ("value",))
+    preview = await save.preview(ACTOR, form_id, schema)
+    assert (preview.row_count, preview.invalid_row_count, preview.duplicate_row_count) == (3, 3, 2)
+    assert {issue.code for issue in preview.issues} == {"DUPLICATE_UNIQUE_KEY", "INVALID_INSTANT"}
+    assert (await app.forms.get(form_id)).latest_version_number == 1
+    with pytest.raises(MasterFormSchemaInvalidError):
+        await save.execute(ACTOR, form_id, schema)
+    with pytest.raises(MasterFormConcurrencyConflictError):
+        await save.execute(
+            ACTOR, form_id, schema, expected_schema_rev=1, expected_version=1, expected_data_rev=99
+        )
+    outcome = await save.execute(
+        ACTOR, form_id, schema,
+        expected_schema_rev=preview.schema_rev, expected_version=preview.version_number,
+        expected_data_rev=preview.data_rev,
+    )
+    assert outcome.version.status == FormVersionStatus.MIGRATING
+    publish = PublishFormDraft(app.forms, app.versions, app.rows)
+    with pytest.raises(MasterFormRowValidationError):
+        await publish.execute(ACTOR, form_id)
+    await CommitRowBatch(app.forms, app.versions, app.rows, app.limits).execute(
+        ACTOR, form_id,
+        RowBatchPatch(upserts=(
+            RowUpsertInput("r2", {"value": "2026-01-04T22:30:00Z"}, expected_row_rev=1),
+            RowUpsertInput("r3", {"value": "2026-01-05T00:30:00Z"}, expected_row_rev=1),
+        )), 2,
+    )
+    await publish.execute(ACTOR, form_id)
+    read = GetFormRows(app.forms, app.versions, app.rows)
+    assert (await read.execute(ACTOR, form_id)).rows[0].values_by_field_id["value"] == "2026-01-04T21:30:00Z"
+    original = (await read.execute(ACTOR, form_id, 1)).rows
+    assert original[0].values_by_field_id["value"] == "2026-01-05T00:30:00+03:00"
+    assert original[2].values_by_field_id["value"] == "2026-01-05T00:30:00"

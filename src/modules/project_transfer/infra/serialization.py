@@ -26,7 +26,10 @@ from src.modules.project_transfer.domain.exceptions import (
     InvalidBundleError,
     UnsupportedBundleFormatError,
 )
-from src.modules.project_transfer.domain.types import BUNDLE_FORMAT_VERSION
+from src.modules.project_transfer.domain.types import (
+    BUNDLE_FORMAT_VERSION,
+    LEGACY_BUNDLE_FORMAT_VERSION,
+)
 
 from . import mappers
 from .schemas import BundleManifestDoc, BundleProjectDoc, ConnectionsDoc, MasterFormsDoc
@@ -119,7 +122,7 @@ def read_bundle(
                 )
 
         manifest_doc = _load_json(archive, MANIFEST_PATH, BundleManifestDoc)
-        if manifest_doc.format_version != BUNDLE_FORMAT_VERSION:
+        if manifest_doc.format_version not in {LEGACY_BUNDLE_FORMAT_VERSION, BUNDLE_FORMAT_VERSION}:
             raise UnsupportedBundleFormatError(
                 f"Bundle format version {manifest_doc.format_version} is not supported "
                 f"(expected {BUNDLE_FORMAT_VERSION})"
@@ -140,6 +143,12 @@ def read_bundle(
         projects = []
         for entry in manifest_doc.projects:
             project_doc = _load_json(archive, _project_doc_path(entry.ref), BundleProjectDoc)
+            if project_doc.schedule:
+                if manifest_doc.format_version == LEGACY_BUNDLE_FORMAT_VERSION:
+                    if project_doc.schedule.time_zone != "UTC":
+                        raise InvalidBundleError("A version 1 schedule must use UTC.")
+                elif "time_zone" not in project_doc.schedule.model_fields_set:
+                    raise InvalidBundleError("A version 2 schedule must declare its time zone.")
             project = mappers.project_from_doc(project_doc)
             if with_file_content:
                 for file in project.files:

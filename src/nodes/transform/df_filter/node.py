@@ -21,6 +21,7 @@ from src.node_dsl.core.input_values import (
 )
 from src.types import EMPTY_STRING_VALUE, NULL_VALUE
 from src.utils import dtype_utils
+from src.utils.datetime_literals import DateTimePolicy, coerce_datetime_literal
 
 _NULL_CHECK_OPERATORS = {"isnull", "notnull"}
 _BINARY_OPERATORS = {"==", "!=", ">", "<", ">=", "<="}
@@ -62,6 +63,7 @@ class FilterCondition(BaseModel):
         "isnull", "notnull",
     ]
     right: FilterOperand | None = None
+    datetime_policy: DateTimePolicy | None = None
 
     @model_validator(mode="after")
     def _validate_condition(self) -> "FilterCondition":
@@ -120,6 +122,7 @@ def _build_rules_spec() -> Dict[str, Any]:
 
     return {
         "version": 3,
+        "datetime_policy_versions": [2],
         "null_literal_token": NULL_VALUE,
         "empty_string_literal_token": EMPTY_STRING_VALUE,
         "operand_types": ["column", "literal", "expression"],
@@ -241,22 +244,33 @@ def _resolve_operand(
     return _normalize_literal(operand.value), False
 
 
-def _coerce_literal_for_series(value: Any, series: dd.Series) -> Any:
+def _coerce_literal_for_series(
+    value: Any, series: dd.Series, policy: DateTimePolicy | None = None,
+) -> Any:
     if value is None:
         return None
 
     if pdt.is_bool_dtype(series.dtype):
         return _coerce_bool_like(value)
 
+    if policy is not None and pdt.is_datetime64_any_dtype(series.dtype):
+        return coerce_datetime_literal(value, series.dtype, policy)
     return dtype_utils.convert_scalar_to_dtype(value, series.dtype)
 
 
-def _coerce_literal_list_for_series(values: Any, series: dd.Series) -> list[Any]:
+def _coerce_literal_list_for_series(
+    values: Any, series: dd.Series, policy: DateTimePolicy | None = None,
+) -> list[Any]:
     normalized_values = [_normalize_literal(item) for item in dtype_utils.parse_csv_or_list(values)]
 
     if pdt.is_bool_dtype(series.dtype):
         return [_coerce_bool_like(item) if item is not None else None for item in normalized_values]
 
+    if policy is not None and pdt.is_datetime64_any_dtype(series.dtype):
+        return [
+            pd.NaT if item is None else coerce_datetime_literal(item, series.dtype, policy)
+            for item in normalized_values
+        ]
     return dtype_utils.convert_list_to_dtype(normalized_values, series.dtype)
 
 
@@ -321,7 +335,7 @@ def _evaluate_condition(
             raise ValueError(f"Operator '{operator_name}' does not support column operand on the right.")
 
         if left_is_series:
-            values = _coerce_literal_list_for_series(right, left)  # type: ignore[arg-type]
+            values = _coerce_literal_list_for_series(right, left, condition.datetime_policy)  # type: ignore[arg-type]
             mask = left.isin(values)  # type: ignore[union-attr]
         else:
             values = [_normalize_literal(item) for item in dtype_utils.parse_csv_or_list(right)]
@@ -342,7 +356,7 @@ def _evaluate_condition(
                 if operator_name == "!=":
                     mask = ~mask
                 return _normalize_mask(mask)
-            right = _coerce_literal_for_series(right, left)  # type: ignore[arg-type]
+            right = _coerce_literal_for_series(right, left, condition.datetime_policy)  # type: ignore[arg-type]
 
         elif not left_is_series and right_is_series:
             if left is None and operator_name in {"==", "!="}:
@@ -350,7 +364,7 @@ def _evaluate_condition(
                 if operator_name == "!=":
                     mask = ~mask
                 return _normalize_mask(mask)
-            left = _coerce_literal_for_series(left, right)  # type: ignore[arg-type]
+            left = _coerce_literal_for_series(left, right, condition.datetime_policy)  # type: ignore[arg-type]
 
         if operator_name == "==":
             return _to_mask(df, left == right)

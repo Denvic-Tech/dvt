@@ -7,6 +7,7 @@ from sqlmodel import Field, SQLModel
 
 from src.enums import ExtensionDepsStatus
 from src.models.mixins import TimestampedModel
+from src.models.mixins.timestamped import event_time_field
 
 
 class ExtensionRecord(TimestampedModel, SQLModel, table=True):
@@ -39,6 +40,8 @@ class ExtensionRecord(TimestampedModel, SQLModel, table=True):
     catalog_releases: list[dict[str, Any]] | None = Field(default=None, sa_type=JSON, nullable=True)
 
     error_message: str | None = Field(default=None, nullable=True)
+    installed_at_utc: datetime | None = event_time_field()
+
     installed_at: datetime | None = Field(default=None, nullable=True)
 
 

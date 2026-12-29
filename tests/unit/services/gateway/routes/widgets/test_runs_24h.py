@@ -16,20 +16,21 @@ from src.pipeline.execution_mode import PipelineExecutionMode
 NOW = datetime(2026, 10, 14, 14, 37, 12, tzinfo=UTC)
 
 
-def test_compute_hourly_window_is_hour_aligned():
+def test_compute_hourly_window_spans_24_elapsed_hours():
     window_start, window_end = compute_hourly_window(NOW)
 
-    assert window_start == datetime(2026, 10, 13, 15, 0, tzinfo=UTC)
+    assert window_start == NOW - timedelta(hours=24)
     assert window_end == NOW
 
 
-def test_aggregate_runs_assigns_buckets_and_clamps_last_partial_bucket():
+def test_aggregate_runs_assigns_buckets_and_excludes_upper_bound():
     window_start, window_end = compute_hourly_window(NOW)
     rows = [
         (window_start, TaskExecutionStatus.SUCCESS),
         (window_start + timedelta(minutes=59, seconds=59), TaskExecutionStatus.SUCCESS),
         (window_start + timedelta(hours=1), TaskExecutionStatus.SUCCESS),
-        (window_end, TaskExecutionStatus.SUCCESS),
+        (window_end - timedelta(microseconds=1), TaskExecutionStatus.SUCCESS),
+        (window_end, TaskExecutionStatus.ERROR),
     ]
 
     stats = aggregate_runs(rows, window_start=window_start, window_end=window_end)

@@ -507,6 +507,7 @@ class DatabaseLostExecutionPorts:
                 "keepalives_count": self.KEEPALIVES_COUNT,
                 "tcp_user_timeout": self.TCP_USER_TIMEOUT_MS,
                 "options": (
+                    f"{config.POSTGRES.CLOCK_OPTIONS} "
                     f"-c statement_timeout={self.STATEMENT_TIMEOUT_MS} "
                     f"-c lock_timeout={self.LOCK_TIMEOUT_MS}"
                 ),

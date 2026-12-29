@@ -277,6 +277,8 @@ def test_list_versions_returns_status_and_revisions(harness):
                 ),
                 "version_tag": None,
                 "expected_schema_rev": 1,
+                "expected_version": None,
+                "expected_data_rev": None,
             },
             {"change_kind": "new_version", "invalid_row_count": 1},
         ),
@@ -562,6 +564,7 @@ def test_gateway_openapi_exposes_master_form_operations_and_excel_binary():
         ("/{form_id}", "delete"),
         ("/{form_id}/versions", "get"),
         ("/{form_id}/schema", "post"),
+        ("/{form_id}/schema/preview", "post"),
         ("/{form_id}/editor", "post"),
         ("/{form_id}/scratch", "get"),
         ("/{form_id}/scratch", "put"),
@@ -670,3 +673,50 @@ async def test_forms_only_hides_project_information_but_preserves_delete_guard(
         user.role = DVTDefaultRoles.MASTER_FORMS_ONLY.value
         readers.return_value = []
         assert (await client.delete(path)).status_code == 204
+
+
+async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
+    async_test_db_session, monkeypatch,
+):
+    session = async_test_db_session
+    user = UserRecord(
+        id="editor", organization_id="example", email="editor@example.org",
+        auth_provider="email", hashed_password="unused",
+        role=DVTDefaultRoles.MASTER_FORMS_ONLY.value,
+    )
+    session.add(OrganizationRecord(id="example", name="Example"))
+    session.add(user)
+    await session.commit()
+    monkeypatch.setitem(app.dependency_overrides, get_async_session, lambda: session)
+    monkeypatch.setitem(app.dependency_overrides, set_user_log_context, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_user_access_only, lambda: user)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        schema = {
+            "fields": [{"field_id": "t", "name": "Timestamp", "kind": "STRING"}],
+            "unique_key_field_ids": ["t"],
+        }
+        form = await client.post(FORMS, json={"name": "Events", "schema_snapshot": schema})
+        assert form.status_code == 201
+        path = f"{FORMS}/{form.json()['form']['id']}"
+        written = await client.patch(path + "/rows", json={"upserts": [
+            {"values_by_field_id": {"t": "2026-01-05T12:00:00+03:00"}},
+            {"values_by_field_id": {"t": "2026-01-05T09:00:00Z"}},
+        ]})
+        assert written.status_code == 200, written.text
+        schema["fields"][0].update(kind="DATETIME", type_params={"time_semantics": "instant_v1"})
+        request = {"schema_snapshot": schema}
+        result = await client.post(path + "/schema/preview", json=request)
+        assert result.status_code == 200, result.text
+        preview = result.json()
+        assert preview["duplicate_row_count"] == preview["invalid_row_count"] == 2
+        assert len((await client.get(path + "/versions")).json()) == 1
+        request.update(expected_schema_rev=preview["schema_rev"], expected_version=preview["version_number"],
+                       expected_data_rev=preview["data_rev"])
+        stale = await client.post(path + "/schema", json={**request, "expected_data_rev": 0})
+        assert stale.status_code == 409, stale.text
+        assert len((await client.get(path + "/versions")).json()) == 1
+        saved = await client.post(path + "/schema", json=request)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version"]["status"] == "MIGRATING"
+        assert saved.json()["active_version_number"] == 1

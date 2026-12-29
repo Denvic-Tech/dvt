@@ -20,6 +20,7 @@ application = [
     "pydantic==2.14.4",
     "pyyaml==6.0.3",
     "starlette==0.52.1",
+    "tzdata==2026.6",
 ]
 asgi = [
     { include-group = "application" },
@@ -91,7 +92,7 @@ nodes = [
 gateway = [
     { include-group = "asgi" },
     { include-group = "nodes" },
-    "apscheduler==3.11.0",
+    "apscheduler==3.11.4",
     "mcp==2.0.0",
     # Gateway migrations install extension dependencies with python -m pip.
     "pip",
@@ -111,7 +112,7 @@ task-worker = [
 project-scheduler = [
     { include-group = "asgi" },
     { include-group = "backend" },
-    "apscheduler==3.11.0",
+    "apscheduler==3.11.4",
 ]
 task-benchmarking = [
     { include-group = "nodes" },

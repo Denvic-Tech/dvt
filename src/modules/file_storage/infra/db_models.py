@@ -7,6 +7,8 @@ import sqlalchemy as sa
 from sqlalchemy import Column, ForeignKeyConstraint, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
+from src.models.mixins.timestamped import event_time_field
+
 
 def _utcnow() -> datetime:
     return datetime.now(tz=UTC)
@@ -27,6 +29,9 @@ class DVTServiceFileObjectRecord(SQLModel, table=True):
     sha256: str | None = Field(default=None, max_length=64)
     created_at: datetime = Field(default_factory=_utcnow, nullable=False)
     updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+
+    created_at_utc: datetime | None = event_time_field()
+    updated_at_utc: datetime | None = event_time_field()
 
     __table_args__ = (
         UniqueConstraint(

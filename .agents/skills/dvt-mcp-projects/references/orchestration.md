@@ -31,6 +31,6 @@ A waiting `ExecuteProject` keeps its parent's worker slot busy while the child r
 ## Schedules
 
 1. Schedule the head project, not its children; a child with its own schedule as well runs twice. Read `get_project_schedule` of each child first; if one has an enabled schedule, tell the user and propose disabling it.
-2. Get the user's time zone and convert the local time to the UTC cron with the offset in force today. Where daylight saving time applies, tell the user that the local run time shifts by one hour when the clocks change.
+2. Confirm the intended IANA zone. Use `preview_project_schedule` with the local five-field cron and zone, review next times and daylight-saving exceptions, and pass the returned preview token and zone to the write. Include the current row version on changes. Re-read on conflict. Legacy schedules use UTC. If the server lacks support for named zones, explain this limitation before using UTC.
 3. Set `max_retries` above 0 only if a whole rerun is safe: targets written with `upsert` or `truncate`, and repeatable external calls.
 4. A scheduled run and a run you queue replace each other while still queued (run-and-verify.md, Run): do not queue a manual run just before the scheduled time.

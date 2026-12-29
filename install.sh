@@ -8,7 +8,7 @@ fail() { printf 'DVT installer: %s\n' "$*" >&2; exit 1; }
 public_origin=https://dvt.distribution.denvic.tech
 origin=$public_origin
 channel= requested_version= explicit_selection=no private_rc=no ca_file= dir= project= port= public_url= containerd=
-local_image= local_ui_image=
+local_image= local_ui_image= initial_zone=
 ask=yes apt=no pair=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -16,6 +16,7 @@ while [ "$#" -gt 0 ]; do
             printf '%s\n' 'Launch the DVT installation manager' \
                 '  --dir PATH --project NAME --port PORT --public-url ORIGIN --containerd-root PATH' \
                 '  --non-interactive --install-docker --new-pairing-token' \
+                '  --time-zone IANA_NAME (first installation, defaults to the host zone)' \
                 '  --channel stable|rc --version X.Y.Z[-rcN] (first installation)' \
                 '  --catalog-origin HTTPS_ORIGIN --catalog-ca FILE --test-rc' \
                 '  --local-image IMAGE [--local-ui-image IMAGE] (disposable Docker host, local checkout)'
@@ -24,12 +25,13 @@ while [ "$#" -gt 0 ]; do
         --install-docker) apt=yes ;;
         --new-pairing-token) pair=yes ;;
         --test-rc) private_rc=yes ;;
-        --dir|--project|--port|--public-url|--containerd-root|--catalog-origin|--catalog-ca|--channel|--version|--local-image|--local-ui-image)
+        --dir|--project|--time-zone|--port|--public-url|--containerd-root|--catalog-origin|--catalog-ca|--channel|--version|--local-image|--local-ui-image)
             [ "$#" -ge 2 ] || fail "Missing value for $1"
             case "$1" in
                 --dir) dir=$2 ;; --project) project=$2 ;; --port) port=$2 ;;
                 --public-url) public_url=$2 ;; --containerd-root) containerd=$2 ;;
                 --catalog-origin) origin=${2%/} ;; --catalog-ca) ca_file=$2 ;;
+                --time-zone) [ -n "$2" ] || fail 'Specify an IANA time zone'; initial_zone=$2 ;;
                 --local-image) [ -n "$2" ] || fail 'Specify a local Docker image'; local_image=$2 ;;
                 --local-ui-image) [ -n "$2" ] || fail 'Specify a local UI image'; local_ui_image=$2 ;;
                 --channel)
@@ -250,6 +252,9 @@ run_bootstrap() {
     if [ -n "$containerd" ]; then
         set -- --mount "type=bind,src=$containerd,dst=$containerd,readonly" "$@"
     fi
+    if [ "$call" = bootstrap ] && [ -n "${initial_zone:-}" ]; then
+        set -- --env "DVT_INITIAL_TIME_ZONE=$initial_zone" --env "DVT_INITIAL_TIME_ZONE_SOURCE=$zone_source" "$@"
+    fi
     if [ "$base" = /run/dvt-launch ]; then
         set -- --mount "type=bind,src=$work,dst=$base,readonly" "$@"
     fi
@@ -399,6 +404,22 @@ if [ "$mode" = local ] && { [ -e "$control" ] || [ -L "$control" ]; }; then
     fail 'Use a fresh data directory with --local-image'
 fi
 if { [ "$mode" = new ] || [ "$mode" = local ]; } && [ ! -e "$control" ] && [ ! -L "$control" ]; then
+    # Probe the host before entering the contained bootstrap. Pass only a
+    # name, never mount host zone files or change the container's process TZ.
+    initial_zone=${15:-}
+    zone_source=explicit
+    if [ -z "$initial_zone" ]; then
+        zone_source=host
+        zone_file=$(realpath /etc/localtime 2>/dev/null || :)
+        case "$zone_file" in
+            /usr/share/zoneinfo/*) initial_zone=${zone_file#/usr/share/zoneinfo/} ;;
+            *) initial_zone=$(timedatectl show -p Timezone --value 2>/dev/null || :) ;;
+        esac
+    fi
+    if ! valid "$initial_zone" '^(UTC|[A-Za-z_]+(/[a-zA-Z0-9_+-]+)+)$'; then
+        [ "$zone_source" = host ] || fail 'Use a named IANA time zone such as Europe/Moscow'
+        initial_zone=
+    fi
     project=${1:-dvt} port=${2:-8888} public_url=$3 containerd=$4 ask=$5 apt=$6 pair=$7 distro=$8 codename=$9
     valid "$project" '^[a-z0-9][a-z0-9_-]{0,63}$' || fail 'Invalid Compose project'
     valid "$port" '^[0-9]{1,5}$' && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
@@ -682,7 +703,7 @@ if [ -n "$ca_file" ]; then
 fi
 launch_mode=new
 set -- "$project" "$port" "$public_url" "$containerd" "$ask" "$apt" "$pair" "$distro" "$codename" \
-    "$selection_channel" "$selected" "$manifest" "$wizard" "$detected"
+    "$selection_channel" "$selected" "$manifest" "$wizard" "$detected" "$initial_zone"
 if [ -n "$local_image" ]; then
     launch_mode=local
     set -- "$local_image" "$local_ui_image" "$@"

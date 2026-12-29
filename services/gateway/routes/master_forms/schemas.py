@@ -119,6 +119,8 @@ class SaveFormSchemaRequest(BaseModel):
     schema_snapshot: MasterFormSchemaSnapshotSchema
     version_tag: str | None = None
     expected_schema_rev: int | None = None
+    expected_data_rev: int | None = None
+    expected_version: int | None = None
 
 
 class RowValidationIssueSchema(_FromDomain):
@@ -129,6 +131,16 @@ class RowValidationIssueSchema(_FromDomain):
     raw_value: Any
     code: str
     message: str
+
+
+class MasterFormSchemaPreviewResponse(_FromDomain):
+    version_number: int
+    schema_rev: int
+    data_rev: int
+    row_count: int
+    invalid_row_count: int
+    duplicate_row_count: int
+    issues: list[RowValidationIssueSchema]
 
 
 class SchemaSaveOutcomeResponse(_FromDomain):

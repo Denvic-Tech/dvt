@@ -111,6 +111,14 @@ TOOLS: dict[str, Tool] = {
         check_signature=True,
         validation_error_code="INVALID_ARGUMENTS",
     ),
+    "preview_project_schedule": Tool(
+        ModulePermission.SCHEDULES,
+        schedules.preview_project_schedule,
+        ("session",),
+        reject_reserved_arguments=True,
+        check_signature=True,
+        validation_error_code="INVALID_ARGUMENTS",
+    ),
     "set_project_schedule": Tool(
         ModulePermission.SCHEDULES,
         schedules.set_project_schedule,

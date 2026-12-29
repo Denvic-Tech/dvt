@@ -94,3 +94,48 @@ with DVTSyncClient(
   - `client.projects.cache.clear.execute(...)`
   - `client.app_settings.fields.required.list()`
 - Endpoints whose literal path collides with another route may keep a disambiguating name, for example `client.db_connections.check_by_id(...)`.
+
+## Calendar schedules and personal time zones
+
+Use a private account with schedule permission. The synchronous client exposes the same methods without `await`.
+The calls below assume the caller has already reviewed the proposed dates and wants a new schedule.
+
+```python
+from src.clients.gateway_sdk.generated.models import (
+    ProjectScheduleV2Request,
+    SchedulePreviewRequest,
+    UserTimeZoneUpdate,
+)
+
+zones = await client.user.time_zones()
+profile = await client.user.update_time_zone(
+    data=UserTimeZoneUpdate(mode="named", time_zone="Europe/Berlin"),
+)
+calendar = client.projects.scheduler.v2
+caps = await calendar.capabilities()
+if not caps.zoned_schedules_enabled:
+    raise RuntimeError("This installation has not enabled local schedules")
+request = SchedulePreviewRequest(
+    project_id=project_id, cron="0 9 * * MON", time_zone=profile.time_zone,
+)
+preview = await calendar.preview(data=request)
+for occurrence in preview.next_runs:
+    print(occurrence.local_time, occurrence.planned_at)
+saved = await calendar.schedule.create(
+    data=ProjectScheduleV2Request(**request.model_dump(), preview_token=preview.preview_token)
+)
+```
+
+Use `calendar.scheduled()` to refresh a row. Pass its `expected_row_version` to
+`calendar.schedule.update(id=..., data=...)` and `calendar.schedule.delete(id=..., expected_row_version=...)`.
+Changing cron or zone and enabling a rule require a current preview token. A 409 means the client should
+read current state and review again. Never resubmit a zoned rule through legacy UTC methods.
+Closing activation leaves accepted rules running.
+
+Superadmins can call `calendar.suspend(id=..., data={"expected_row_version": version, "reason": reason})`
+to temporarily stop future occurrences. A null reason resumes without replaying missed times. Normal
+disable cancels pending retries. For historical holds, use `client.projects.scheduler.clock_holds.list()`
+and, only with independent evidence, `.resolve(run_id=..., data=ClockCorrection(...))`.
+Corrections require an offset-aware instant, original source zone, evidence reference and unchanged fingerprint.
+
+See [calendar behavior and run expressions](../../../docs/schedule-time.md) for execution semantics.

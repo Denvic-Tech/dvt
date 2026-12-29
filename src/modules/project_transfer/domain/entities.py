@@ -147,6 +147,7 @@ class ScheduleSnapshot:
     retry_backoff: str = "fixed"
     retry_max_delay_seconds: int = 3600
     disabled: bool = False
+    time_zone: str = "UTC"
 
 
 @dataclass

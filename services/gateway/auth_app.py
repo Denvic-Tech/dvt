@@ -22,7 +22,7 @@ from src import enums
 from src.models.user_tokens import UsersTokenRecord as UsersTokensModel
 from src.modules.user.infra.db_models import UserRecord as UserModel
 from src.modules.user.infra.fastapi.permissions import require_permission
-from src.schemas.http.user import UserReadSchema
+from src.schemas.http.user import UserAccountSchema
 from src.schemas.http.users_tokens import UserTokenRead as UserTokenReadSchema
 from src.utils.permissions import (
     ASSIGNABLE_ROLES,
@@ -78,7 +78,7 @@ def create_auth_app():
         ),
         router_config=RouterConfig(
             USER_MODEL=UserModel,
-            USER_READ_SCHEMA=UserReadSchema,
+            USER_READ_SCHEMA=UserAccountSchema,
             TOKENS_MODEL=UsersTokensModel,
             TOKENS_READ_SCHEMA=UserTokenReadSchema,
             TOKENS_OWNER_FIELD_NAME="user_id",

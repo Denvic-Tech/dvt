@@ -14,6 +14,7 @@ from src.modules.project.infra.db_models import ProjectFolderRecord, ProjectReco
 from src.modules.task_execution.infra.queries import get_recent_project_runs_by_project_ids
 from src.modules.user.infra.db_models import UserRecord
 from src.schemas.http.common import CommonResponse
+from src.schemas.http.event_time import event_payload
 from src.schemas.http.project import (
     ProjectCreateSchema,
     ProjectFolderCreateSchema,
@@ -232,7 +233,7 @@ def _folder_to_read_schema(
         user_email: str | None = None,
 ) -> ProjectFolderReadSchema:
     return ProjectFolderReadSchema(
-        **folder.model_dump(),
+        **event_payload(folder),
         user_email=user_email,
     )
 
@@ -251,7 +252,7 @@ def _project_to_read_schema(
         )
 
     return ProjectReadSchema(
-        **project.model_dump(),
+        **event_payload(project),
         user_email=user_email,
         last_runs=last_runs,
         is_favorite=is_favorite,
@@ -606,7 +607,7 @@ async def get_projects_route_impl(
     )
     if sort_by == "updated_at":
         base_stmt = base_stmt.order_by(
-            ProjectRecord.updated_at.asc() if sort_order == "asc" else ProjectRecord.updated_at.desc(),
+            ProjectRecord.updated_at_utc.asc().nulls_last() if sort_order == "asc" else ProjectRecord.updated_at_utc.desc().nulls_last(),
             ProjectRecord.id,
         )
     if limit is not None:
@@ -675,7 +676,7 @@ async def create_project_route_impl(
     session.add(project)
     await session.commit()
     await session.refresh(project)
-    return ProjectReadSchema(**project.model_dump(exclude_unset=True, exclude_none=True))
+    return ProjectReadSchema(**event_payload(project))
 
 
 async def get_project_by_id_route_impl(
@@ -746,7 +747,7 @@ async def update_project_route_impl(
             await session.rollback()
 
     await session.refresh(project)
-    return ProjectReadSchema(**project.model_dump())
+    return ProjectReadSchema(**event_payload(project))
 
 
 async def delete_projects_route_impl(

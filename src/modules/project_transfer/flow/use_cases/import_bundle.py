@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from ...domain.entities import BundleProject, ImportResult, ProjectBundle, TargetProject
@@ -338,6 +339,9 @@ class ImportBundleUseCase:
                         code=TransferWarningCode.SCHEDULE_IMPORT_FAILED,
                         message=f"Schedule could not be applied: {exc}",
                         project_ref=project.ref,
-                        details={"project_id": project_id},
+                        details={
+                            "project_id": project_id,
+                            "schedule": {**asdict(project.schedule), "disabled": not decisions.schedule.enable},
+                        },
                     )
                 )

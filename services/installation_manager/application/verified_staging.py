@@ -31,6 +31,7 @@ from ..domain.release_manifest import (
     StagingError,
     canonical_json,
     digest_of,
+    preserves_schedule_contract,
 )
 from ..infrastructure.catalog_files import read_selected_manifest
 from ..infrastructure.deployment_release import committed_settings, project_settings
@@ -443,6 +444,8 @@ class VerifiedStaging:
             or not (REQUIRED_SERVICES - {"migrate"}) <= observed.images.keys()
         ):
             raise incompatible("The applied and independently observed source release do not agree")
+        if not preserves_schedule_contract(observed.revision, schema.target_revision):
+            raise incompatible("Zoned schedules require database revision 0079 or newer")
         if Version(manifest.version) < Version(observed.version):
             raise incompatible("Selecting an earlier release requires a verified recovery plan")
         for route in schema.from_releases:

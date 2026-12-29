@@ -7,7 +7,10 @@ from typing import Any, Literal
 import pandas as pd
 from pydantic import Field, model_validator
 
+from core.time_zones import validate_time_zone
+
 from src.node_dsl.node_mixins.column_rules import ColumnRuleOperation, RuleModel
+from src.utils.datetime_literals import DateTimePolicy
 
 from .column_operations import transform_column
 
@@ -20,9 +23,12 @@ class Replacement(RuleModel):
 class ReplaceParams(RuleModel):
     pairs: list[Replacement] = Field(min_length=1)
     legacy_dictionary: dict[str, Any] | None = None
+    datetime_policy: DateTimePolicy | None = None
 
     @model_validator(mode="after")
     def unique_keys(self):
+        if self.legacy_dictionary is not None and self.datetime_policy is not None:
+            raise ValueError("Convert the legacy replacement dictionary to explicit pairs first")
         keys = [(type(pair.old).__name__, pair.old) for pair in self.pairs]
         if len(keys) != len(set(keys)):
             raise ValueError("Duplicate replacement keys")
@@ -42,6 +48,7 @@ class RegexParams(RuleModel):
 
 class TimezoneParams(RuleModel):
     timezone: str = "Europe/Moscow"
+    report_nat: bool = False
 
     @model_validator(mode="after")
     def valid_timezone(self):
@@ -50,7 +57,15 @@ class TimezoneParams(RuleModel):
 
 
 class PeriodParams(RuleModel):
+    calendar_zone: str | None = None
     period: Literal["month", "week", "year", "day", "hour", "minute", "second"] = "month"
+
+
+    @model_validator(mode="after")
+    def valid_calendar_zone(self):
+        if self.calendar_zone is not None:
+            self.calendar_zone = validate_time_zone(self.calendar_zone)
+        return self
 
 
 class DeltaParams(RuleModel):
@@ -60,6 +75,13 @@ class DeltaParams(RuleModel):
     hours: int = 0
     minutes: int = 0
     seconds: int = 0
+    basis: Literal["calendar", "elapsed"] = "calendar"
+
+    @model_validator(mode="after")
+    def elapsed_units(self):
+        if self.basis == "elapsed" and (self.years or self.months):
+            raise ValueError("Elapsed offsets cannot contain years or months")
+        return self
 
 
 class SplitParams(RuleModel):

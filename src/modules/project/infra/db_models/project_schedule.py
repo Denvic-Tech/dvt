@@ -1,5 +1,7 @@
+from datetime import datetime
 from uuid import uuid4
 
+import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, Column, Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
@@ -27,6 +29,15 @@ class ProjectScheduleRecord(TimestampedModel, SQLModel, table=True):
         description="ID пользователя, который последним сохранил расписание",
     )
     cron: str = Field(nullable=False, description="CRON выражение для запуска проекта")
+    time_zone: str = Field(default="UTC", sa_column_kwargs={"server_default": "UTC"})
+    row_version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
+    rule_revision: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
+    next_planned_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
+    last_planned_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
+    pending_gaps: list[str] | None = Field(default=None, sa_type=sa.JSON)
+    calendar_version: str | None = None
+    suspension_reason: str | None = None
+    suspended_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
     disabled: bool = Field(default=False, nullable=False, description="Отключено ли расписание")
     mode: PipelineExecutionMode = Field(
         default=PipelineExecutionMode.FULL,
@@ -62,4 +73,30 @@ class ProjectScheduleRecord(TimestampedModel, SQLModel, table=True):
             "retry_max_delay_seconds BETWEEN 1 AND 86400",
             name="check_project_schedules_retry_max_delay",
         ),
+    )
+
+
+class ScheduleOccurrenceRecord(SQLModel, table=True):
+    """Immutable rule snapshot. History survives deletion of a schedule and its chains."""
+    __tablename__ = "project_schedule_occurrences"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    schedule_id: str
+    rule_revision: int
+    cron: str
+    time_zone: str
+    local_slot: str
+    offset_seconds: int | None = None
+    planned_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
+    observed_at: datetime = Field(sa_type=sa.DateTime(timezone=True))
+    disposition: str
+    run_id: str | None = Field(default=None, unique=True)
+    skipped_until: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))
+    operator_id: str | None = None
+    reason: str | None = None
+
+    __table_args__ = (
+        sa.UniqueConstraint("schedule_id", "rule_revision", "local_slot", name="uq_schedule_civil_slot"),
+        sa.Index("ix_schedule_occurrences_observed", "observed_at"),
+        sa.Index("ix_schedule_occurrences_history", "schedule_id", "observed_at"),
     )

@@ -29,6 +29,7 @@ from .schemas import (
     MasterFormCreateRequest,
     MasterFormDetailsSchema,
     MasterFormEditorRequest,
+    MasterFormSchemaPreviewResponse,
     MasterFormScratch,
     MasterFormSummarySchema,
     MasterFormUpdateMetaRequest,
@@ -209,6 +210,22 @@ async def list_master_form_versions(
 
 
 @router.post(
+    "/{form_id}/schema/preview",
+    response_model=MasterFormSchemaPreviewResponse,
+    responses={404: {"model": MasterFormErrorSchema}, 409: {"model": MasterFormErrorSchema}},
+)
+async def preview_master_form_schema(
+    form_id: str, payload: SaveFormSchemaRequest, user: UserAccessOnly, session: AsyncSessionDepends
+):
+    """Check candidate field semantics and composite keys without creating a version."""
+    return await build_master_forms_use_cases(session).save_schema.preview(
+        actor_from_user(user), form_id, payload.schema_snapshot.to_domain(),
+        expected_schema_rev=payload.expected_schema_rev,
+        expected_version=payload.expected_version,
+    )
+
+
+@router.post(
     "/{form_id}/schema",
     response_model=SchemaSaveOutcomeResponse,
     responses={404: {"model": MasterFormErrorSchema}, 409: {"model": MasterFormErrorSchema}},
@@ -222,6 +239,8 @@ async def save_master_form_schema(
         schema=payload.schema_snapshot.to_domain(),
         version_tag=payload.version_tag,
         expected_schema_rev=payload.expected_schema_rev,
+        expected_version=payload.expected_version,
+        expected_data_rev=payload.expected_data_rev,
     )
     await session.commit()
     return result

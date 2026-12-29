@@ -1,9 +1,9 @@
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from src.enums import ExtensionDepsStatus
+from src.schemas.http.event_time import EventRead, EventTime
 
 
 class ExtensionManifestNodeSchema(BaseModel):
@@ -58,7 +58,7 @@ class ExtensionCatalogVersionSchema(BaseModel):
     incompatibility_details: list[ExtensionCompatibilityDifferenceSchema] = Field(default_factory=list)
 
 
-class ExtensionReadSchema(BaseModel):
+class ExtensionReadSchema(EventRead):
     id: str | None = None
     name: str
     display_name: str
@@ -76,9 +76,9 @@ class ExtensionReadSchema(BaseModel):
     catalog_versions: list[ExtensionCatalogVersionSchema] = Field(default_factory=list)
     recommended_version: str | None = None
     error_message: str | None = None
-    installed_at: datetime | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
+    installed_at: EventTime | None = None
+    created_at: EventTime | None = None
+    updated_at: EventTime | None = None
 
 
 class ExtensionStateReadSchema(BaseModel):

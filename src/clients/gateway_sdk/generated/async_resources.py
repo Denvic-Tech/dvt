@@ -3,6 +3,20 @@ from __future__ import annotations
 from typing import Any
 
 from src.clients.gateway_sdk.generated.models import *  # noqa: F403
+from src.clients.gateway_sdk.generated.models import (
+    ClockCorrection,
+    ClockHold,
+    ProjectScheduleResponse,
+    ProjectScheduleV2Patch,
+    ProjectScheduleV2Request,
+    ScheduleCapabilities,
+    SchedulePreviewRequest,
+    SchedulePreviewResponse,
+    ScheduleResponse,
+    ScheduleSuspensionRequest,
+    UserReadSchema,
+    UserTimeZoneUpdate,
+)
 from src.clients.gateway_sdk.models_extra import BinaryPayload, FileUpload, open_file_upload
 from src.clients.gateway_sdk.resources.base import AsyncResourceBase
 
@@ -654,6 +668,21 @@ class AsyncSystemResource(AsyncResourceBase):
         )
 
 class AsyncUserResource(AsyncResourceBase):
+    async def time_zones(self) -> list[str]:
+        return await self._request_json(
+            method='GET',
+            path='/user/time-zones',
+            response_type=list[str],
+        )
+
+    async def update_time_zone(self, *, data: UserTimeZoneUpdate | dict) -> UserReadSchema:
+        return await self._request_json(
+            method='PATCH',
+            path='/user/time-zone',
+            data=data,
+            response_type=UserReadSchema,
+        )
+
     async def info(self) -> UserReadSchema:
         return await self._request_json(
             method='GET',
@@ -808,7 +837,88 @@ class AsyncProjectsJsonResource(AsyncResourceBase):
             response_type=JSONData,
         )
 
+class AsyncProjectsSchedulerV2Resource(AsyncResourceBase):
+    schedule: AsyncProjectsSchedulerV2ScheduleResource
+
+    async def scheduled(self) -> list[ProjectScheduleResponse]:
+        return await self._request_json(
+            method='GET',
+            path='/projects/scheduler/v2/scheduled',
+            response_type=list[ProjectScheduleResponse],
+        )
+
+    async def capabilities(self) -> ScheduleCapabilities:
+        return await self._request_json(
+            method='GET',
+            path='/projects/scheduler/v2/capabilities',
+            response_type=ScheduleCapabilities,
+        )
+
+    async def preview(self, *, data: SchedulePreviewRequest | dict) -> SchedulePreviewResponse:
+        return await self._request_json(
+            method='POST',
+            path='/projects/scheduler/v2/preview',
+            data=data,
+            response_type=SchedulePreviewResponse,
+        )
+
+    async def suspend(self, *, id: str, data: ScheduleSuspensionRequest | dict) -> ProjectScheduleResponse:
+        return await self._request_json(
+            method='POST',
+            path='/projects/scheduler/v2/suspend/{project_id}',
+            path_params={'project_id': id},
+            data=data.model_dump(mode="json") if isinstance(data, ScheduleSuspensionRequest) else data,
+            response_type=ProjectScheduleResponse,
+        )
+
+class AsyncProjectsSchedulerV2ScheduleResource(AsyncResourceBase):
+    async def create(self, *, data: ProjectScheduleV2Request | dict) -> ProjectScheduleResponse:
+        return await self._request_json(
+            method='POST',
+            path='/projects/scheduler/v2/schedule',
+            data=data,
+            response_type=ProjectScheduleResponse,
+        )
+
+    async def update(self, *, id: str, data: ProjectScheduleV2Patch | dict) -> ProjectScheduleResponse:
+        return await self._request_json(
+            method='PATCH',
+            path='/projects/scheduler/v2/schedule/{project_id}',
+            path_params={'project_id': id},
+            data=data,
+            response_type=ProjectScheduleResponse,
+        )
+
+    async def delete(self, *, id: str, expected_row_version: int) -> ScheduleResponse:
+        return await self._request_json(
+            method='DELETE',
+            path='/projects/scheduler/v2/schedule/{project_id}',
+            path_params={'project_id': id},
+            query={'expected_row_version': expected_row_version},
+            response_type=ScheduleResponse,
+        )
+
+class AsyncProjectsSchedulerClockHoldsResource(AsyncResourceBase):
+    async def list(self, *, limit: int = 100, after: str | None = None) -> list[ClockHold]:
+        return await self._request_json(
+            method='GET',
+            path='/projects/scheduler/clock-holds',
+            query={'limit': limit, 'after': after},
+            response_type=list[ClockHold],
+        )
+
+    async def resolve(self, *, run_id: str, data: ClockCorrection | dict) -> None:
+        return await self._request_json(
+            method='POST',
+            path='/projects/scheduler/clock-holds/{run_id}/resolve',
+            path_params={'run_id': run_id},
+            data=data,
+            response_type=None,
+        )
+
 class AsyncProjectsSchedulerResource(AsyncResourceBase):
+    v2: AsyncProjectsSchedulerV2Resource
+    clock_holds: AsyncProjectsSchedulerClockHoldsResource
     schedule: AsyncProjectsSchedulerScheduleResource
 
     async def scheduled(self) -> list[ProjectScheduleResponse]:

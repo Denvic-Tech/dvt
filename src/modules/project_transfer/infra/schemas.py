@@ -126,6 +126,7 @@ class ProjectFileDoc(BaseModel):
 
 
 class ScheduleDoc(BaseModel):
+    time_zone: str = "UTC"
     cron: str
     mode: str
     force_exec: bool = False
@@ -245,6 +246,7 @@ class VariableDecisionSchema(BaseModel):
 
 
 class ScheduleDecisionSchema(BaseModel):
+    preview_tokens: dict[str, str] = Field(default_factory=dict)
     import_schedule: bool = Field(False, description="Импортировать расписание из бандла")
     enable: bool = Field(False, description="Включить расписание после импорта")
     conflict: ConflictDecision = Field(
@@ -335,6 +337,11 @@ class ProjectPreviewSchema(BaseModel):
     subgraph_count: int
     files_total_size: int
     variables: list[VariablePreviewSchema]
+    schedule_time_zone: str | None = None
+    schedule_cron: str | None = None
+    schedule_next_runs: list[datetime] = Field(default_factory=list)
+    schedule_preview_token: str | None = None
+    schedule_error: str | None = None
     has_schedule_in_bundle: bool
     has_existing_schedule: bool
 

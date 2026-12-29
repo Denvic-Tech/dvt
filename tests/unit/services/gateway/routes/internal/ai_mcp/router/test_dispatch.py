@@ -25,6 +25,7 @@ DISPATCH_CASES = [
     ("create_project", ("session",), False),
     ("list_project_schedules", ("session",), False),
     ("get_project_schedule", ("session",), False),
+    ("preview_project_schedule", ("session",), False),
     ("set_project_schedule", ("session",), False),
     ("update_project_schedule", ("session",), False),
     ("set_project_schedule_enabled", ("session",), False),

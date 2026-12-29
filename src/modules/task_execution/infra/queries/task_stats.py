@@ -85,8 +85,9 @@ def _scope_filters(
 
 
 def compute_hourly_window(now: datetime, *, hours: int = 24) -> tuple[datetime, datetime]:
-    """Hour-aligned window ending at ``now``: ``hours`` buckets, the last one partial."""
-    window_start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
+    """Complete elapsed hours ending at now, independent of the display calendar."""
+    now = _ensure_utc(now).astimezone(UTC)
+    window_start = now - timedelta(hours=hours)
     return window_start, now
 
 
@@ -104,9 +105,8 @@ def aggregate_runs(
 
     for queued_at, status in rows:
         index = int((_ensure_utc(queued_at) - window_start) // bucket)
-        if index < 0:
+        if index < 0 or _ensure_utc(queued_at) >= window_end:
             continue
-        index = min(index, bucket_count - 1)
 
         status_value = TaskExecutionStatus(status)
         if status_value is TaskExecutionStatus.SUCCESS:
@@ -150,12 +150,12 @@ async def get_runs_window_stats(
     organization_id: str | None,
     owner_user_id: str | None,
 ) -> RunsWindowStats:
-    """Run counts per hour inside ``[window_start, window_end]`` for the access scope."""
+    """Run counts per hour inside ``[window_start, window_end)`` for the access scope."""
     stmt = sa.select(TaskRecord.queued_at, TaskRecord.status).where(
         *_root_run_filters(),
         *_scope_filters(organization_id, owner_user_id),
         TaskRecord.queued_at >= window_start,
-        TaskRecord.queued_at <= window_end,
+        TaskRecord.queued_at < window_end,
     )
     rows: Sequence[sa.Row] = (await session.execute(stmt)).all()
     return aggregate_runs(

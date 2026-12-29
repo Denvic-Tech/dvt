@@ -26,6 +26,7 @@ from ..domain.release_manifest import (
     UtcDate,
     VersionText,
     canonical_json,
+    preserves_schedule_contract,
     strict_json,
 )
 from ..infrastructure.catalog_files import (
@@ -242,7 +243,8 @@ class ReleaseCatalog:
             candidates = [
                 states[key]
                 for route in row.from_releases
-                if (key := (Version(route.version), route.revision)) in states
+                if preserves_schedule_contract(route.revision, row.target_revision)
+                and (key := (Version(route.version), route.revision)) in states
             ]
             if candidates:
                 # Ties prefer the newer supported intermediate path deterministically.
@@ -283,6 +285,8 @@ class ReleaseCatalog:
         installer: str | None = None,
     ) -> SelectedRelease:
         """Select one step; ``installer`` is the version of the installer that will start it."""
+        if observed and not preserves_schedule_contract(observed.revision, row.target_revision):
+            raise incompatible("Zoned schedules require database revision 0079 or newer")
         if self.verify is None:
             raise invalid_package("No DVT release trust verifier is configured")
         url = self._manifest_url(row.version, row.manifest_digest)

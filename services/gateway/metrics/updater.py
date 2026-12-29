@@ -48,7 +48,7 @@ class MetricsUpdaterManager:
         self.cache.set_feature_availability("product_adoption", True)
         self.cache.set_feature_availability("mttr", True)
         self.cache.set_feature_availability("node_stability", False)
-        self.cache.set_feature_availability("schedule_reliability", False)
+        self.cache.set_feature_availability("schedule_reliability", True)
         self.cache.set_feature_availability("worker_heartbeat_gap", False)
         self.cache.set_feature_availability("worker_stale_total", False)
         self.cache.set_feature_availability("graph_version_dimension", False)
@@ -128,7 +128,7 @@ class MetricsUpdaterManager:
         async with AsyncSessionLocal() as session:
             await self._execute_collector("pipeline", self._db_interval, lambda: collect_pipeline_metrics(session))
             await self._execute_collector("adoption", self._db_interval, lambda: collect_adoption_metrics(session))
-            await self._execute_collector("schedule", self._db_interval, collect_schedule_metrics)
+            await self._execute_collector("schedule", self._db_interval, lambda: collect_schedule_metrics(session))
 
     async def _execute_collector(
         self,

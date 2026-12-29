@@ -12,6 +12,8 @@ from typing import Literal
 
 import yaml
 
+from core.time_zones import validate_time_zone
+
 from ..domain.operation_state import (
     FailureReason,
     InstanceIdentity,
@@ -127,6 +129,18 @@ def effective_config(
     left alone, and the flag only supplies the Gateway's initial runtime setting.
     """
     environment = dict(values)
+    if request.kind is OperationKind.INSTALL and values.get("DVT_INITIAL_TIME_ZONE"):
+        source = values.get("DVT_INITIAL_TIME_ZONE_SOURCE", "explicit")
+        if source not in {"explicit", "host"}:
+            raise compose_error("Invalid time zone detection source")
+        try:
+            name = validate_time_zone(values["DVT_INITIAL_TIME_ZONE"])
+        except ValueError as exc:
+            if source == "explicit":
+                raise compose_error(str(exc)) from exc
+            name = ""
+        environment["DVT_INITIAL_TIME_ZONE"] = name
+        environment["DVT_INITIAL_TIME_ZONE_SOURCE"] = source
     public_origins = [
         origin.strip() for origin in values.get("DVT_PUBLIC_URL", "").split(";") if origin.strip()
     ]

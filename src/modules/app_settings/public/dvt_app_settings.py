@@ -94,6 +94,20 @@ class DccSettings(SettingsModel):
 
 
 class RuntimeSettings(SettingsModel):
+    time_zone: str = setting(
+        section="general",
+        default="UTC",
+        setup_label="DVT time zone",
+        description="IANA zone for inherited displays and newly suggested schedules.",
+        superadmin_only=True,
+    )
+    zoned_schedules_enabled: bool = setting(
+        section="execution",
+        default=False,
+        setup_label="Enable writing local schedules",
+        description="Allow new local rules and conversions. Existing rules keep running.",
+        superadmin_only=True,
+    )
     max_task_duration_sec: int | None = setting(
         section="execution", unit="s", keywords=("timeout",),
         default=None,

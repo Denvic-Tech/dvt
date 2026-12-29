@@ -368,3 +368,18 @@ def test_install_unit_refuses_before_the_saved_script_changes(data, unit_host, c
     assert script.read_bytes() == b"# the saved script\n"
     assert {path.name: path.read_bytes() for path in unit.parent.iterdir()} == units
     assert systemctl == []
+
+
+def test_installation_zone_detected_outside_container(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE", "Europe/Moscow")
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE_SOURCE", "host")
+    assert host_bootstrap.initial_time_zone() == {
+        "initial_time_zone": "Europe/Moscow",
+        "initial_time_zone_source": "host",
+    }
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE", "../etc/localtime")
+    assert not host_bootstrap.initial_time_zone()
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE_SOURCE", "explicit")
+    with pytest.raises(ValueError, match="IANA"):
+        host_bootstrap.initial_time_zone()

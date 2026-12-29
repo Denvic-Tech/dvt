@@ -101,3 +101,7 @@ Old ports and migration bookkeeping are retained for rollback. Repeated upgrades
 never overwrite configured contracts. Downgrade restores the original record when
 the contract is unchanged; edited contracts remain stored, while the previous
 application uses the retained old ports.
+
+## Date and time options
+
+For an aware source column you can set `params.calendar_zone` to an IANA name such as `Europe/Berlin`. The rule converts each instant to that calendar, removes the zone and calculates civil boundaries. This keeps Monday week starts stable across clock changes. Assign a source zone before using this option on unlabelled data. Omitting the option preserves the original calculation.

@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from src.enums import AIAnalysisStatus
 from src.schemas.http.ai_analysis_service import AIServiceAnalysisResultSchema
+from src.schemas.http.event_time import EventRead, EventTime
 
 
 class AIAnalysisCreateSchema(BaseModel):
@@ -15,27 +16,27 @@ class AIAnalysisCreateResponseSchema(BaseModel):
     status: AIAnalysisStatus
 
 
-class AIAnalysisReadSchema(BaseModel):
+class AIAnalysisReadSchema(EventRead):
     request_id: str
     project_id: str
     status: AIAnalysisStatus
     title: str | None
     result: AIServiceAnalysisResultSchema | None
     error: str | None
-    created_at: datetime
-    updated_at: datetime
+    created_at: EventTime
+    updated_at: EventTime
     started_at: datetime | None
     finished_at: datetime | None
 
 
-class AIAnalysisHistoryItemSchema(BaseModel):
+class AIAnalysisHistoryItemSchema(EventRead):
     request_id: str
     project_id: str
     task_id: str | None
     status: AIAnalysisStatus
     title: str | None
-    created_at: datetime
-    updated_at: datetime
+    created_at: EventTime
+    updated_at: EventTime
     started_at: datetime | None
     finished_at: datetime | None
     error: str | None

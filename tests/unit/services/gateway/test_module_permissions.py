@@ -12,8 +12,10 @@ from services.gateway.main_router import router
 from services.gateway.policies.admin_user import ensure_role_assignable
 from services.gateway.routes.internal.ai_mcp.router.registry import TOOLS
 from services.gateway.routes.public.project import task
+from services.gateway.routes.user import profile_settings
 
 from src.enums import DVTDefaultRoles
+from src.modules.app_settings.public.time_zones import TimeZoneSettings
 from src.modules.user.infra.fastapi.dependencies import get_user_access_only, get_user_any_auth
 from src.utils.access_control import get_access_scope
 from src.utils.permissions import ROLE_PERMISSIONS, ModulePermission, permissions_for_role
@@ -47,6 +49,7 @@ def actor(role):
 def app_for(user):
     app = FastAPI()
     app.include_router(router)
+    app.dependency_overrides[profile_settings] = TimeZoneSettings
     for dependency in (
         get_user_access_only,
         get_user_any_auth,
@@ -144,6 +147,8 @@ def test_gateway_routes_have_explicit_permissions_or_exemptions():
         "get_system_state",
         "get_runtime_config",
         "get_user_info",
+        "get_user_time_zones",
+        "update_user_time_zone",
         "get_setup_status",
         "pair_setup",
         "submit_setup_step_organization",

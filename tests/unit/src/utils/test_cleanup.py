@@ -43,7 +43,7 @@ def test_clean_old_logs_skips_error_logs_in_non_batch_delete():
 
     assert deleted == 3
     delete_query = str(begin_conn.execute.call_args.args[0])
-    assert "created_at < :ts" in delete_query
+    assert "created_at_utc < :ts" in delete_query
     assert "UPPER(level) != 'ERROR'" in delete_query
 
 
@@ -72,7 +72,7 @@ def test_clean_old_logs_skips_error_logs_in_batch_delete():
 
     assert deleted == 2
     delete_query = str(begin_conn.execute.call_args_list[0].args[0])
-    assert "created_at < :ts" in delete_query
+    assert "created_at_utc < :ts" in delete_query
     assert "UPPER(level) != 'ERROR'" in delete_query
 
 

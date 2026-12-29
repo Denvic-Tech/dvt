@@ -326,6 +326,9 @@ services:
       DVT_ENABLE_AI_ANALYSIS: ${DVT_ENABLE_AI_ANALYSIS:-false}
       DVT_AI_SERVICE_URL: ${DVT_AI_SERVICE_URL:-}
       DVT_AI_SERVICE_API_KEY: ${DVT_AI_SERVICE_API_KEY:-}
+      # The Gateway consumes this hint once, before initial account setup.
+      DVT_INITIAL_TIME_ZONE: ${DVT_INITIAL_TIME_ZONE:-}
+      DVT_INITIAL_TIME_ZONE_SOURCE: ${DVT_INITIAL_TIME_ZONE_SOURCE:-explicit}
       # Only the initial value of the runtime setting ai_mcp.enabled, used once when never stored.
       DVT_AI_MCP_ENABLED: ${DVT_AI_MCP_ENABLED:-false}
       DVT_AI_MCP_SKILLS_FETCH_URL: ${DVT_AI_MCP_SKILLS_FETCH_URL:-}

@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-
-SetupFieldType: TypeAlias = Literal["text", "password", "email", "number", "boolean"]
-SetupFieldValue: TypeAlias = str | int | float | bool
+SetupFieldType = Literal["text", "password", "email", "number", "boolean"]
+SetupFieldValue = str | int | float | bool
 
 
 class SetupStepField(BaseModel):
+    time_zone_source: str | None = None
+    time_zone_options: list[str] | None = None
     key: str = Field(..., description="Unique field key within the setup step.")
     label: str = Field(..., description="Human-readable field label.")
     type: SetupFieldType = Field(..., description="Frontend field type.")

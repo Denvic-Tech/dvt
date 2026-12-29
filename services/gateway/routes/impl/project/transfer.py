@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from functools import lru_cache
+from hashlib import sha256
 from typing import BinaryIO
 from urllib.parse import quote
 
@@ -14,7 +16,9 @@ from pydantic import ValidationError
 
 from src.clients.scheduler_client import SchedulerClient
 from src.db import AsyncSession, async_engine
+from src.modules.app_settings.public.time_zones import get_time_zone_settings
 from src.modules.db_connection import build_connection_service
+from src.modules.project.infra.schedule_calendar import preview as preview_calendar
 from src.modules.project_transfer.domain.exceptions import BundleTooLargeError, InvalidBundleError
 from src.modules.project_transfer.domain.value_objects import TransferActor, TransferWarning
 from src.modules.project_transfer.flow.use_cases import (
@@ -45,6 +49,7 @@ from src.modules.project_transfer.infra.schemas import (
 from src.modules.project_transfer.infra.serialization import read_bundle, write_bundle
 from src.modules.user.infra.db_models import UserRecord
 from src.modules.user.infra.repositories import SQLAlchemyUserRepository
+from src.schemas.internal.project_scheduler import SchedulePreviewRequest
 from src.utils.user_roles import user_has_admin_access, user_has_global_access
 
 import config
@@ -165,6 +170,18 @@ async def export_route_impl(
     return StreamingResponse(_iter_stream(stream), media_type=BUNDLE_MEDIA_TYPE, headers=headers)
 
 
+def _preview_rule(project, target, version):
+    # Tie confirmation to the destination, so an intervening change invalidates it.
+    schedule = project.schedule
+    forecast = preview_calendar(SchedulePreviewRequest(
+        project_id=project.ref, cron=schedule.cron, time_zone=schedule.time_zone,
+    ), datetime.now(UTC))
+    token = sha256(json.dumps([
+        target.project_id, version, forecast.preview_token,
+    ]).encode()).hexdigest()
+    return forecast, token
+
+
 async def preview_import_route_impl(
     *,
     file: UploadFile,
@@ -185,7 +202,38 @@ async def preview_import_route_impl(
         node_types=_node_catalog(session),
         master_forms=SQLMasterFormsTransferGateway(session),
     ).execute(bundle, target, actor=_actor(user))
-    return mappers.preview_to_schema(preview)
+    result = mappers.preview_to_schema(preview)
+    if result.can_manage_schedules and any(p.schedule for p in bundle.projects):
+        from sqlalchemy import select
+
+        from src.modules.project.infra.db_models import ProjectScheduleRecord
+
+        version, existing_zone = None, "UTC"
+        if target.project_id and any(p.has_existing_schedule for p in result.projects):
+            row = (await session.execute(
+                select(ProjectScheduleRecord.row_version, ProjectScheduleRecord.time_zone).where(
+                    ProjectScheduleRecord.project_id == target.project_id
+                )
+            )).one_or_none()
+            if row is not None:
+                version, existing_zone = row
+        settings = await get_time_zone_settings(session)
+        by_ref = {p.ref: p for p in result.projects}
+        for project in bundle.projects:
+            if project.schedule is None:
+                continue
+            item = by_ref[project.ref]
+            item.schedule_time_zone = project.schedule.time_zone
+            item.schedule_cron = project.schedule.cron
+            try:
+                forecast, token = _preview_rule(project, target, version)
+                item.schedule_next_runs = [i.planned_at for i in forecast.next_runs]
+                item.schedule_preview_token = token
+                if not settings.zoned_schedules_enabled and (forecast.time_zone != "UTC" or existing_zone != "UTC"):
+                    item.schedule_error = "Named-zone scheduling is disabled on this installation."
+            except ValueError:
+                item.schedule_error = "Invalid schedule or unsupported time zone."
+    return result
 
 
 async def import_route_impl(
@@ -202,12 +250,40 @@ async def import_route_impl(
         await _read_upload(file),
         max_uncompressed_bytes=config.OTHER.PROJECT_TRANSFER_BUNDLE_MAX_UNCOMPRESSED_BYTES,
     )
+    schedules = ProjectSchedulerGateway(session, scheduler_client)
+    if decisions.schedule.import_schedule and _actor(user).can_manage_schedules:
+        # Only lookup existing destination metadata after verifying project access.
+        from src.modules.project_transfer.domain.types import ConflictDecision
+        from src.modules.project_transfer.flow.providers import ImportTargetValidator
+
+        context = await ImportTargetValidator(SQLProjectTransferWriteRepository(session)).validate(
+            bundle, target, actor=_actor(user)
+        )
+        existing = await schedules.read(target.project_id) if context.project else None
+        settings = await get_time_zone_settings(session)
+        for project in bundle.projects:
+            rule = project.schedule
+            if rule is None or (existing and decisions.schedule.conflict != ConflictDecision.OVERWRITE):
+                continue
+            try:
+                forecast, token = _preview_rule(
+                    project, target, schedules.version_for(target.project_id)
+                )
+            except ValueError as exc:
+                raise InvalidBundleError("Invalid schedule or unsupported time zone") from exc
+            zoned = forecast.time_zone != "UTC" or (existing is not None and existing.time_zone != "UTC")
+            if zoned and not settings.zoned_schedules_enabled:
+                raise InvalidBundleError("Named-zone scheduling is disabled")
+            provided = request.schedule.preview_tokens.get(project.ref)
+            if provided != token and (provided or zoned):
+                raise InvalidBundleError("Review the latest destination schedule preview before importing")
+            schedules.expect_forecast(rule, tuple(i.planned_at for i in forecast.next_runs))
     result = await ImportBundleUseCase(
         repository=SQLProjectTransferWriteRepository(session),
         connections=_connections_gateway(user),
         node_types=_node_catalog(session),
         master_forms=SQLMasterFormsTransferGateway(session),
-        schedules=ProjectSchedulerGateway(session, scheduler_client),
+        schedules=schedules,
         cipher=PassphraseSecretsCipher(),
     ).execute(bundle, target, decisions, actor=_actor(user))
     return mappers.result_to_schema(result)

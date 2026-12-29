@@ -20,14 +20,6 @@ from src.schemas.internal.project_scheduler import (
 )
 
 
-class _FakeScalarResult:
-    def __init__(self, first_value):
-        self._first = first_value
-
-    def first(self):
-        return self._first
-
-
 class _FakeAsyncSession:
     def __init__(self) -> None:
         self.committed = False
@@ -50,137 +42,143 @@ class _FakeAsyncSessionFactory:
         return False
 
 
-@pytest.mark.asyncio
-async def test_patch_schedule_recomputes_next_run_time_when_cron_changes(monkeypatch):
+@pytest.fixture
+async def calendar_manager(async_test_db_engine, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from src.modules.app_settings.infra.db_models import AppSettingValueRecord
+    from src.modules.project.infra.db_models import ProjectRecord
+
+    monkeypatch.setattr(project_scheduler_module, "engine", async_test_db_engine)
+    monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: datetime(2026, 4, 7, 9, 10, tzinfo=UTC))
+    async with AsyncSession(async_test_db_engine) as session:
+        session.add(ProjectRecord(id="project-1", name="test", user_id="user-1", organization_id="org"))
+        session.add(AppSettingValueRecord(key="runtime.zoned_schedules_enabled", value="true"))
+        await session.commit()
     manager = ProjectSchedulerManager()
-    schedule = SimpleNamespace(
-        project_id="project-1",
-        cron="0 * * * *",
-        disabled=False,
-        scheduled_by_user_id="user-1",
-        mode=PipelineExecutionMode.FULL,
-        force_exec=False,
-        max_retries=0,
-        retry_delay_seconds=60,
-        retry_backoff=RetryBackoff.FIXED,
-        retry_max_delay_seconds=3600,
-    )
-    old_next_run_time = datetime(2026, 4, 7, 10, 0, tzinfo=UTC)
-    fake_session_factory = _FakeAsyncSessionFactory()
-    scheduled_calls = []
-
-    async def fake_get_project_schedules_by(*_args, **_kwargs):
-        return _FakeScalarResult(schedule)
-
-    async def fake_update_project_schedule(*_args, **_kwargs):
-        return schedule
-
-    monkeypatch.setattr(project_scheduler_module, "AsyncSession", fake_session_factory)
-    monkeypatch.setattr(
-        project_scheduler_module.project_schedule_crud,
-        "get_project_schedules_by",
-        fake_get_project_schedules_by,
-    )
-    monkeypatch.setattr(
-        project_scheduler_module.project_schedule_crud,
-        "update_project_schedule",
-        fake_update_project_schedule,
-    )
-    monkeypatch.setattr(
-        manager,
-        "get_job",
-        lambda _project_id: SimpleNamespace(
-            next_run_time=old_next_run_time,
-            kwargs={"mode": PipelineExecutionMode.FULL, "force_exec": False},
-        ),
-    )
-    monkeypatch.setattr(
-        manager,
-        "_schedule_project_in_memory",
-        lambda **kwargs: scheduled_calls.append(kwargs),
-    )
-
-    await manager.patch_project_schedule(
-        project_id="project-1",
-        patch=ProjectSchedulePatchRequest(cron="15 * * * *"),
-    )
-
-    assert fake_session_factory.session.committed is True
-    assert scheduled_calls == [
-        {
-            "project_id": "project-1",
-            "cron": "15 * * * *",
-            "next_run_time": None,
-        }
-    ]
+    manager.scheduler.start(paused=True)
+    await manager.schedule_project("project-1", "0 * * * *", "user-1")
+    try:
+        yield manager
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_patch_schedule_keeps_current_next_run_time_when_cron_is_unchanged(monkeypatch):
-    manager = ProjectSchedulerManager()
-    schedule = SimpleNamespace(
-        project_id="project-1",
-        cron="0 * * * *",
-        disabled=False,
-        scheduled_by_user_id="user-1",
-        mode=PipelineExecutionMode.FULL,
-        force_exec=False,
-        max_retries=0,
-        retry_delay_seconds=60,
-        retry_backoff=RetryBackoff.FIXED,
-        retry_max_delay_seconds=3600,
-    )
-    current_next_run_time = datetime(2026, 4, 7, 10, 0, tzinfo=UTC)
-    fake_session_factory = _FakeAsyncSessionFactory()
-    scheduled_calls = []
+async def test_patch_schedule_recomputes_next_run_time_when_cron_changes(calendar_manager):
+    manager = calendar_manager
+    before = await manager.get_scheduled_project("project-1")
+    assert before.next_run_time == datetime(2026, 4, 7, 10, 0, tzinfo=UTC)
+    await manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(cron="15 * * * *"))
+    after = await manager.get_scheduled_project("project-1")
+    assert after.cron == "15 * * * *"
+    assert after.next_run_time == datetime(2026, 4, 7, 9, 15, tzinfo=UTC)
+    assert after.rule_revision == before.rule_revision + 1
 
-    async def fake_get_project_schedules_by(*_args, **_kwargs):
-        return _FakeScalarResult(schedule)
 
-    async def fake_update_project_schedule(*_args, **_kwargs):
-        return schedule
-
-    monkeypatch.setattr(project_scheduler_module, "AsyncSession", fake_session_factory)
-    monkeypatch.setattr(
-        project_scheduler_module.project_schedule_crud,
-        "get_project_schedules_by",
-        fake_get_project_schedules_by,
-    )
-    monkeypatch.setattr(
-        project_scheduler_module.project_schedule_crud,
-        "update_project_schedule",
-        fake_update_project_schedule,
-    )
-    monkeypatch.setattr(
-        manager,
-        "get_job",
-        lambda _project_id: SimpleNamespace(
-            next_run_time=current_next_run_time,
-            kwargs={"mode": PipelineExecutionMode.FULL, "force_exec": False},
-        ),
-    )
-    monkeypatch.setattr(
-        manager,
-        "_schedule_project_in_memory",
-        lambda **kwargs: scheduled_calls.append(kwargs),
-    )
-
+@pytest.mark.asyncio
+async def test_patch_schedule_keeps_current_next_run_time_when_cron_is_unchanged(calendar_manager):
+    manager = calendar_manager
+    before = await manager.get_scheduled_project("project-1")
     await manager.patch_project_schedule(
-        project_id="project-1",
-        patch=ProjectSchedulePatchRequest(
-            mode=PipelineExecutionMode.METADATA_ONLY,
-            force_exec=True,
-        ),
+        "project-1", ProjectSchedulePatchRequest(mode=PipelineExecutionMode.METADATA_ONLY, force_exec=True)
+    )
+    after = await manager.get_scheduled_project("project-1")
+    assert after.mode == PipelineExecutionMode.METADATA_ONLY and after.force_exec
+    assert after.next_run_time == before.next_run_time
+    assert after.rule_revision == before.rule_revision
+    assert after.row_version == before.row_version + 1
+
+
+@pytest.mark.asyncio
+async def test_zone_only_edit_retry_only_legacy_and_stale_version(calendar_manager):
+    from fastapi import HTTPException
+
+    from src.schemas.internal.project_scheduler import (
+        ProjectScheduleV2ServicePatch,
+        SchedulePreviewRequest,
     )
 
-    assert fake_session_factory.session.committed is True
-    assert scheduled_calls == [
-        {
-            "project_id": "project-1",
-            "cron": "0 * * * *",
-            "next_run_time": current_next_run_time,
-        }
-    ]
+    manager = calendar_manager
+    before = await manager.get_scheduled_project("project-1")
+    request = SchedulePreviewRequest(project_id="project-1", cron=before.cron, time_zone="Asia/Kathmandu")
+    preview = await manager.preview_schedule(request)
+    patch = ProjectScheduleV2ServicePatch(
+        expected_row_version=before.row_version, time_zone=request.time_zone, preview_token=preview.preview_token,
+    )
+    after = await manager.save_v2("project-1", patch)
+    assert after.next_run_time == preview.next_runs[0].planned_at == datetime(2026, 4, 7, 9, 15, tzinfo=UTC)
+    assert after.rule_revision == before.rule_revision + 1
+    with pytest.raises(HTTPException) as stale:
+        await manager.save_v2("project-1", patch)
+    assert stale.value.status_code == 409
+    for op in (
+        manager.delete_project_schedule("project-1"),
+        manager.unschedule_project("project-1"),
+        manager.schedule_project("project-1", before.cron, "user-1"),
+        manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(disabled=True)),
+    ):
+        with pytest.raises(HTTPException) as conflict:
+            await op
+        assert conflict.value.status_code == 409
+    await manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(retry_delay_seconds=99))
+    latest = await manager.get_scheduled_project("project-1")
+    assert latest.time_zone == "Asia/Kathmandu" and latest.retry_delay_seconds == 99
+    assert latest.next_run_time == after.next_run_time
+
+
+@pytest.mark.asyncio
+async def test_repair_late_overlap_duplicate_and_recreation(calendar_manager, monkeypatch):
+    manager = calendar_manager
+
+    def clock(at):
+        monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: at)
+
+    original = manager.get_job("project-1").kwargs
+    clock(original["planned_at"])
+    await manager.start_scheduled_run(**original)
+    await manager.start_scheduled_run(**original)
+    first = await manager.get_scheduled_project("project-1")
+    assert first.latest_occurrence.disposition == "admitted"
+    assert first.latest_run_chain.occurrence.id == first.latest_occurrence.id
+    manager.scheduler.remove_job("project-1")
+    assert await manager.repair_registrations() == 1
+    clock(first.next_run_time)
+    await manager.start_scheduled_run(**manager.get_job("project-1").kwargs)
+    second = await manager.get_scheduled_project("project-1")
+    assert second.latest_occurrence.disposition == "overlap"
+    assert second.latest_run_chain.run_id == first.latest_run_chain.run_id
+    clock(second.next_run_time.replace(second=2))
+    await manager.start_scheduled_run(**manager.get_job("project-1").kwargs)
+    assert (await manager.get_scheduled_project("project-1")).latest_occurrence.disposition == "late"
+    previous = manager.get_job("project-1").kwargs
+    await manager.delete_project_schedule("project-1")
+    await manager.schedule_project("project-1", "0 * * * *", "user-1")
+    clock(previous["planned_at"])
+    await manager.start_scheduled_run(**previous)
+    assert (await manager.get_scheduled_project("project-1")).latest_run_chain is None
+
+
+@pytest.mark.asyncio
+async def test_suspension_retains_active_chain_and_skips_elapsed_slots(calendar_manager, monkeypatch):
+    from src.schemas.internal.project_scheduler import ScheduleSuspensionServiceRequest
+    manager = calendar_manager
+    original = manager.get_job("project-1").kwargs
+    monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: original["planned_at"])
+    await manager.start_scheduled_run(**original)
+    live = await manager.get_scheduled_project("project-1")
+    held = await manager.suspend_schedule("project-1", ScheduleSuspensionServiceRequest(
+        expected_row_version=live.row_version, scheduled_by_user_id="superadmin", reason="maintenance",
+    ))
+    assert not held.disabled and held.registration_state == "suspended"
+    assert held.next_run_time is None
+    monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: datetime(2026, 4, 8, 10, tzinfo=UTC))
+    resumed = await manager.suspend_schedule("project-1", ScheduleSuspensionServiceRequest(
+        expected_row_version=held.row_version, scheduled_by_user_id="superadmin", reason=None,
+    ))
+    assert resumed.latest_run_chain.run_id == held.latest_run_chain.run_id == live.latest_run_chain.run_id
+    assert resumed.latest_run_chain.state == ProjectScheduleRunStatus.PENDING
+    assert resumed.next_run_time == datetime(2026, 4, 8, 11, tzinfo=UTC)
 
 
 def _make_run(**overrides) -> ProjectScheduleRunRecord:

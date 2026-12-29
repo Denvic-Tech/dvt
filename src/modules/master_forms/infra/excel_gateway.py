@@ -110,7 +110,8 @@ def _excel_value(field: FieldSpec, raw: Any) -> Any:
         case FieldKind.DATE:
             return date.fromisoformat(value)
         case FieldKind.DATETIME:
-            return datetime.fromisoformat(value)
+            # Workbook date cells cannot carry a zone. Keep instants as unambiguous ISO text.
+            return value if field.is_instant else datetime.fromisoformat(value)
         case _:
             return value
 
@@ -327,6 +328,8 @@ class OpenpyxlFormExcelGateway(FormExcelGateway):
                 _write_cell(cell, field.name)
                 cell.font = Font(bold=True)
                 details = [field.kind.value, "Optional" if field.nullable else "Required"]
+                if field.is_instant:
+                    details.append("ISO 8601 text with Z or ±HH:MM, whole seconds")
                 if field.field_id in key_ids:
                     details.append("Unique key")
                 if field.description:

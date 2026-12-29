@@ -32,6 +32,13 @@ class FieldSpec:
     description: str | None = None
     type_params: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_instant(self) -> bool:
+        return (
+            self.kind == FieldKind.DATETIME
+            and self.type_params.get("time_semantics") == "instant_v1"
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "field_id": self.field_id,

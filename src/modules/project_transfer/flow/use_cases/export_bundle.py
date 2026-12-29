@@ -31,7 +31,12 @@ from ...domain.policies import (
     validate_passphrase,
 )
 from ...domain.repositories import ProjectTransferReadRepository
-from ...domain.types import BUNDLE_FILE_EXTENSION, BUNDLE_FORMAT_VERSION, TransferWarningCode
+from ...domain.types import (
+    BUNDLE_FILE_EXTENSION,
+    BUNDLE_FORMAT_VERSION,
+    LEGACY_BUNDLE_FORMAT_VERSION,
+    TransferWarningCode,
+)
 from ...domain.value_objects import (
     ConnectionBinding,
     ExportOptions,
@@ -207,7 +212,11 @@ class ExportBundleUseCase:
         instance = self._instance_info.get()
         bundle = ProjectBundle(
             manifest=BundleManifest(
-                format_version=BUNDLE_FORMAT_VERSION,
+                format_version=(
+                    BUNDLE_FORMAT_VERSION
+                    if any(p.schedule and p.schedule.time_zone != "UTC" for p in bundle_projects)
+                    else LEGACY_BUNDLE_FORMAT_VERSION
+                ),
                 dvt_version=instance.version,
                 exported_at=self._clock(),
                 source_instance_id=instance.instance_id,

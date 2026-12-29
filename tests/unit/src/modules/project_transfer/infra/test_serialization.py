@@ -165,3 +165,14 @@ def test_unsafe_entry_names_are_rejected():
         archive.writestr("../escape.json", "{}")
     with pytest.raises(InvalidBundleError):
         read_bundle(buffer.getvalue(), max_uncompressed_bytes=1_000)
+
+
+def test_zoned_bundle_cannot_be_mislabeled_as_legacy_utc():
+    bundle = _bundle()
+    bundle.projects[0].schedule.time_zone = "Europe/Berlin"
+    raw = write_bundle(bundle).read()
+    restored = read_bundle(raw, max_uncompressed_bytes=10_000_000)
+    assert restored.projects[0].schedule.time_zone == "Europe/Berlin"
+    bundle.manifest.format_version = 1
+    with pytest.raises(InvalidBundleError):
+        read_bundle(write_bundle(bundle).read(), max_uncompressed_bytes=10_000_000)

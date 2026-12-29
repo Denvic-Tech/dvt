@@ -30,9 +30,9 @@ def extension_record_to_domain(record: ExtensionRecord) -> Extension:
         catalog_versions=versions,
         recommended_version=recommended,
         error_message=record.error_message,
-        installed_at=record.installed_at,
-        created_at=record.created_at,
-        updated_at=record.updated_at,
+        installed_at=record.installed_at_utc or record.installed_at,
+        created_at=record.created_at_utc or record.created_at,
+        updated_at=record.updated_at_utc or record.updated_at,
     )
 
 

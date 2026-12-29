@@ -27,6 +27,17 @@ from src.pipeline.execution_mode import PipelineExecutionMode
 import config
 
 
+def _parse_datetimes(values: pd.Series, column: str) -> pd.Series:
+    # Keep the legacy parser and values. Report previously invisible losses without
+    # logging message contents or inferring the source zone from this worker.
+    parsed = pd.to_datetime(values, errors="coerce")
+    lost = int((values.notna() & parsed.isna()).sum())
+    if lost:
+        logger.warning("Queue column {!r}: {} datetime values became NaT. "
+                       "Check source formats and mixed offsets.", column, lost)
+    return parsed
+
+
 class ReadQueueTopic(DFOutputBaseNode):
     TITLE = "Read Queue Topic"
     ICON_KEY = "queue-topic"
@@ -275,7 +286,7 @@ class ReadQueueTopic(DFOutputBaseNode):
 
                                     df[col.name] = df[col.name].apply(to_bool).astype("boolean")
                                 elif dtype_upper in ("DATETIME", "TIMESTAMP"):
-                                    df[col.name] = pd.to_datetime(df[col.name], errors='coerce')
+                                    df[col.name] = _parse_datetimes(df[col.name], col.name)
                                 else:
                                     df[col.name] = df[col.name].astype(str)
                             except Exception as e:

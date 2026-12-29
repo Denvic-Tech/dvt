@@ -11,6 +11,9 @@ from src.modules.project.infra.queries import (
 from src.schemas.internal.project_scheduler import (
     ProjectSchedulePatchRequest,
     ProjectScheduleRequest,
+    ProjectScheduleV2Patch,
+    ProjectScheduleV2Request,
+    SchedulePreviewRequest,
 )
 from src.utils.access_control import get_access_scope
 from src.utils.user_roles import user_has_admin_access
@@ -35,6 +38,10 @@ async def _scheduler_call(method: str, **kwargs):
         async with SchedulerClient() as client:
             return await getattr(client, method)(**kwargs)
     except HTTPException as exc:
+        if exc.status_code == 409:
+            raise AIMCPHTTPError(
+                409, "SCHEDULE_CONFLICT", "Read the current schedule and preview the change again."
+            ) from exc
         if exc.status_code == 404:
             raise AIMCPHTTPError(
                 404, "SCHEDULE_NOT_FOUND", "Project schedule does not exist.",
@@ -142,11 +149,31 @@ async def get_project_schedule(*, session, principal: MCPPrincipal, project_id: 
     return {"schedule": items[0] if items else None}
 
 
+async def preview_project_schedule(
+    *, session, principal: MCPPrincipal, project_id: str, cron: str, time_zone: str,
+) -> dict:
+    _require_admin(principal)
+    await get_accessible_project(session, principal, project_id)
+    request = SchedulePreviewRequest(project_id=project_id, cron=cron, time_zone=time_zone)
+    preview = await _scheduler_call("preview_schedule", data=request.model_dump(mode="json"))
+    return preview.model_dump(mode="json")
+
+
+def _versioned_result(result) -> dict:
+    # Avoid returning task diagnostics outside the redacting history path.
+    return result.model_dump(mode="json", include={
+        "project_id", "cron", "time_zone", "row_version", "disabled", "next_run_time",
+        "registration_state", "rule_revision",
+    })
+
+
 async def set_project_schedule(
     *, session, principal: MCPPrincipal, project_id: str, cron: str,
     force_exec: bool = False, max_retries: int = 0,
     retry_delay_seconds: int = 60, retry_backoff: str = "fixed",
     retry_max_delay_seconds: int = 3600,
+    time_zone: str | None = None, preview_token: str | None = None,
+    expected_row_version: int | None = None,
 ) -> dict:
     _require_admin(principal)
     await get_accessible_project(session, principal, project_id)
@@ -160,6 +187,14 @@ async def set_project_schedule(
         session=session, principal=principal, project_id=project_id, target_node_ids=None,
     )
     payload = request.model_dump(mode="json")
+    if any(v is not None for v in (time_zone, preview_token, expected_row_version)):
+        req = ProjectScheduleV2Request.model_validate({
+            **payload, "time_zone": time_zone, "preview_token": preview_token,
+            "expected_row_version": expected_row_version,
+        })
+        data = req.model_dump(mode="json", exclude_none=True)
+        data["scheduled_by_user_id"] = principal.user.id
+        return _versioned_result(await _scheduler_call("schedule_project_v2", data=data))
     payload["scheduled_by_user_id"] = principal.user.id
     result = await _scheduler_call("schedule_project", data=payload)
     return result.model_dump(mode="json")
@@ -173,7 +208,7 @@ async def update_project_schedule(
     ))
     if (
         not isinstance(patch, dict) or not patch
-        or patch.keys() - SCHEDULE_FIELDS or any(value is None for value in patch.values())
+        or patch.keys() - SCHEDULE_FIELDS - {"time_zone", "preview_token", "expected_row_version"} or any(value is None for value in patch.values())
     ):
         raise AIMCPHTTPError(
             422, "INVALID_ARGUMENTS", "Provide non-null schedule settings to change.",
@@ -184,11 +219,20 @@ async def update_project_schedule(
         **patch, "mode": "full",
     })
     CronTrigger.from_crontab(merged.cron, timezone="UTC")
-    request = ProjectSchedulePatchRequest.model_validate({**patch, "mode": "full"})
+    request = ProjectSchedulePatchRequest.model_validate(
+        patch if schedule.time_zone != "UTC" else {**patch, "mode": "full"}
+    )
     if not schedule.disabled:
         await _check_execution_connections(
             session=session, principal=principal, project_id=project_id, target_node_ids=None,
         )
+    if set(patch) & {"time_zone", "preview_token", "expected_row_version"}:
+        versioned = ProjectScheduleV2Patch.model_validate(patch)
+        data = versioned.model_dump(mode="json", exclude_unset=True)
+        data["scheduled_by_user_id"] = principal.user.id
+        return _versioned_result(await _scheduler_call(
+            "patch_project_schedule_v2", project_id=project_id, data=data,
+        ))
     payload = request.model_dump(mode="json", exclude_unset=True)
     payload["scheduled_by_user_id"] = principal.user.id
     result = await _scheduler_call(
@@ -199,6 +243,7 @@ async def update_project_schedule(
 
 async def set_project_schedule_enabled(
     *, session, principal: MCPPrincipal, project_id: str, enabled: bool,
+    expected_row_version: int | None = None, preview_token: str | None = None,
 ) -> dict:
     schedule = _require_schedule(await _current_schedule(
         session=session, principal=principal, project_id=project_id,
@@ -210,6 +255,16 @@ async def set_project_schedule_enabled(
         await _check_execution_connections(
             session=session, principal=principal, project_id=project_id, target_node_ids=None,
         )
+    if expected_row_version is not None or preview_token is not None:
+        toggle = ProjectScheduleV2Patch.model_validate({
+            "expected_row_version": expected_row_version, "disabled": not enabled,
+            "preview_token": preview_token,
+        })
+        data = toggle.model_dump(mode="json", exclude_none=True)
+        data["scheduled_by_user_id"] = principal.user.id
+        return _versioned_result(await _scheduler_call(
+            "patch_project_schedule_v2", project_id=project_id, data=data,
+        ))
     payload = {"disabled": not enabled, "scheduled_by_user_id": principal.user.id}
     if enabled:
         payload["mode"] = "full"

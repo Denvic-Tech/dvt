@@ -25,6 +25,7 @@ async def create_user(
         user_name=username,
         hashed_password=hash_password(password),
         auth_provider="email",
+        time_zone_mode="instance",
         is_verified=True,
         is_active=True,
         role=user_roles_utils.normalize_user_role(role) or DVTDefaultRoles.USER.value,

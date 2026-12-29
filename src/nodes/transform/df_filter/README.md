@@ -46,3 +46,9 @@ Parameter values, without an MCP patch envelope:
 ## Common errors
 
 Unknown columns, empty groups and malformed operands fail validation. Use isnull/notnull for explicit null tests; relational comparisons with a null literal are rejected. Inspect `additional_schema.filter_rules_spec` for the current condition contract.
+
+## Date and time options
+
+On individual comparison or membership conditions you can set `datetime_policy`. The field is optional. Omitting it keeps existing Filter behavior. The same rules apply to comparison literals, expression results and membership lists. The date picker emits UTC values. For civil inputs without offsets, use a literal or an expression.
+
+Use `{"version":2,"mode":"source_zone","source_zone":"Europe/Moscow"}` to declare the zone of readings without offsets. Two aware timestamps compare by instant. With two offsetless values the clock readings are compared directly. For mixed input, `strict` rejects the mismatch and `keep_wall` preserves the clock reading. These two modes omit `source_zone`. Ambiguous or missing local times fail when a unique interpretation is required. Compare matched rows on a copy before switching existing rules.

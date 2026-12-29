@@ -47,6 +47,7 @@ class RunsLast24hWidgetSchema(BaseModel):
 
 
 class ScheduledRunItemSchema(BaseModel):
+    time_zone: str = "UTC"
     project_id: str
     project_name: str | None
     cron: str

@@ -1,9 +1,9 @@
-from datetime import datetime
 from contextlib import contextmanager
-from typing import Optional, Iterator
+from datetime import datetime
+from typing import Iterator, Optional
 
-from sqlalchemy.engine import Engine
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from src import exceptions as exc
 from src.logger import logger
@@ -40,10 +40,12 @@ def clean_old_logs(
         batch_size: Optional[int] = 5000
 ) -> int:
     """
-    Удаляет записи из таблицы logs, у которых created_at < threshold.
+    Удаляет записи из таблицы logs, у которых подтверждённое created_at_utc < threshold.
     Перед удалением проверяет, что таблица и столбец существуют.
     Возвращает количество удалённых строк.
     """
+    if threshold.utcoffset() is None:
+        raise ValueError("Log retention requires an aware cutoff")
     with engine.connect() as conn:
         table_exists = conn.execute(
             text("""
@@ -66,13 +68,13 @@ def clean_old_logs(
                     FROM information_schema.columns
                     WHERE table_schema = 'public'
                       AND table_name = 'logs'
-                      AND column_name = 'created_at'
+                      AND column_name = 'created_at_utc'
                 )
             """)
         ).scalar()
 
         if not column_exists:
-            logger.warning("[logs_cleanup] В таблице logs нет колонки created_at, пропускаем")
+            logger.warning("[logs_cleanup] В таблице logs нет колонки created_at_utc, пропускаем")
             return 0
 
         level_column_exists = conn.execute(
@@ -95,7 +97,7 @@ def clean_old_logs(
     with engine.begin() as conn:
         if not batch_size:
             res = conn.execute(
-                text("DELETE FROM logs WHERE created_at < :ts AND UPPER(level) != 'ERROR'"),
+                text("DELETE FROM logs WHERE created_at_utc < :ts AND UPPER(level) != 'ERROR'"),
                 {"ts": threshold},
             )
             return res.rowcount or 0
@@ -105,12 +107,14 @@ def clean_old_logs(
                 text("""
                     WITH del AS (
                         DELETE FROM logs
-                        WHERE id IN (
+                        WHERE created_at_utc < :ts
+                          AND UPPER(level) != 'ERROR'
+                          AND id IN (
                             SELECT id
                             FROM logs
-                            WHERE created_at < :ts
+                            WHERE created_at_utc < :ts
                               AND UPPER(level) != 'ERROR'
-                            ORDER BY created_at
+                            ORDER BY created_at_utc
                             LIMIT :lim
                         )
                         RETURNING 1

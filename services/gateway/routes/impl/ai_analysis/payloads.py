@@ -18,6 +18,7 @@ from src.schemas.http.ai_analysis_service import (
     AIServicePipelineEdgeContextSchema,
     AIServicePipelineNodeContextSchema,
 )
+from src.schemas.http.event_time import event_time
 from src.version import get_version_from_pyproject
 
 from .parsing import (
@@ -143,7 +144,7 @@ async def build_remote_logs(
     for log_entry in log_entries:
         logs_payload.append(
             AIServiceLogEntrySchema(
-                timestamp=log_entry.created_at,
+                timestamp=event_time(log_entry, "created_at"),
                 level=log_entry.level,
                 service=log_entry.service_name,
                 module=log_entry.module,

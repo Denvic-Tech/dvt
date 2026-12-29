@@ -1,4 +1,5 @@
-from typing import Any, AsyncGenerator, List, Optional
+from collections.abc import AsyncGenerator
+from typing import Any
 
 import aiohttp
 from fastapi import HTTPException
@@ -11,6 +12,7 @@ from src.schemas.internal import (
     ProjectScheduleResponse,
     ProjectScheduleServiceRequest,
 )
+from src.schemas.internal.project_scheduler import ScheduleCapabilities, SchedulePreviewResponse
 
 import config
 
@@ -43,6 +45,9 @@ class SchedulerClient:
             f"SchedulerClient: "
             f"Requesting {method} {full_url} with params {kwargs.get('params') or kwargs.get('json')}"
         )
+        if request_path.startswith("/projects/v2/"):
+            from src.modules.project.infra.schedule_calendar import calculation_version
+            kwargs.setdefault("headers", {})["X-DVT-Calendar"] = calculation_version()
         try:
             async with self.session.request(method, request_path, **kwargs) as response:
                 logger.debug(
@@ -73,7 +78,7 @@ class SchedulerClient:
                 return response_data
         except HTTPException:
             raise
-        except aiohttp.ClientConnectionError as e:
+        except (TimeoutError, aiohttp.ClientConnectionError) as e:
             logger.error(f"SchedulerClient: Connection error for {full_url}: {e}")
             raise HTTPException(
                 status_code=503, detail=f"Scheduler service unavailable: {e}"
@@ -83,7 +88,7 @@ class SchedulerClient:
             raise HTTPException(status_code=500, detail=f"Scheduler client error: {e}")  from e
         except Exception as e:
             logger.exception(f"SchedulerClient: Unexpected error during request to {full_url}")
-            raise HTTPException(status_code=500, detail=f"Unexpected scheduler client error: {str(e)}") from e
+            raise HTTPException(status_code=500, detail=f"Unexpected scheduler client error: {e!s}") from e
 
     async def schedule_project(self, data: dict | ProjectScheduleServiceRequest) -> ScheduleResponse:
         if isinstance(data, ProjectScheduleServiceRequest):
@@ -118,10 +123,41 @@ class SchedulerClient:
     async def get_scheduled_projects(
         self,
         organization_id: str | None = None,
-    ) -> List[ProjectScheduleResponse]:
+    ) -> list[ProjectScheduleResponse]:
         params = {"organization_id": organization_id} if organization_id is not None else None
         response_json = await self._request("GET", "/projects/scheduled/", params=params)
         return [ProjectScheduleResponse(**project) for project in response_json]
+
+    async def get_schedule_capabilities(self) -> ScheduleCapabilities:
+        data = await self._request("GET", "/projects/v2/capabilities")
+        return ScheduleCapabilities.model_validate(data)
+
+    async def get_scheduled_projects_v2(self, organization_id: str | None = None) -> list[ProjectScheduleResponse]:
+        params = {"organization_id": organization_id} if organization_id is not None else None
+        data = await self._request("GET", "/projects/v2/scheduled", params=params)
+        return [ProjectScheduleResponse.model_validate(item) for item in data]
+
+    async def preview_schedule(self, data: dict) -> SchedulePreviewResponse:
+        result = await self._request("POST", "/projects/v2/preview", json=data)
+        return SchedulePreviewResponse.model_validate(result)
+
+    async def schedule_project_v2(self, data: dict) -> ProjectScheduleResponse:
+        result = await self._request("POST", "/projects/v2/schedule", json=data)
+        return ProjectScheduleResponse.model_validate(result)
+
+    async def patch_project_schedule_v2(self, project_id: str, data: dict) -> ProjectScheduleResponse:
+        result = await self._request("PATCH", f"/projects/v2/schedule/{project_id}", json=data)
+        return ProjectScheduleResponse.model_validate(result)
+
+    async def delete_project_schedule_v2(self, project_id: str, expected_row_version: int) -> ScheduleResponse:
+        result = await self._request(
+            "DELETE", f"/projects/v2/schedule/{project_id}", params={"expected_row_version": expected_row_version}
+        )
+        return ScheduleResponse.model_validate(result)
+
+    async def suspend_project_schedule(self, project_id: str, data: dict) -> ProjectScheduleResponse:
+        result = await self._request("POST", f"/projects/v2/suspend/{project_id}", json=data)
+        return ProjectScheduleResponse.model_validate(result)
 
     async def close(self) -> None:
         if self._session_owner and self.session and not self.session.closed:

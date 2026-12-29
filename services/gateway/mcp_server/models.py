@@ -139,6 +139,9 @@ class SchedulePatch(StrictModel):
     """Only supplied settings change; null values and an empty patch are invalid."""
 
     cron: str | None = Field(default=None, min_length=1)
+    time_zone: str | None = Field(default=None, min_length=1)
+    expected_row_version: int | None = Field(default=None, ge=1)
+    preview_token: str | None = Field(default=None, min_length=1)
     force_exec: bool | None = None
     max_retries: int | None = Field(default=None, ge=0, le=10)
     retry_delay_seconds: int | None = Field(default=None, ge=1, le=86400)
