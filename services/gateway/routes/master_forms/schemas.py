@@ -82,7 +82,7 @@ class MasterFormSummarySchema(_FromDomain):
     active_version: MasterFormVersionReadSchema | None
     migrating_version: MasterFormVersionReadSchema | None
     row_count: int
-    reader_project_count: int
+    reader_project_count: int | None = Field(default=None, exclude_if=lambda count: count is None)
 
 
 class MasterFormReaderSchema(_FromDomain):
@@ -95,7 +95,9 @@ class MasterFormReaderSchema(_FromDomain):
 
 
 class MasterFormDetailsSchema(MasterFormSummarySchema):
-    readers: list[MasterFormReaderSchema] = Field(default_factory=list)
+    readers: list[MasterFormReaderSchema] | None = Field(
+        default=None, exclude_if=lambda readers: readers is None
+    )
 
 
 class MasterFormCreateRequest(BaseModel):

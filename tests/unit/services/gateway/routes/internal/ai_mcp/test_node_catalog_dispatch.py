@@ -31,7 +31,7 @@ class _Definition:
 
 def _principal():
     return SimpleNamespace(
-        user=SimpleNamespace(id="user-id"),
+        user=SimpleNamespace(role="user", id="user-id"),
         token=SimpleNamespace(id="token-id"),
     )
 

@@ -15,12 +15,14 @@ from src.modules.project.infra.queries import (
     task_read_to_project_schedule_run,
 )
 from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.internal import (
     ProjectSchedulePatchRequest,
     ProjectScheduleRequest,
     ProjectScheduleResponse,
 )
 from src.utils.access_control import get_access_scope
+from src.utils.permissions import ModulePermission
 from src.utils.user_roles import user_has_global_access
 
 SCHEDULE_HISTORY_LIMIT = 10
@@ -36,7 +38,7 @@ _get_user = build_user_dependency(
     require_verified=True,
     require_roles=[DVTDefaultRoles.SUPERADMIN, DVTDefaultRoles.ADMIN],
 )
-UserDepends = Annotated[UserRecord, Depends(_get_user)]
+UserDepends = Annotated[UserRecord, Depends(require_permission(ModulePermission.SCHEDULES, _get_user))]
 
 
 async def _get_accessible_project(

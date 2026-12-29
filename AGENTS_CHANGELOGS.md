@@ -4060,3 +4060,9 @@
 
 ### 2026-12-22 16:24:25
 - Add strict, anonymized and full MCP access modes. Preserve authorized operations in anonymized mode and mask SQL rows, file previews, paths, form samples and task logs. Verify live SQL, table creation, Python execution and pipeline correction on local DVT 1.25.0.
+
+### 2026-12-25 06:04:26
+- Add explicit module permissions, session grants and role assignment policy across Gateway routes, API keys, MCP and authenticated extensions. Update SDK types and add authorization regression tests.
+
+### 2026-12-28 02:09:39
+- Add MASTER_FORMS_ONLY as an organization-scoped role assignable by admins and superadmins. Omit project usage from restricted responses, keep deletion safeguards, close existing project sockets on reassignment and test sign-in and permission changes.

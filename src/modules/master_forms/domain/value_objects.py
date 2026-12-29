@@ -12,6 +12,7 @@ class MasterFormActor:
     organization_id: str | None
     is_admin: bool = False
     has_global_access: bool = False
+    can_view_projects: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,7 +17,7 @@ AIServiceAnalysisSeverity: TypeAlias = Literal['low', 'medium', 'high']
 
 DBTableType: TypeAlias = Literal['BASE_TABLE', 'VIEW', 'TEMPORARY', 'SYSTEM', 'UNKNOWN']
 
-DVTDefaultRoles: TypeAlias = Literal['superadmin', 'admin', 'user']
+DVTDefaultRoles: TypeAlias = Literal['superadmin', 'admin', 'user', 'master_forms_only']
 
 DataType: TypeAlias = Literal['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'DATETIME', 'TIMEDELTA', 'CATEGORY', 'DICTIONARY', 'OBJECT', 'UNKNOWN', 'BINARY', 'LIST', 'STRUCT']
 
@@ -32,6 +32,8 @@ ExtensionLicenseStatus: TypeAlias = Literal['not_required', 'inactive', 'active'
 FTPMode: TypeAlias = Literal['ftp', 'ftps_implicit', 'ftps_explicit']
 
 IO: TypeAlias = Literal['STRING', 'BOOLEAN', 'INT', 'FLOAT', 'DICT', 'JSON', 'DATAFRAME', 'COLUMN', 'COLUMN_NAME', 'DB_CONNECTION', 'DB_CONNECTION_ID', 'S3_CONNECTION,FTP_CONNECTION,SMB_CONNECTION', 'S3_CONNECTION', 'S3_CONNECTION_ID', 'FTP_CONNECTION', 'FTP_CONNECTION_ID', 'SMB_CONNECTION', 'SMB_CONNECTION_ID', 'KAFKA_CONNECTION', 'KAFKA_CONNECTION_ID', 'DATETIME', 'TIMEDELTA', 'OBJECT', 'UNKNOWN', 'SCHEMA', 'VARIABLE', 'SIGNAL', '*', 'FLOAT,INT', 'PRIMITIVE']
+
+ModulePermission = Literal['home', 'projects', 'schedules', 'connections', 'data_catalog', 'storage', 'master_forms', 'profile', 'api_keys', 'mcp', 'users', 'organizations', 'extensions', 'system', 'diagnostics']
 
 NoDriverOptions: TypeAlias = dict[str, Any]
 
@@ -2194,6 +2196,8 @@ class UserReadSchema(SDKBaseModel):
     user_name: str | None = Field(None)
     role: DVTDefaultRoles | str | None = Field('user')
     organization_id: str = Field(..., description='ID организации пользователя')
+    permissions: list[ModulePermission] = Field(default_factory=list)
+    assignable_roles: list[DVTDefaultRoles] = Field(default_factory=list)
 
 class ValidationError(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='allow')
@@ -3796,6 +3800,7 @@ __all__ = [
     'MysqlSqlPymysqlDefaultDriverConnectionCreateRequest',
     'MysqlSqlPymysqlDefaultDriverConnectionReadResponse',
     'MysqlSqlPymysqlDefaultDriverConnectionUpdateRequest',
+    'ModulePermission',
     'NoDriverOptions',
     'NodeDefinition',
     'NodeInputConstantValue',

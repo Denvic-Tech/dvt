@@ -1,5 +1,5 @@
 from traceback import print_exc
-from typing import List, Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
@@ -11,6 +11,8 @@ from services.gateway.update_runtime import get_system_state_monitor
 from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.clients.scheduler_client import SchedulerClient, get_schedule_client
 from src.logger import logger
+from src.modules.user.infra.fastapi.dependencies import get_user_any_auth
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.http.system import (
     RuntimeConfig,
     RuntimeConfigFeatures,
@@ -20,6 +22,7 @@ from src.schemas.http.system import (
     VersionInfo,
     WorkerSystemInfo,
 )
+from src.utils.permissions import ModulePermission
 from src.version import get_version_from_pyproject
 
 import config
@@ -30,19 +33,27 @@ r = router = APIRouter(
 )
 
 
-@r.get("/stats", response_model=SystemInfo)
-async def get_system_info(sys_info: SystemInfo = Depends(get_sys_info)):
+@r.get(
+    "/stats",
+    response_model=SystemInfo,
+    dependencies=[Depends(require_permission(ModulePermission.DIAGNOSTICS, get_user_any_auth))],
+)
+async def get_system_info(sys_info: Annotated[SystemInfo, Depends(get_sys_info)]):
     return sys_info
 
 
-@r.get("/services-stats", response_model=ServicesStatus)
+@r.get(
+    "/services-stats",
+    response_model=ServicesStatus,
+    dependencies=[Depends(require_permission(ModulePermission.DIAGNOSTICS, get_user_any_auth))],
+)
 async def get_services_system_info(
-        sys_info: SystemInfo = Depends(get_sys_info),
-        orchestrator_client: GrpcOrchestratorClient = Depends(get_orchestrator_client),
-        schedule_client: SchedulerClient = Depends(get_schedule_client)
+    sys_info: Annotated[SystemInfo, Depends(get_sys_info)],
+    orchestrator_client: Annotated[GrpcOrchestratorClient, Depends(get_orchestrator_client)],
+    schedule_client: Annotated[SchedulerClient, Depends(get_schedule_client)],
 ):
-    scheduler_sys_info: Optional[SystemInfo] = None
-    worker_sys_info: Optional[List[WorkerSystemInfo]] = None
+    scheduler_sys_info: SystemInfo | None = None
+    worker_sys_info: list[WorkerSystemInfo] | None = None
 
     try:
         worker_sys_info = await orchestrator_client.get_system_stats()

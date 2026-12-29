@@ -58,7 +58,7 @@ from src.modules.master_forms.flow import (
     require_actor_org,
 )
 
-ACTOR = MasterFormActor("user", "org")
+ACTOR = MasterFormActor("user", "org", can_view_projects=True)
 ID_FIELD = FieldSpec("key", "ID", FieldKind.INT, nullable=False)
 VALUE_FIELD = FieldSpec("value", "Value", FieldKind.STRING)
 SCHEMA = FormSchemaSnapshot((ID_FIELD, VALUE_FIELD), ("key",))

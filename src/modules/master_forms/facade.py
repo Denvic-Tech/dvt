@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.utils.permissions import ModulePermission, has_permission
 from src.utils.user_roles import user_has_admin_access, user_has_global_access
 
 from .domain import MasterFormActor
@@ -70,6 +71,7 @@ def actor_from_user(user: Any) -> MasterFormActor:
         organization_id=getattr(user, "organization_id", None),
         is_admin=user_has_admin_access(user),
         has_global_access=user_has_global_access(user),
+        can_view_projects=has_permission(user, ModulePermission.PROJECTS),
     )
 
 

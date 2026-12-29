@@ -15,7 +15,9 @@ from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.modules.task_execution.domain.types import TaskSource
 from src.modules.task_execution.infra.http_schemas import TaskCreateRequest, TaskInfo, TaskResponse
 from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.pipeline.execution_mode import PipelineExecutionMode
+from src.utils.permissions import ModulePermission
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -24,7 +26,7 @@ _get_user = build_user_dependency(
     require_verified=True,
     require_active=True,
 )
-UserDepends = Annotated[UserRecord, Depends(_get_user)]
+UserDepends = Annotated[UserRecord, Depends(require_permission(ModulePermission.PROJECTS, _get_user))]
 
 
 @router.post("/new", response_model=TaskResponse)

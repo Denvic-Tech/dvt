@@ -4183,7 +4183,8 @@
         "enum": [
           "superadmin",
           "admin",
-          "user"
+          "user",
+          "master_forms_only"
         ],
         "title": "DVTDefaultRoles",
         "type": "string"
@@ -8904,6 +8905,27 @@
           "error"
         ],
         "title": "MissingColumnsMode",
+        "type": "string"
+      },
+      "ModulePermission": {
+        "enum": [
+          "home",
+          "projects",
+          "schedules",
+          "connections",
+          "data_catalog",
+          "storage",
+          "master_forms",
+          "profile",
+          "api_keys",
+          "mcp",
+          "users",
+          "organizations",
+          "extensions",
+          "system",
+          "diagnostics"
+        ],
+        "title": "ModulePermission",
         "type": "string"
       },
       "MongodbSqlNoDriverConnectionCreateRequest": {
@@ -18128,6 +18150,14 @@
       "UserReadSchema": {
         "description": "Схема для чтения пользователя с БД",
         "properties": {
+          "assignable_roles": {
+            "items": {
+              "$ref": "#/components/schemas/DVTDefaultRoles"
+            },
+            "readOnly": true,
+            "title": "Assignable Roles",
+            "type": "array"
+          },
           "email": {
             "format": "email",
             "maxLength": 255,
@@ -18150,6 +18180,15 @@
             "description": "ID организации пользователя",
             "title": "Organization Id",
             "type": "string"
+          },
+          "permissions": {
+            "description": "Effective module grants computed from the authenticated account.",
+            "items": {
+              "$ref": "#/components/schemas/ModulePermission"
+            },
+            "readOnly": true,
+            "title": "Permissions",
+            "type": "array"
           },
           "role": {
             "anyOf": [
@@ -18178,7 +18217,9 @@
         },
         "required": [
           "email",
-          "organization_id"
+          "organization_id",
+          "permissions",
+          "assignable_roles"
         ],
         "title": "UserReadSchema",
         "type": "object"

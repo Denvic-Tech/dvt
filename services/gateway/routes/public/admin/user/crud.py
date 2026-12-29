@@ -9,12 +9,14 @@ from services.gateway.routes.impl.admin import user as admin_user_impl
 from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.enums import DVTDefaultRoles
 from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.http.admin.user import (
     AdminUserCreateSchema,
     AdminUserReadSchema,
     AdminUserUpdateSchema,
 )
 from src.schemas.http.common import CommonResponse
+from src.utils.permissions import ModulePermission
 
 router = r = APIRouter()
 
@@ -25,7 +27,7 @@ _get_user = build_user_dependency(
     require_verified=True,
     require_roles=[DVTDefaultRoles.SUPERADMIN, DVTDefaultRoles.ADMIN],
 )
-UserDepends = Annotated[UserRecord, Depends(_get_user)]
+UserDepends = Annotated[UserRecord, Depends(require_permission(ModulePermission.USERS, _get_user))]
 
 
 @r.get('/{user_id}', response_model=AdminUserReadSchema)

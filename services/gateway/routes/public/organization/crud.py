@@ -8,12 +8,14 @@ from services.gateway.routes.impl import organization as org_impl
 
 from src.db.fastapi.dependencies import AsyncSessionDepends
 from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.http.common import CommonResponse
 from src.schemas.http.organization import (
     OrganizationCreateSchema,
     OrganizationReadSchema,
     OrganizationUpdateSchema,
 )
+from src.utils.permissions import ModulePermission
 
 r = router = APIRouter()
 
@@ -23,7 +25,7 @@ _get_user = build_user_dependency(
     require_active=True,
     require_verified=True
 )
-UserDepends = Annotated[UserRecord, Depends(_get_user)]
+UserDepends = Annotated[UserRecord, Depends(require_permission(ModulePermission.ORGANIZATIONS, _get_user))]
 
 
 @router.get("", response_model=list[OrganizationReadSchema])

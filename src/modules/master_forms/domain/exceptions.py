@@ -141,14 +141,17 @@ class MasterFormInUseError(MasterFormsDomainError):
     def __init__(
         self,
         form_id: str,
-        usages: tuple[DependentProjectUsage, ...] | list[DependentProjectUsage],
+        usages: tuple[DependentProjectUsage, ...] | list[DependentProjectUsage] | None,
     ):
-        normalized = tuple(usages)
-        super().__init__(
-            f"Master form {form_id} is referenced by {len(normalized)} project node(s)"
-        )
         self.form_id = form_id
-        self.usages = normalized
+        self.usages = tuple(usages) if usages is not None else None
+        if self.usages is None:
+            self.description = "This master form is in use and cannot be deleted."
+            super().__init__(self.description)
+        else:
+            super().__init__(
+                f"Master form {form_id} is referenced by {len(self.usages)} project node(s)"
+            )
 
 
 class MasterFormLimitExceededError(MasterFormsDomainError):

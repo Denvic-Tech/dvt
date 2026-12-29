@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.gateway.deps.websocket import get_websocket_manager
 from services.gateway.exceptions.admin import user as admin_user_exc
 from services.gateway.policies import admin_user as admin_user_policy
 
@@ -13,6 +14,7 @@ from src.schemas.http.admin.user import (
 )
 from src.schemas.http.common import CommonResponse
 from src.utils.access_control import can_manage_organization
+from src.utils.permissions import ModulePermission, has_permission
 from src.utils.user_roles import user_has_global_access
 
 router = r = APIRouter()
@@ -77,6 +79,8 @@ async def update_user_route_impl(
     if not user_has_global_access(user) and target_user.organization_id != user.organization_id:
         raise admin_user_exc.UserNotFoundHTTPError()
 
+    if user_data.role is not None and user_data.role.value != str(target_user.role):
+        admin_user_policy.ensure_role_assignable(user, user_data.role)
     _current_user_edit = user.id == user_data.user_id
     target_organization_id = (
         user_data.organization_id
@@ -98,10 +102,12 @@ async def update_user_route_impl(
         raise admin_user_exc.UserNotFoundHTTPError()
     await session.commit()
     await session.refresh(updated_user)
+    if not has_permission(updated_user, ModulePermission.PROJECTS):
+        await get_websocket_manager().disconnect_user(user_data.user_id)
 
     return CommonResponse(
         success=True,
-        message=f"User successfully updated"
+        message="User successfully updated"
     )
 
 
@@ -111,6 +117,7 @@ async def create_user_route_impl(
         user_data: AdminUserCreateSchema,
 ):
     admin_user_policy.ensure_admin_access(user)
+    admin_user_policy.ensure_role_assignable(user, user_data.role)
     organization_id = user_data.organization_id or user.organization_id
     if not can_manage_organization(user, organization_id):
         organization_id = user.organization_id
@@ -129,7 +136,7 @@ async def create_user_route_impl(
 
     return CommonResponse(
         success=True,
-        message=f"User successfully created"
+        message="User successfully created"
     )
 
 
@@ -155,5 +162,5 @@ async def delete_user_route_impl(
 
     return CommonResponse(
         success=True,
-        message=f"User successfully deleted"
+        message="User successfully deleted"
     )

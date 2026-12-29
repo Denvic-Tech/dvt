@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.logger import logger
 from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
+from src.utils.permissions import has_permission
 
 from ..anonymized import anonymized_result, resolve_storage_paths, storage_listing
 from ..auth import MCPPrincipal
+from ..errors import AIMCPHTTPError
 from ..privacy import check_tool, protected_error, protected_result
 from ..schemas import ToolCallSchema, ToolResultSchema
 from .arguments import prepare_arguments
@@ -89,6 +91,8 @@ async def call_tool(
     outcome = "success"
     result = None
     try:
+        if not has_permission(principal.user, tool.permission):
+            raise AIMCPHTTPError(403, "SCOPE_DENIED", "Access to this module is denied.")
         if schema_only:
             check_tool(tool_name)
         arguments = prepare_arguments(

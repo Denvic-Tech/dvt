@@ -62,7 +62,7 @@ class MasterFormSummary:
     active_version: MasterFormVersion | None
     migrating_version: MasterFormVersion | None
     row_count: int
-    reader_project_count: int
+    reader_project_count: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +71,8 @@ class MasterFormDetails:
     active_version: MasterFormVersion | None
     migrating_version: MasterFormVersion | None
     row_count: int
-    reader_project_count: int
-    readers: tuple[DependentProjectUsage, ...] = ()
+    reader_project_count: int | None
+    readers: tuple[DependentProjectUsage, ...] | None = ()
 
 
 @dataclass(frozen=True, slots=True)

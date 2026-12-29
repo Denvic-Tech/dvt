@@ -41,7 +41,7 @@ def _session(user) -> AsyncMock:
 
 
 def _user(*, is_verified: bool = True, is_active: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(id="user", is_verified=is_verified, is_active=is_active)
+    return SimpleNamespace(id="user", role="user", is_verified=is_verified, is_active=is_active)
 
 
 @pytest.mark.asyncio
@@ -100,3 +100,14 @@ async def test_a_token_of_an_unusable_user_is_rejected(monkeypatch, user) -> Non
 
     assert raised.value.status_code == 401
     assert raised.value.detail["code"] == "AUTH_INVALID"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["unknown", "master_forms_only"])
+async def test_existing_mcp_token_rechecks_current_module_grant(monkeypatch, role) -> None:
+    _authenticate(monkeypatch, TOKEN)
+    user = _user()
+    user.role = role
+    with pytest.raises(AIMCPHTTPError) as raised:
+        await authenticate_mcp_token(_session(user), "dvt_raw")
+    assert raised.value.status_code == 403

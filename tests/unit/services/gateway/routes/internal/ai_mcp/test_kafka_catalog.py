@@ -28,7 +28,7 @@ KAFKA_NODES = {"GetExistKafkaConnection", "ReadKafkaMessages", "CommitKafkaOffse
 
 def principal(ids=("kafka",)):
     return MCPPrincipal(
-        user=SimpleNamespace(id="user", organization_id="org"),
+        user=SimpleNamespace(role="user", id="user", organization_id="org"),
         token=SimpleNamespace(
             id="token",
             access_scope=MCPAccessScope(

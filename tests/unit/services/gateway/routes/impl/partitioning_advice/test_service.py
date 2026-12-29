@@ -106,7 +106,7 @@ async def test_unknown_candidate_is_reported_without_driver_details(sqlite_url):
 
 
 def _user() -> object:
-    return SimpleNamespace(id="u1")
+    return SimpleNamespace(id="u1", role="user")
 
 
 def test_route_returns_advice_and_maps_errors(sqlite_url, monkeypatch):

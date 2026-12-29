@@ -72,7 +72,7 @@ def request_context():
     return SimpleNamespace(
         session=AsyncMock(),
         principal=SimpleNamespace(
-            user=SimpleNamespace(id="user"), token=SimpleNamespace(id="token")
+            user=SimpleNamespace(role="superadmin", id="user"), token=SimpleNamespace(id="token")
         ),
         redis=object(),
         orchestrator=object(),
@@ -219,6 +219,8 @@ async def test_audit_keeps_identity_before_rollback_and_does_not_log_patch(
     request_context, monkeypatch
 ):
     class Identity:
+        role = "user"
+
         @property
         def id(self):
             if expired:

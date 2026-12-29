@@ -2,6 +2,7 @@
 Менеджер WebSocket соединений для FastAPI.
 """
 import asyncio
+from contextlib import suppress
 from typing import Dict, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -53,6 +54,19 @@ class WebSocketManager:
         if connection_key in self.active_connections:
             del self.active_connections[connection_key]
             logger.info(f"WebSocket client disconnected: ID={user_id}, ProjectID={project_id}")
+
+    async def disconnect_user(self, user_id: str) -> None:
+        """Remove all project subscriptions before awaiting any socket I/O."""
+        prefix = self._build_connection_key(user_id, "")
+        sockets = [
+            self.active_connections.pop(key)
+            for key in list(self.active_connections)
+            if key.startswith(prefix)
+        ]
+        for socket in sockets:
+            # The client may already have closed the connection.
+            with suppress(WebSocketDisconnect, OSError, RuntimeError):
+                await socket.close(code=1008)
 
     async def _send_message(
             self,

@@ -53,7 +53,11 @@ def user_is_superadmin(user: Any) -> bool:
 
 def user_has_organization_scope(user: Any) -> bool:
     role = normalize_user_role(getattr(user, "role", None))
-    return role in {DVTDefaultRoles.ADMIN.value, DVTDefaultRoles.USER.value}
+    return role in {
+        DVTDefaultRoles.ADMIN.value,
+        DVTDefaultRoles.USER.value,
+        DVTDefaultRoles.MASTER_FORMS_ONLY.value,
+    }
 
 
 def user_has_organization_wide_access(user: Any) -> bool:

@@ -27,6 +27,7 @@ class DVTDefaultRoles(BaseEnum):
     SUPERADMIN = "superadmin"
     ADMIN = "admin"
     USER = "user"
+    MASTER_FORMS_ONLY = "master_forms_only"
 
 
 class Locales(BaseEnum):

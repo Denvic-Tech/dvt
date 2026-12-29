@@ -17,7 +17,9 @@ async def _call(name, arguments, mode, redis=None, token="t"):
             name,
             ToolCallSchema(arguments=arguments),
             AsyncMock(),
-            SimpleNamespace(user=SimpleNamespace(id="u"), token=SimpleNamespace(id=token)),
+            SimpleNamespace(
+                user=SimpleNamespace(id="u", role="user"), token=SimpleNamespace(id=token)
+            ),
             redis,
             None,
             access_mode=mode,

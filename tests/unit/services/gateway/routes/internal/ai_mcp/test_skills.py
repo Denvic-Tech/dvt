@@ -17,7 +17,7 @@ from src.modules.agent_skills.infra import SQLSkillBundleRepository
 
 
 def _principal():
-    return SimpleNamespace(user=SimpleNamespace(id="user-id"), token=SimpleNamespace(id="token"))
+    return SimpleNamespace(user=SimpleNamespace(role="user", id="user-id"), token=SimpleNamespace(id="token"))
 
 
 def _write_skill(root: Path, skill_id: str, version: str, documents: dict[str, str]) -> None:
