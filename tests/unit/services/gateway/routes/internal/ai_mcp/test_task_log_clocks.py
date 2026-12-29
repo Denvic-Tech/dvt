@@ -18,7 +18,10 @@ async def test_cursor_traverses_instants_then_unknowns_and_detects_clock_changes
     monkeypatch.setattr(tasks, "_get_task", AsyncMock())
     dt = datetime(2026, 1, 5, 0, 30)
     async with AsyncSession(async_test_db_engine) as session:
-        for pk, offset, known in [("a", 0, False), ("b", 3, True), ("c", 3, True), ("d", 6, False)]:
+        for pk, offset, known in [
+            ("a", 0, False), ("b", 3, True), ("c", 3, True), ("d", 6, False),
+            ("z", -1, False), ("e", 6, False),
+        ]:
             session.add(
                 LogRecord(
                     id=pk,
@@ -40,14 +43,21 @@ async def test_cursor_traverses_instants_then_unknowns_and_detects_clock_changes
 
         cursor = None
         items = []
-        for _ in range(4):
+        for _ in range(6):
             page = await read(cursor)
             cursor = page["next_cursor"]
             items.extend(page["items"])
         assert cursor is None
-        assert [i["id"] for i in items] == ["b", "c", "a", "d"]
+        assert [i["id"] for i in items] == ["b", "c", "z", "a", "d", "e"]
         assert items[0]["created_at"].endswith("+00:00")
         assert items[2]["unresolved_times"]["created_at"]["instant"] is None
+        # A client on the old v2 unknown tail has already consumed "a".
+        old = tasks._encode_log_cursor(None, "a", 0)
+        for expected in ("d", "e", "z"):
+            page = await read(old)
+            assert page["items"][0]["id"] == expected
+            old = page["next_cursor"]
+        assert old is None
         legacy = tasks._encode_log_cursor(dt, "a")
         before = (await read())["next_cursor"]
         # Advancing a migration batch must invalidate changing canonical order only.

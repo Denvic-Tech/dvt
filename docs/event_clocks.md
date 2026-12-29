@@ -97,7 +97,10 @@ a row, the optimistic recheck skips it. Inspect the `changed_or_active` count an
 review those cohorts in a separate pass. The tables `event_clock_batches` and
 `event_clock_resolutions` retain the checkpoints and evidence. MCP log readers
 receiving `LOG_CURSOR_EXPIRED` must restart the traversal. Legacy cursors keep their
-original clock and ID ordering.
+original clock and ID ordering. In the current traversal, known events are ordered by
+UTC instant and ID, followed by unverified readings ordered by the original value
+and ID. A cursor already in the older ID-only group completes that traversal in
+ID order. The raw reading in an unverified event carries no implied offset.
 
 ## Recovery boundary
 

@@ -44,7 +44,7 @@ async def get_project_logs_route_impl(
         sa.select(LogRecord)
         .join(TaskRecord, LogRecord.task_id == TaskRecord.task_id)
         .where(*filters)
-        .order_by(LogRecord.created_at_utc.desc().nulls_last(), sa.desc(LogRecord.id))
+        .order_by(*LogRecord.newest_first())
         .limit(limit)
         .offset(offset)
     )

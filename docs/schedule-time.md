@@ -26,9 +26,22 @@ that rule after upgrade. With zoned writes enabled, set both 09:00 and Europe/Mo
 to preserve its current instant. Changing just the region would instead schedule 06:00
 in Moscow, three hours earlier. Review seasonal examples for regions that observe DST.
 
+## Token expiration
+
+The selected through-date includes the whole calendar day in the chosen display
+zone. The stored epoch is the start of the next day, which is excluded. The
+30-day, 90-day and one-year presets retain the local clock time in that zone.
+When the target time occurs twice the earlier instant wins. When a transition
+skips the target time, the preset advances by the size of the gap. A skipped
+calendar date requires another selection. The stored expiration stays fixed
+when the account changes zones.
+
 ## Planning a run
 
-Use the scheduler v2 preview before saving. Review the local clock, offset, UTC instant,
+Use the scheduler v2 preview before saving. For stepped weekday ranges use numeric
+values, such as `0-4/2`. In older rules APScheduler interpreted `MON-FRI/2` as
+every weekday. DVT preserves those saved rules and rejects the ignored suffix on
+a new v2 rule. Review the local clock, offset, UTC instant,
 skipped dates and repeated-hour policy. A Berlin 09:00 rule fires at 08:00Z in January
 and 07:00Z in July. A nonexistent local minute is skipped. A repeated minute runs only
 at its first instant. The same policy applies to hourly, weekly and custom cron.
@@ -37,6 +50,11 @@ The API returns a preview token for the submitted project, rule, time-zone data 
 optional installation revision and upcoming instants. If those inputs change, refresh
 the preview. An explicit installation suggestion should send the selected zone together
 with the installation revision as a string. An explicit personal choice can omit the revision.
+
+Read `row_version` from the latest schedule response and send that exact number as
+`expected_row_version` for edits, toggles, suspension and deletion. It identifies both
+the schedule and its revision. A stale editor, including one opened before the schedule
+was deleted and recreated, receives a conflict and must reload the saved rule.
 
 The project scheduler owns the durable UTC cursor. At its wakeup it checks the current
 rule ID, revision and due instant before recording a civil slot. An occurrence can admit

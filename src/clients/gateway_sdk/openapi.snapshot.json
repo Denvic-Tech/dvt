@@ -24243,7 +24243,7 @@
           "cron": {
             "anyOf": [
               {
-                "maxLength": 256,
+                "maxLength": 4096,
                 "minLength": 1,
                 "type": "string"
               },
@@ -24387,7 +24387,7 @@
         "additionalProperties": false,
         "properties": {
           "cron": {
-            "maxLength": 256,
+            "maxLength": 4096,
             "minLength": 1,
             "title": "Cron",
             "type": "string"
@@ -28216,7 +28216,7 @@
         "additionalProperties": false,
         "properties": {
           "cron": {
-            "maxLength": 256,
+            "maxLength": 4096,
             "minLength": 1,
             "title": "Cron",
             "type": "string"
@@ -28260,7 +28260,7 @@
             "type": "string"
           },
           "cron": {
-            "maxLength": 256,
+            "maxLength": 4096,
             "minLength": 1,
             "title": "Cron",
             "type": "string"

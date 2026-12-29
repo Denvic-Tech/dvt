@@ -1,13 +1,22 @@
 """Versioned, opt-in interpretation shared by filter and replacement literals."""
 
+import re
 from datetime import date
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from core.time_zones import validate_time_zone, zone_info
+
+# The opt-in policy must not let pandas fill missing date components from the
+# worker's clock, interpret relative dates, or silently truncate extra digits.
+_ISO_LITERAL = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
+    r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?"
+)
 
 
 class DateTimePolicy(BaseModel):
@@ -37,7 +46,11 @@ def coerce_datetime_literal(value, dtype, policy: DateTimePolicy) -> pd.Timestam
     """Preserve precision, compare instants when both sides are aware, reject unsafe guessing."""
     if value is None:
         return None
-    if isinstance(value, (int, float, bool)):
+    if isinstance(value, str):
+        value = value.strip()
+        if not _ISO_LITERAL.fullmatch(value):
+            raise ValueError("Use a complete ISO date or datetime with up to nine fractional digits")
+    elif not isinstance(value, (date, np.datetime64)):
         raise TypeError("Use an ISO datetime instead of a number with an unknown epoch unit")
     timestamp = pd.Timestamp(value)
     if pd.isna(timestamp):
@@ -53,6 +66,23 @@ def coerce_datetime_literal(value, dtype, policy: DateTimePolicy) -> pd.Timestam
     if timestamp.tz is not None and zone is not None:
         return timestamp.tz_convert(zone)
     return _coerce_mixed(timestamp, zone, policy)
+
+
+def fits_datetime_column(value: pd.Timestamp | date | None, dtype) -> bool:
+    """Check precision before pandas/Arrow cast literals to the column's storage unit."""
+    if not isinstance(value, pd.Timestamp):
+        return True
+    if isinstance(dtype, pd.ArrowDtype):
+        unit = dtype.pyarrow_dtype.unit
+    elif isinstance(dtype, pd.DatetimeTZDtype):
+        unit = dtype.unit
+    else:
+        unit = np.datetime_data(dtype)[0]
+    try:
+        value.as_unit(unit, round_ok=False)
+    except (ValueError, OverflowError):
+        return False
+    return True
 
 
 def _coerce_mixed(timestamp: pd.Timestamp, zone, policy: DateTimePolicy) -> pd.Timestamp:

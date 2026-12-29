@@ -266,13 +266,13 @@ class ScheduleOccurrence(SDKBaseModel):
 class SchedulePreviewRequest(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='forbid')
     project_id: str = Field(..., min_length=1)
-    cron: str = Field(..., min_length=1, max_length=256)
+    cron: str = Field(..., min_length=1, max_length=4096)
     time_zone: str = Field(..., min_length=1, max_length=128)
     instance_revision: str | None = Field(None)
 
 class SchedulePreviewResponse(SDKBaseModel):
     project_id: str = Field(..., min_length=1)
-    cron: str = Field(..., min_length=1, max_length=256)
+    cron: str = Field(..., min_length=1, max_length=4096)
     time_zone: str = Field(..., min_length=1, max_length=128)
     instance_revision: str | None = Field(None)
     next_runs: list[ScheduleForecastItem] = Field(...)
@@ -292,7 +292,7 @@ class ScheduleSuspensionRequest(SDKBaseModel):
 class ProjectScheduleV2Patch(SDKBaseModel):
     model_config = ConfigDict(populate_by_name=True, extra='forbid')
     expected_row_version: int = Field(..., ge=1)
-    cron: str | None = Field(None)
+    cron: str | None = Field(None, min_length=1, max_length=4096)
     time_zone: str | None = Field(None)
     preview_token: str | None = Field(None)
     instance_revision: str | None = Field(None)
@@ -309,7 +309,7 @@ class ProjectScheduleV2Request(SDKBaseModel):
     project_id: str = Field(..., description='ID проекта')
     mode: PipelineExecutionMode = Field('full', description='Режим выполнения задачи')
     force_exec: bool = Field(False, description='Принудительное выполнение')
-    cron: str = Field(..., min_length=1, max_length=256)
+    cron: str = Field(..., min_length=1, max_length=4096)
     max_retries: int = Field(0, ge=0, le=10, description='Количество повторов после ошибки')
     retry_delay_seconds: int = Field(60, ge=1, le=86400, description='Базовая задержка между попытками в секундах')
     retry_backoff: RetryBackoff = Field('fixed', description='Стратегия увеличения задержки между попытками')
@@ -2175,6 +2175,8 @@ class SetupStep(SDKBaseModel):
     fields: list[SetupStepField] | None = Field(None, description='Fields required to submit the setup step.')
 
 class SetupStepField(SDKBaseModel):
+    time_zone_source: str | None = Field(None)
+    time_zone_options: list[str] | None = Field(None)
     model_config = ConfigDict(populate_by_name=True, extra='allow')
     key: str = Field(..., description='Unique field key within the setup step.')
     label: str = Field(..., description='Human-readable field label.')

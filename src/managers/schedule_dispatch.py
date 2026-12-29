@@ -10,6 +10,7 @@ from core.time_zones import zone_info
 
 from src.crud import project_schedule_run
 from src.modules.app_settings.public.time_zones import TimeZoneSettings
+from src.modules.project.domain.calendar import schedule_edit_version
 from src.modules.project.infra.db_models import ProjectScheduleRecord, ScheduleOccurrenceRecord
 from src.modules.project.infra.schedule_calendar import calculation_version, forecast, preview
 from src.schemas.internal.project_scheduler import SchedulePreviewRequest, SchedulePreviewResponse
@@ -32,19 +33,21 @@ def check_version(
         if schedule and schedule.time_zone != "UTC" and not retry_only:
             raise HTTPException(409, "This schedule requires a time zone aware client")
         return
-    if (schedule.row_version if schedule else None) != expected:
+    current = schedule_edit_version(schedule.id, schedule.row_version) if schedule else None
+    if current != expected:
         raise HTTPException(409, "The schedule changed. Reload it before saving")
 
 
 def checked_preview(
     request: SchedulePreviewRequest, settings: TimeZoneSettings, now: datetime,
+    *, existing_rule: bool = False,
 ) -> SchedulePreviewResponse:
     if request.instance_revision is not None and (
         str(settings.revision) != request.instance_revision or settings.time_zone != request.time_zone
     ):
         raise HTTPException(409, "The installation default changed. Refresh the preview")
     try:
-        return preview(request, now)
+        return preview(request, now, existing_rule=existing_rule)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -52,10 +55,11 @@ def checked_preview(
 def validate_calendar_change(
     *, project_id: str, cron: str, name: str, settings: TimeZoneSettings,
     token: str | None, instance_revision: str | None, now: datetime, previous_name: str,
+    existing_rule: bool,
 ) -> SchedulePreviewResponse:
     result = checked_preview(SchedulePreviewRequest(
         project_id=project_id, cron=cron, time_zone=name, instance_revision=instance_revision,
-    ), settings, now)
+    ), settings, now, existing_rule=existing_rule)
     if (result.time_zone != "UTC" or previous_name != "UTC") and not settings.zoned_schedules_enabled:
         raise HTTPException(409, "Named schedule writes are disabled")
     if token != result.preview_token:

@@ -244,7 +244,10 @@ def _encode_log_cursor(
 ) -> str:
     payload = {"created_at": created_at.isoformat() if created_at else None, "id": log_id}
     if generation is not None:
-        payload.update(version=2, generation=generation)
+        # v2 placed unknowns in ID order. v3 carries the unmodified raw
+        # reading and keeps that group in the historical (reading, ID) order.
+        version = 3 if created_at is not None and created_at.utcoffset() is None else 2
+        payload.update(version=version, generation=generation)
     encoded = json.dumps(payload, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
 
@@ -259,10 +262,12 @@ def _decode_log_cursor(cursor: str | None) -> tuple[datetime | None, str, int | 
         value = payload["created_at"]
         if version == 1:
             return datetime.fromisoformat(value), str(payload["id"]), None
-        if version != 2 or not isinstance(payload["generation"], int):
+        if version not in (2, 3) or type(payload["generation"]) is not int:
             raise ValueError("Unknown cursor")
         instant = datetime.fromisoformat(value) if value is not None else None
-        if instant is not None and instant.utcoffset() is None:
+        if version == 3 and (instant is None or instant.utcoffset() is not None):
+            raise ValueError("Expected a raw reading")
+        if version == 2 and instant is not None and instant.utcoffset() is None:
             raise ValueError("Missing offset")
         return instant, str(payload["id"]), payload["generation"]
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -308,12 +313,24 @@ async def get_task_logs(
     legacy = decoded is not None and decoded[2] is None
     generation = None if legacy else await _clock_generation(session)
     clock = LogRecord.created_at if legacy else LogRecord.created_at_utc
+    # For known instants the ID is the sole tie breaker, even if raw offsets differ.
+    raw_order = sa.case((clock.is_(None), LogRecord.created_at))
+    order = [clock.asc().nulls_last()]
+    if not legacy:
+        order.append(raw_order.asc())
     if decoded is not None:
         created_at, log_id, saved_generation = decoded
         if saved_generation != generation:
             raise _restart_cursor()
         if created_at is None:
+            # Finish a v2 traversal which already entered the ID-only group.
+            order = []
             filters.extend((clock.is_(None), LogRecord.id > log_id))
+        elif not legacy and created_at.utcoffset() is None:
+            filters.extend((
+                clock.is_(None),
+                sa.tuple_(LogRecord.created_at, LogRecord.id) > (created_at, log_id),
+            ))
         else:
             greater = sa.or_(
                 clock > created_at,
@@ -330,7 +347,7 @@ async def get_task_logs(
         statement = sa.select(LogRecord)
     result = await session.execute(
         statement.where(*filters)
-        .order_by(clock.asc().nulls_last(), LogRecord.id.asc())
+        .order_by(*order, LogRecord.id.asc())
         .limit(limit + 1)
     )
     rows = result.all() if schema_only else result.scalars().all()
@@ -343,6 +360,8 @@ async def get_task_logs(
         timestamp = last.created_at if legacy else last.created_at_utc
         if not legacy and timestamp is not None and timestamp.utcoffset() is None:
             timestamp = timestamp.replace(tzinfo=UTC)  # SQLite UTC shadow
+        if timestamp is None and order:
+            timestamp = last.created_at
         next_cursor = _encode_log_cursor(timestamp, last.id, generation)
     if schema_only:
         return {

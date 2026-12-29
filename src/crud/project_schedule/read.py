@@ -27,7 +27,7 @@ def _build_project_schedules_stmt(
     disabled: bool | None = None,
     scheduled_by_user_id: str | None = None,
 ) -> sa.Select:
-    filters: list[sa.ColumnExpressionArgument[bool]] = []
+    filters: list[sa.ColumnExpressionArgument[bool]] = [ProjectRecord.is_deleted.is_(False)]
 
     if schedule_id is not None:
         filters.append(ProjectScheduleRecord.id == schedule_id)

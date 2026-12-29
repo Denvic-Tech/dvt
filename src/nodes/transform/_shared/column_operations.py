@@ -4,12 +4,17 @@ import re
 
 import dask.dataframe as dd
 import pandas as pd
+import pyarrow as pa
 
 from core.time_zones import zone_info
 
 from src.logger import logger
 from src.node_dsl.node_mixins.column_rules import PlannedColumn, column_kind
-from src.utils.datetime_literals import DateTimePolicy, coerce_datetime_literal
+from src.utils.datetime_literals import (
+    DateTimePolicy,
+    coerce_datetime_literal,
+    fits_datetime_column,
+)
 
 
 def _coerce(value, dtype):
@@ -45,6 +50,8 @@ def replace_pairs(series, pairs, policy: DateTimePolicy | None = None):
         if policy is not None and column_kind(dtype) == "datetime":
             old = coerce_datetime_literal(old_value, dtype, policy)
             new = coerce_datetime_literal(new_value, dtype, policy)
+            if not fits_datetime_column(new, dtype):
+                raise ValueError(f"Replacement datetime cannot be represented exactly as {dtype}")
         else:
             try:
                 old = _coerce(old_value, dtype)
@@ -81,9 +88,27 @@ def replace_pairs(series, pairs, policy: DateTimePolicy | None = None):
     return series.map_partitions(replace, meta=(series.name, output_dtype))
 
 
+def _pandas_dates(series):
+    """Use pandas for civil operations Arrow does not implement (folds, gaps, DateOffset)."""
+    if not isinstance(series.dtype, pd.ArrowDtype):
+        return series
+    arrow = series.dtype.pyarrow_dtype
+    if pa.types.is_date(arrow):
+        return series.astype("datetime64[us]")
+    if pa.types.is_timestamp(arrow):
+        if arrow.tz:
+            return series.astype(pd.DatetimeTZDtype(unit=arrow.unit, tz=arrow.tz))
+        return series.astype(f"datetime64[{arrow.unit}]")
+    return series
+
+
 def _set_timezone_partition(
     partition, timezone: str, compatibility: bool, report_nat: bool = False,
 ):
+    # Arrow already supports aware conversions. Keep its existing output dtype
+    # for migrated v1 graphs and adapt only the unsupported localization path.
+    if not getattr(getattr(partition.dtype, "pyarrow_dtype", None), "tz", None):
+        partition = _pandas_dates(partition)
     if partition.dt.tz is None:
         result = partition.dt.tz_localize(timezone, ambiguous="NaT", nonexistent="NaT")
     else:
@@ -104,6 +129,8 @@ def period_start(series, period, *, compatibility=False, calendar_zone=None):
         zone_info(calendar_zone)  # Validate before distributing partitions.
 
     def convert(partition):
+        if calendar_zone is not None or period in ("month", "year"):
+            partition = _pandas_dates(partition)
         if calendar_zone is not None:
             if partition.dt.tz is None:
                 raise ValueError("Assign a source time zone before choosing a reporting zone")
@@ -177,7 +204,20 @@ def transform_column(df, item: PlannedColumn, operation: str) -> dict:
             offset = pd.Timedelta(**{k: v for k, v in values.items() if k not in ("years", "months")})
         else:
             offset = pd.DateOffset(**values)
-        result = series.map_partitions(lambda part: part + offset, meta=series._meta)
+
+        def shift(partition):
+            shifted = _pandas_dates(partition) + offset
+            if isinstance(partition.dtype, pd.ArrowDtype):
+                arrow = partition.dtype.pyarrow_dtype
+                # A date plus a time component is a timestamp, not a date.
+                target_type = pa.timestamp("us") if pa.types.is_date(arrow) else arrow
+                return shifted.astype(pd.ArrowDtype(target_type))
+            return shifted
+
+        meta = series._meta
+        if isinstance(series.dtype, pd.ArrowDtype) and pa.types.is_date(series.dtype.pyarrow_dtype):
+            meta = meta.astype(pd.ArrowDtype(pa.timestamp("us")))
+        result = series.map_partitions(shift, meta=meta)
     elif operation == "split":
 
         def split(partition):

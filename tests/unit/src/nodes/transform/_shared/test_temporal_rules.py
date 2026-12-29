@@ -105,3 +105,76 @@ def test_arrow_calendar_dates_are_not_shifted_by_viewer_or_literal_zone():
     assert coerce_datetime_literal("2026-01-05", dtype, policy) == date(2026, 1, 5)
     with pytest.raises(ValueError, match="calendar date column"):
         coerce_datetime_literal("2026-01-05T00:00+03:00", dtype, policy)
+
+
+@pytest.mark.parametrize("kind", [pa.date32(), pa.date64(), pa.timestamp("us", tz="UTC")])
+def test_arrow_membership_handles_nulls_and_matches_replacement(kind):
+    df = dd.from_pandas(
+        pd.DataFrame({"ts": pd.Series([pd.Timestamp("2026-01-05"), None], dtype=pd.ArrowDtype(kind))}),
+        npartitions=2,
+    )
+    assert filtered(df, ["2026-01-05", None], SOURCE, "isin") == [True, True]
+    assert filtered(df, [None], SOURCE, "notin") == [True, False]
+    assert operate(
+        df, "replace", pairs=[{"old": None, "new": "2026-01-05"}], datetime_policy=SOURCE
+    ).notna().all()
+
+
+@pytest.mark.parametrize("arrow", [False, True])
+@pytest.mark.parametrize("unit", ["us", "ns"])
+def test_membership_and_replacement_never_round_to_a_different_instant(arrow, unit):
+    dtype = (
+        pd.ArrowDtype(pa.timestamp(unit, tz="UTC"))
+        if arrow else pd.DatetimeTZDtype(unit=unit, tz="UTC")
+    )
+    first = "2026-01-05T00:00:00Z"
+    next_ns = "2026-01-05T00:00:00.000000001Z"
+    values = [pd.Timestamp(first), pd.Timestamp(next_ns) if unit == "ns" else None]
+    df = dd.from_pandas(pd.DataFrame({"ts": pd.Series(values, dtype=dtype)}), npartitions=2)
+    assert filtered(df, [next_ns], SOURCE, "isin") == filtered(df, next_ns, SOURCE)
+    pairs = [{"old": first, "new": next_ns}]
+    if unit == "ns":
+        result = operate(df, "replace", pairs=pairs, datetime_policy=SOURCE)
+        assert result.iloc[0] == pd.Timestamp(next_ns)
+    else:
+        with pytest.raises(NodeValidationError, match="represented exactly"):
+            operate(df, "replace", pairs=pairs, datetime_policy=SOURCE)
+
+
+@pytest.mark.parametrize("value", ["now", "10:30", "2026-02", "2026-01-05T12:00:00.1234567891Z"])
+def test_opt_in_literal_cannot_depend_on_workers_date_or_lose_digits(value):
+    with pytest.raises(ValueError, match="complete ISO"):
+        filtered(frame(["2026-01-05"]), value, SOURCE)
+
+
+def test_arrow_calendar_operations_keep_dst_and_nulls():
+    dates = pd.Series(
+        [pd.Timestamp("2026-03-28 12:00"), pd.Timestamp("2026-03-29 02:30"), None],
+        dtype=pd.ArrowDtype(pa.timestamp("us")),
+    )
+    df = dd.from_pandas(pd.DataFrame({"ts": dates}), npartitions=2)
+    local = operate(df, "timezone", timezone="Europe/Berlin", report_nat=True)
+    assert local.isna().tolist() == [False, True, True]
+    aware = local.astype(pd.ArrowDtype(pa.timestamp("us", tz="Europe/Berlin")))
+    df = dd.from_pandas(pd.DataFrame({"ts": aware}), npartitions=2)
+    assert operate(df, "delta", days=1).iloc[0].hour == 12
+    assert operate(df, "delta", days=1, basis="elapsed").iloc[0].hour == 13
+    month = operate(df, "period", period="month", calendar_zone="Europe/Berlin")
+    assert month.iloc[0] == pd.Timestamp("2026-03-01")
+    assert month.isna().tolist() == [False, True, True]
+
+
+def test_migrated_timezone_and_period_rules_keep_arrow_outputs():
+    dtype = pd.ArrowDtype(pa.timestamp("us", tz="Europe/Berlin"))
+    dates = pd.Series([pd.Timestamp("2026-03-28 12:00"), None], dtype=dtype)
+    df = dd.from_pandas(pd.DataFrame({"ts": dates}), npartitions=1)
+    for op, params, expected in (
+        ("timezone", {"timezone": "UTC"}, dates.dt.tz_convert("UTC")),
+        ("period", {"period": "day"}, dates.dt.floor("D").dt.tz_localize(None)),
+    ):
+        rule = {
+            "id": "old", "compatibility": "v1",
+            "selector": {"tokens": [{"kind": "all"}]}, "params": params,
+        }
+        actual = apply_rules(df, [rule], OPERATIONS[op]).compute()["ts"]
+        pd.testing.assert_series_equal(actual, expected.rename("ts"))

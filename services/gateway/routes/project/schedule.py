@@ -57,7 +57,7 @@ async def _get_accessible_project(
     user: UserRecord,
 ):
     access_scope = get_access_scope(user)
-    return (
+    project = (
         await project_crud.get_projects_by(
             session=session,
             organization_id=access_scope.organization_id,
@@ -65,6 +65,7 @@ async def _get_accessible_project(
             project_id=project_id,
         )
     ).first()
+    return project if project and not project.is_deleted else None
 
 
 @router.post("/schedule", response_model=ScheduleResponse, dependencies=[Depends(reject_legacy_calendar_fields)])

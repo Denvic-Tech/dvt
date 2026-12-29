@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from loguru import logger as loguru_logger
-from sqlalchemy import Column, MetaData, String, Table, create_engine, text
+from sqlalchemy import Column, MetaData, String, Table, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.logger.db_sink import BatchedDBSink
 from src.logger.formatters import sink_formatter
+from src.logger.ws_sink import make_websocket_sink
 from src.models.db_log import LogRecord
+from src.schemas.http.log import LogEntrySchema
 
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.docker_required]
@@ -28,7 +32,7 @@ async def test_worker_logs_are_persisted_with_exception_traceback(postgres_conta
         conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"'))
 
     existing_options = str(base_url.query.get("options", "")).strip()
-    search_path_option = f"-csearch_path={schema_name}"
+    search_path_option = f"-csearch_path={schema_name} -ctimezone=America/New_York"
     merged_options = f"{existing_options} {search_path_option}".strip() if existing_options else search_path_option
     engine_url = base_url.set(
         query={
@@ -129,6 +133,36 @@ async def test_worker_logs_are_persisted_with_exception_traceback(postgres_conta
         assert subprocess_error_row["level"] == "ERROR"
         assert subprocess_error_row["message"] == "Task crashed in subprocess"
         assert subprocess_error_row["exception_traceback"] == subprocess_traceback
+
+        # The same record is emitted once live and once in the partial shutdown batch.
+        live = asyncio.Queue()
+
+        async def receive(event, **kwargs):
+            await live.put(event.model_dump(mode="json")["entry"])
+
+        loop = asyncio.get_running_loop()
+        ws = make_websocket_sink("test", receive, loop)
+        db = BatchedDBSink(engine, "test", loop=loop, flush_interval_sec=60)
+        record = SimpleNamespace(record={
+            "extra": {"user_id": "test-user", "project_id": "p", "task_id": "task-native"},
+            "time": datetime.fromisoformat("2026-01-05T12:00:00.123456+03:00"),
+            "level": SimpleNamespace(name="INFO"), "message": "paired",
+            "name": "test", "module": "test", "function": "test", "line": 1,
+        })
+        try:
+            db(record)
+            ws(record)
+        finally:
+            await db.close()
+        delivered = await asyncio.wait_for(live.get(), 5)
+        async with async_session() as session:
+            row = (await session.scalars(
+                select(LogRecord).where(LogRecord.message == "paired")
+            )).one()
+            history = LogEntrySchema.model_validate(row).model_dump(mode="json")
+            assert row.created_at == datetime(2026, 1, 5, 9, 0, 0, 123456)
+            assert history["created_at"] == "2026-01-05T09:00:00.123456Z"
+            assert datetime.fromisoformat(delivered["created_at"]).astimezone(UTC) == row.created_at_utc
     finally:
         await engine.dispose()
         with admin_engine.connect() as conn:

@@ -37,7 +37,7 @@ class _StopAfterExtensionSync(RuntimeError):
 @pytest.mark.parametrize("seeded", [True, False])
 async def test_lifespan_uses_shared_async_session_factory(monkeypatch, seeded) -> None:
     sync_session = object()
-    app_settings_session = SimpleNamespace(commit=AsyncMock())
+    app_settings_session = SimpleNamespace(commit=AsyncMock(), scalar=AsyncMock(return_value=None))
     extension_session = object()
     sessions = iter((app_settings_session, extension_session))
     async_session_local = Mock(

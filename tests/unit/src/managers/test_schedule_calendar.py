@@ -50,6 +50,40 @@ def test_transition_warnings_even_when_next_three_dates_are_in_winter():
     assert p.next_runs[0].offset_seconds == 3600
 
 
+def test_summer_preview_lists_each_fold_label_and_includes_winter_offset():
+    result = preview(SchedulePreviewRequest(
+        cron="*/15 2 * * *", time_zone="Europe/Berlin", project_id="p",
+    ), datetime(2026, 7, 1, tzinfo=UTC))
+    assert result.repeated_slots == [f"2026-10-25T02:{minute}" for minute in ("00", "15", "30", "45")]
+    assert result.seasonal_example.planned_at == datetime(2026, 10, 26, 1, tzinfo=UTC)
+    assert result.seasonal_example.offset_seconds == 3600
+
+
+def test_explicit_legacy_cron_lists_remain_runnable_and_editable():
+    cron = " ".join(",".join(str(n) for n in values) for values in (
+        range(60), range(24), range(1, 32), range(1, 13), range(7),
+    ))
+    assert len(cron) > 256
+    now = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
+    request = SchedulePreviewRequest(cron=cron, time_zone="UTC", project_id="p")
+    assert preview(request, now).next_runs[0].planned_at == datetime(2027, 1, 1, tzinfo=UTC)
+    assert forecast(cron, "UTC", now).next_runs[0].planned_at == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("cron", ["0 9 * * MON-FRI/2", "0 9 * JAN-MAY/3 MON", "0 9 LAST/2 * *"])
+def test_preview_rejects_named_suffixes_that_would_be_silently_dropped(cron):
+    with pytest.raises(ValueError, match="Unsupported suffix"):
+        preview(SchedulePreviewRequest(project_id="p", cron=cron, time_zone="UTC"),
+                datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def test_advanced_numeric_steps_and_named_ranges_are_supported():
+    result = preview(SchedulePreviewRequest(
+        project_id="p", cron="7,37 8-18/2 * JAN,JUL MON-FRI", time_zone="UTC",
+    ), datetime(2026, 1, 1, tzinfo=UTC))
+    assert result.next_runs[0].planned_at == datetime(2026, 1, 1, 8, 7, tzinfo=UTC)
+
+
 @pytest.mark.parametrize("rule", ["1,10 0 * * *", "*/5 * * * *", "0 0 * * 0", "45 18 * * MON", "0 3 31 12 *"])
 def test_utc_forecast_matches_legacy_grammar(rule):
     cursor = datetime(2026, 4, 3, 0, 0, 1, tzinfo=UTC)

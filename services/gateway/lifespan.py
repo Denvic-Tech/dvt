@@ -32,7 +32,7 @@ from services.gateway.update_runtime import get_system_state_monitor
 from src.clients.denvic_extensions_distributor import DenvicExtensionsDistributor
 from src.db import async_engine, engine
 from src.db.session import AsyncSessionLocal
-from src.logger import DB_SINK, DB_SINK_HANDLER_ID, logger
+from src.logger import db_sink, logger
 
 # from src.managers.dcc_manager import get_dcc_manager  # TODO: Waiting DDC v2 before fixes and implementation
 from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
@@ -156,9 +156,7 @@ async def lifespan(_app: FastAPI):
 
     if config.LOGGING.LOG_TO_DB:
         try:
-            from src.logger import add_db_log_sink
-            loop = asyncio.get_event_loop()
-            add_db_log_sink(
+            db_sink.add_db_log_sink(
                 loop=loop,
                 level=config.LOGGING.LOG_LEVEL,
                 engine=async_engine,
@@ -283,11 +281,15 @@ async def lifespan(_app: FastAPI):
         except Exception as e:
             logger.exception("Error while stopping gRPC server", e)
 
-    if DB_SINK_HANDLER_ID is not None:
-        logger.remove(DB_SINK_HANDLER_ID)
+    # Read the current handles, which are assigned only after startup.
+    if db_sink.DB_SINK_HANDLER_ID is not None:
+        logger.remove(db_sink.DB_SINK_HANDLER_ID)
+        db_sink.DB_SINK_HANDLER_ID = None
 
-    if DB_SINK is not None:
+    if db_sink.DB_SINK is not None:
         try:
-            await DB_SINK.close()
-        except Exception as e:
-            logger.exception("Error while closing DB sink", e)
+            await db_sink.DB_SINK.close()
+        except Exception:
+            logger.exception("Error while closing DB sink")
+        finally:
+            db_sink.DB_SINK = None

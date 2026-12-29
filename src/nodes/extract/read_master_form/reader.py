@@ -183,7 +183,7 @@ def build_typed_dataframe(
             canonical, issue = validate_and_canonicalize_cell(
                 projection_spec,
                 row.get(spec.field_id),
-                apply_default=(spec.field_id not in row),
+                apply_default=(spec.is_instant or spec.field_id not in row),
             )
             if issue is not None:
                 raise ValueError(

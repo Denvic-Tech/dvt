@@ -1,6 +1,17 @@
 """Civil labels identify run opportunities independently from callback times."""
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
+from hashlib import sha256
+
+
+def schedule_edit_version(schedule_id: str, revision: int) -> int:
+    """Scope an optimistic editor token to a specific schedule, including after recreation.
+
+    Reserve the low range for old, unscoped database counters. A 48-bit generation
+    plus a positive SQL integer fits into a JavaScript safe integer.
+    """
+    generation = int.from_bytes(sha256(schedule_id.encode()).digest()[:6])
+    return (1 << 32) + generation + revision
 
 
 @dataclass(frozen=True, slots=True)

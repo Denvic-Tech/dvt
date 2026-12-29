@@ -26,12 +26,18 @@ from src.logger import logger
 from src.managers import schedule_dispatch as dispatch
 from src.modules.app_settings.public.time_zones import get_time_zone_settings
 from src.modules.project.domain import ProjectScheduleRunStatus
+from src.modules.project.domain.calendar import schedule_edit_version
 from src.modules.project.infra.db_models import (
     ProjectScheduleRecord,
     ProjectScheduleRunRecord,
     ScheduleOccurrenceRecord,
 )
-from src.modules.project.infra.schedule_calendar import calculation_version, forecast
+from src.modules.project.infra.schedule_calendar import (
+    calculation_version,
+    forecast,
+    has_ignored_suffix,
+    normalize_cron,
+)
 from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED, WORKER_DRAIN
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
@@ -255,6 +261,11 @@ class ProjectSchedulerManager:
         now = _utcnow()
 
         async with AsyncSession(engine) as session:
+            # Match the order used by disable/delete (admission, then run). A
+            # frozen maintenance snapshot must not acquire new chain updates.
+            gate = await task_admission_state(session, lock=True)
+            if gate.frozen:
+                return
             run = await schedule_run_crud.get_run_by_id(
                 session,
                 run_id=run_id,
@@ -298,7 +309,6 @@ class ProjectSchedulerManager:
                         return
                 if run.clock_hold_reason is not None:
                     return
-                gate = await task_admission_state(session, lock=True)
                 if gate.operation_id is not None or gate.worker_operation_id is not None:
                     return
                 run.attempt_number = expected_attempt
@@ -312,7 +322,6 @@ class ProjectSchedulerManager:
                 await session.commit()
                 should_start_attempt = True
             elif task is None:
-                gate = await task_admission_state(session, lock=True)
                 if gate.operation_id is not None or gate.worker_operation_id is not None:
                     return
                 lease_started_at = schedule_run_crud.chain_instant(
@@ -356,6 +365,7 @@ class ProjectSchedulerManager:
                 if (
                     run is None
                     or run.finished_at is not None
+                    or run.status != ProjectScheduleRunStatus.STARTING
                     or run.attempt_number != attempt_number
                 ):
                     return
@@ -388,7 +398,7 @@ class ProjectSchedulerManager:
                         project_id=schedule.project_id,
                     )
                 ).first()
-                if project is None:
+                if project is None or project.is_deleted:
                     raise ProjectNotFoundException(schedule.project_id)
 
                 task = await enqueue_task_from_project(
@@ -411,6 +421,7 @@ class ProjectSchedulerManager:
                 if (
                     current_run is not None
                     and current_run.finished_at is None
+                    and current_run.status == ProjectScheduleRunStatus.STARTING
                     and current_run.attempt_number == attempt_number
                 ):
                     current_run.current_task_id = task.task_id
@@ -456,17 +467,24 @@ class ProjectSchedulerManager:
                 run_id=run_id,
                 for_update=True,
             )
-            if run is None or run.finished_at is not None or run.attempt_number != attempt_number:
+            if (
+                run is None or run.finished_at is not None or run.attempt_number != attempt_number
+                or run.status != ProjectScheduleRunStatus.STARTING
+            ):
                 return
             task = await schedule_run_crud.get_attempt_task(
                 session,
                 run_id=run_id,
                 attempt_number=attempt_number,
             )
-            if task is not None:
+            if task is not None and not (maintenance and task.status == TaskExecutionStatus.ERROR):
+                # The enqueue response can be lost after admission. The linked
+                # task is authoritative, including a success before our read.
                 run.current_task_id = task.task_id
-                error = task.message or task.termination_reason or error
-            if deferred and task is None:
+                if not self._apply_task_result(run, task=task, now=_utcnow()):
+                    run.status = ProjectScheduleRunStatus.RUNNING
+                    schedule_run_crud.touch(run)
+            elif deferred and task is None:
                 # The gate closed between STARTING and creation of the task.
                 # No attempt was admitted, so do not spend the retry budget.
                 run.status = ProjectScheduleRunStatus.PENDING
@@ -474,6 +492,8 @@ class ProjectSchedulerManager:
                 schedule_run_crud.set_instant(run, "attempt_started_at", None)
                 schedule_run_crud.touch(run)
             elif maintenance:
+                if task is not None:
+                    run.current_task_id = task.task_id
                 schedule_run_crud.finish_run(
                     run, status=ProjectScheduleRunStatus.CANCELLED,
                     now=_utcnow(), error=TASK_ADMISSION_CLOSED,
@@ -615,7 +635,20 @@ class ProjectSchedulerManager:
 
     async def preview_schedule(self, request: SchedulePreviewRequest) -> SchedulePreviewResponse:
         async with AsyncSession(engine) as session:
-            return dispatch.checked_preview(request, await get_time_zone_settings(session), _utcnow())
+            existing_rule = False
+            if has_ignored_suffix(request.cron):
+                # Old clients could store these. Allow an unchanged rule to be
+                # previewed and re-enabled without legitimizing a new typo.
+                row = (await project_schedule_crud.get_project_schedules_by(
+                    session=session, project_id=request.project_id,
+                )).first()
+                existing_rule = (
+                    row is not None and row.time_zone == request.time_zone
+                    and normalize_cron(row.cron) == normalize_cron(request.cron)
+                )
+            return dispatch.checked_preview(
+                request, await get_time_zone_settings(session), _utcnow(), existing_rule=existing_rule,
+            )
 
     async def schedule_project(
         self, project_id: str, cron: str, scheduled_by_user_id: str,
@@ -666,13 +699,14 @@ class ProjectSchedulerManager:
             expected = fields.pop("expected_row_version", None)
             instance_revision = fields.pop("instance_revision", None)
             token = fields.pop("preview_token", None)
-            retry_only = not replace and fields.keys() - {"scheduled_by_user_id"} <= dispatch.RETRY_FIELDS
+            edited = fields.keys() - {"scheduled_by_user_id"}
+            retry_only = not replace and bool(edited) and edited <= dispatch.RETRY_FIELDS
             dispatch.check_version(row, expected, legacy=legacy, retry_only=retry_only)
             if not row and not replace:
                 raise HTTPException(404, "Schedule not found")
             if not row:
                 project = (await project_crud.get_projects_by(session=session, project_id=project_id)).first()
-                if project is None:
+                if project is None or project.is_deleted:
                     raise HTTPException(404, "Project not found")
             now = _utcnow()
             cron = fields.get("cron", row.cron if row else "")
@@ -691,8 +725,14 @@ class ProjectSchedulerManager:
                         settings=await get_time_zone_settings(session, lock=True), token=token,
                         instance_revision=instance_revision, now=now,
                         previous_name=row.time_zone if row else "UTC",
+                        existing_rule=not changed,
                     )
-                    fields["cron"], zone = result.cron, result.time_zone
+                    # Preview normalizes whitespace and aliases. On a partial
+                    # edit keep omitted fields exactly as they were persisted.
+                    if "cron" in fields:
+                        fields["cron"] = result.cron
+                    if row is None or zone != row.time_zone:
+                        zone = result.time_zone
                 elif changed or enabling:
                     forecast(cron, zone, now, count=1)
             except (ValueError, OverflowError) as exc:
@@ -891,7 +931,7 @@ class ProjectSchedulerManager:
             project_name=project_name,
             time_zone=getattr(schedule, "time_zone", "UTC"),
             rule_revision=getattr(schedule, "rule_revision", 1),
-            row_version=getattr(schedule, "row_version", 1),
+            row_version=schedule_edit_version(schedule.id, getattr(schedule, "row_version", 1)),
             suspension_reason=suspension,
             registration_state=state,
             latest_occurrence=latest_event,

@@ -18,6 +18,7 @@ from src.clients.scheduler_client import SchedulerClient
 from src.db import AsyncSession, async_engine
 from src.modules.app_settings.public.time_zones import get_time_zone_settings
 from src.modules.db_connection import build_connection_service
+from src.modules.project.domain.calendar import schedule_edit_version
 from src.modules.project.infra.schedule_calendar import preview as preview_calendar
 from src.modules.project_transfer.domain.exceptions import BundleTooLargeError, InvalidBundleError
 from src.modules.project_transfer.domain.value_objects import TransferActor, TransferWarning
@@ -211,12 +212,13 @@ async def preview_import_route_impl(
         version, existing_zone = None, "UTC"
         if target.project_id and any(p.has_existing_schedule for p in result.projects):
             row = (await session.execute(
-                select(ProjectScheduleRecord.row_version, ProjectScheduleRecord.time_zone).where(
+                select(ProjectScheduleRecord.id, ProjectScheduleRecord.row_version, ProjectScheduleRecord.time_zone).where(
                     ProjectScheduleRecord.project_id == target.project_id
                 )
             )).one_or_none()
             if row is not None:
-                version, existing_zone = row
+                version = schedule_edit_version(row.id, row.row_version)
+                existing_zone = row.time_zone
         settings = await get_time_zone_settings(session)
         by_ref = {p.ref: p for p in result.projects}
         for project in bundle.projects:

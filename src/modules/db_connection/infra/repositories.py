@@ -14,6 +14,7 @@ from db_connection.runtime.encryption import EncryptionProvider, NoOpEncryptionP
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.extension_management.domain.value_objects import ONE_C_TYPES
+from src.utils.event_clocks import event_time
 
 from .connectors.one_c import OneCSecrets, one_c_properties_model
 from .db_models import DVTStoredConnectionRecord
@@ -124,9 +125,9 @@ class DVTConnectionRepository(ConnectionRepository):
             labels_json=row.labels_json,
             metadata_json=row.metadata_json,
             extra=extra,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-            deleted_at=row.deleted_at,
+            created_at=event_time(row, "created_at"),
+            updated_at=event_time(row, "updated_at"),
+            deleted_at=event_time(row, "deleted_at"),
         )
         if record.type in ONE_C_TYPES:
             self._protect_invalid_one_c_fields(record)

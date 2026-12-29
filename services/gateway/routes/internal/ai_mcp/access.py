@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from services.gateway.deps.db_connection import get_connection_service
 
 from src.modules.project.infra.db_models import ProjectRecord
+from src.schemas.http.event_time import event_time
 from src.utils.access_control import get_access_scope
 
 from .auth import MCPPrincipal
@@ -74,7 +75,7 @@ def connection_public_payload(connection) -> dict[str, Any]:
             "storage_preview": connection_kind == "file"
             and connection_type in {"s3", "smbprotocol", "ftp", "sftp"},
         },
-        "updated_at": connection.updated_at.isoformat(),
+        "updated_at": event_time(connection, "updated_at").isoformat(),
     }
 
 
@@ -109,7 +110,11 @@ async def list_accessible_projects(
             await session.execute(
                 sa.select(ProjectRecord)
                 .where(*filters)
-                .order_by(ProjectRecord.updated_at.desc(), ProjectRecord.id.asc())
+                .order_by(
+                    ProjectRecord.updated_at_utc.desc().nulls_last(),
+                    ProjectRecord.updated_at.desc(),
+                    ProjectRecord.id.asc(),
+                )
             )
         )
         .scalars()

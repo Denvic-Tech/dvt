@@ -143,7 +143,8 @@ async def get_active_run(
         .limit(1)
     )
     if for_update:
-        stmt = stmt.with_for_update(skip_locked=True)
+        # Disable/delete must not report success while a locked retry survives.
+        stmt = stmt.with_for_update()
     return (await session.execute(stmt)).scalars().first()
 
 
@@ -174,6 +175,7 @@ async def get_latest_runs_by_schedule_ids(
             order_by=(
                 ProjectScheduleRunRecord.finished_at.is_(None).desc(),
                 ProjectScheduleRunRecord.created_at_utc.desc().nulls_last(),
+                ProjectScheduleRunRecord.created_at.desc(),
                 ProjectScheduleRunRecord.id.desc(),
             ),
         )

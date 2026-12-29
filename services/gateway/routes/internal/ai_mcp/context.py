@@ -16,6 +16,7 @@ from src.modules.node_documentation.domain.exceptions import (
 from src.modules.node_documentation.flow.use_cases import GetNodeDocumentation
 from src.modules.node_documentation.infra import DSLNodeRegistry
 from src.node_dsl import get_all_definitions, get_definition
+from src.schemas.http.event_time import event_time
 
 from .access import get_accessible_project, list_accessible_projects
 from .auth import MCPPrincipal
@@ -44,7 +45,7 @@ async def list_projects(
                 "name": project.name,
                 "folder_id": project.folder_id,
                 "graph_revision": project.graph_revision,
-                "updated_at": project.updated_at.isoformat(),
+                "updated_at": event_time(project, "updated_at").isoformat(),
             }
             for project in page
         ],
@@ -62,7 +63,7 @@ async def get_project(*, session, principal: MCPPrincipal, project_id: str) -> d
         "variables": project.variables or {},
         "store_enabled": project.store_enabled,
         "shuffle_method": project.shuffle_method,
-        "updated_at": project.updated_at.isoformat(),
+        "updated_at": event_time(project, "updated_at").isoformat(),
     }
 
 

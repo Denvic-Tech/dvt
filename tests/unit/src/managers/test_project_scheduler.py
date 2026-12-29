@@ -116,6 +116,7 @@ async def test_zone_only_edit_retry_only_legacy_and_stale_version(calendar_manag
         manager.delete_project_schedule("project-1"),
         manager.unschedule_project("project-1"),
         manager.schedule_project("project-1", before.cron, "user-1"),
+        manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(scheduled_by_user_id="other")),
         manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(disabled=True)),
     ):
         with pytest.raises(HTTPException) as conflict:
@@ -160,6 +161,146 @@ async def test_repair_late_overlap_duplicate_and_recreation(calendar_manager, mo
 
 
 @pytest.mark.asyncio
+async def test_legacy_prefix_expression_can_still_be_enabled_and_retried(calendar_manager):
+    from fastapi import HTTPException
+
+    from src.schemas.internal.project_scheduler import (
+        ProjectScheduleV2ServicePatch,
+        SchedulePreviewRequest,
+    )
+
+    manager = calendar_manager
+    cron = "0  10 * * MON-FRI/2"
+    request = SchedulePreviewRequest(project_id="project-1", cron=cron, time_zone="UTC")
+    with pytest.raises(HTTPException) as invalid:
+        await manager.preview_schedule(request)
+    assert invalid.value.status_code == 422
+    await manager.schedule_project("project-1", cron, "user-1", disabled=True)
+    await manager.patch_project_schedule("project-1", ProjectSchedulePatchRequest(retry_delay_seconds=10))
+    disabled = await manager.get_scheduled_project("project-1")
+    preview = await manager.preview_schedule(request)
+    enabled = await manager.save_v2("project-1", ProjectScheduleV2ServicePatch(
+        expected_row_version=disabled.row_version, disabled=False, preview_token=preview.preview_token,
+    ))
+    assert enabled.cron == cron and enabled.retry_delay_seconds == 10
+    # Legacy parser interprets the named range as all weekdays, including this Tuesday.
+    assert enabled.next_run_time == datetime(2026, 4, 7, 10, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_calendar_update_recalculates_future_and_suspends_missing_zone(calendar_manager, monkeypatch):
+    from fastapi import HTTPException
+
+    from core.time_zones import zone_info
+
+    from src.modules.project.infra import schedule_calendar
+    from src.schemas.internal.project_scheduler import (
+        ProjectScheduleV2ServicePatch,
+        SchedulePreviewRequest,
+    )
+
+    manager = calendar_manager
+    initial = await manager.get_scheduled_project("project-1")
+    rule = SchedulePreviewRequest(project_id="project-1", cron="0 13 * * *", time_zone="Europe/Moscow")
+    forecast = await manager.preview_schedule(rule)
+    saved = await manager.save_v2("project-1", ProjectScheduleV2ServicePatch(
+        expected_row_version=initial.row_version, time_zone=rule.time_zone, cron=rule.cron,
+        preview_token=forecast.preview_token,
+    ))
+    assert saved.next_run_time == datetime(2026, 4, 7, 10, tzinfo=UTC)
+    monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: saved.next_run_time)
+    await manager.start_scheduled_run(**manager.get_job("project-1").kwargs)
+    before = await manager.get_scheduled_project("project-1")
+    preview = await manager.preview_schedule(rule)
+
+    # Model a future revision changing the same region's UTC offset.
+    def updated_zone(key):
+        return zone_info("Asia/Yekaterinburg" if key == rule.time_zone else key)
+
+    monkeypatch.setattr(schedule_calendar, "time_zone_rules_version", lambda: "new-rules")
+    for module in (schedule_calendar, project_scheduler_module, project_scheduler_module.dispatch):
+        monkeypatch.setattr(module, "zone_info", updated_zone)
+    assert await manager.repair_registrations() == 1
+    assert await manager.repair_registrations() == 0
+    after = await manager.get_scheduled_project("project-1")
+    assert after.next_run_time == datetime(2026, 4, 8, 8, tzinfo=UTC)
+    assert after.latest_occurrence == before.latest_occurrence
+    assert after.row_version == before.row_version
+    assert (await manager.preview_schedule(rule)).preview_token != preview.preview_token
+
+    def unavailable(_):
+        raise ValueError("zone retired")
+
+    monkeypatch.setattr(project_scheduler_module, "zone_info", unavailable)
+    await manager.init_from_project_schedules()
+    held = await manager.get_scheduled_project("project-1")
+    assert held.time_zone == rule.time_zone and held.registration_state == "suspended"
+    assert held.next_run_time is None and "zone retired" in held.suspension_reason
+    assert held.latest_run_chain.run_id == after.latest_run_chain.run_id
+    with pytest.raises(HTTPException) as stale:
+        await manager.delete_project_schedule("project-1", after.row_version)
+    assert stale.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_recreate_invalidates_delete_and_export_disable(calendar_manager, async_test_db_engine):
+    from fastapi import HTTPException
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from src.modules.project_transfer.infra.gateways.schedule import ProjectSchedulerGateway
+    from src.schemas.internal.project_scheduler import ProjectScheduleV2ServicePatch
+
+    manager = calendar_manager
+    original = await manager.get_scheduled_project("project-1")
+    assert 2**32 < original.row_version < 2**53
+
+    class Client:
+        async def patch_project_schedule_v2(self, project_id, data):
+            await manager.save_v2(project_id, ProjectScheduleV2ServicePatch(**data))
+
+    async with AsyncSession(async_test_db_engine) as session:
+        gateway = ProjectSchedulerGateway(session, Client())
+        await gateway.read("project-1")
+        assert gateway.version_for("project-1") == original.row_version
+    await manager.delete_project_schedule("project-1", original.row_version)
+    await manager.schedule_project("project-1", original.cron, "user-1")
+    with pytest.raises(HTTPException) as conflict:
+        await gateway.disable("project-1")
+    assert conflict.value.status_code == 409
+    for stale_version in (original.row_version, 1):
+        with pytest.raises(HTTPException) as conflict:
+            await manager.delete_project_schedule("project-1", stale_version)
+        assert conflict.value.status_code == 409
+    assert not (await manager.get_scheduled_project("project-1")).disabled
+
+
+@pytest.mark.asyncio
+async def test_deleted_project_not_repaired_or_fired(calendar_manager, async_test_db_engine, monkeypatch):
+    import sqlalchemy as sa
+    from fastapi import HTTPException
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from src.modules.project.infra.db_models import ProjectRecord, ScheduleOccurrenceRecord
+
+    manager = calendar_manager
+    original = manager.get_job("project-1").kwargs
+    async with AsyncSession(async_test_db_engine) as session:
+        project = await session.get(ProjectRecord, "project-1")
+        project.is_deleted = True
+        await session.commit()
+    monkeypatch.setattr(project_scheduler_module, "_utcnow", lambda: original["planned_at"])
+    await manager.start_scheduled_run(**original)
+    manager.scheduler.remove_all_jobs()
+    assert await manager.repair_registrations() == 0
+    assert await manager.get_scheduled_projects() == []
+    with pytest.raises(HTTPException) as missing:
+        await manager.schedule_project("project-1", "0 * * * *", "user-1")
+    assert missing.value.status_code == 404
+    async with AsyncSession(async_test_db_engine) as session:
+        assert await session.scalar(sa.select(ScheduleOccurrenceRecord.id)) is None
+
+
+@pytest.mark.asyncio
 async def test_suspension_retains_active_chain_and_skips_elapsed_slots(calendar_manager, monkeypatch):
     from src.schemas.internal.project_scheduler import ScheduleSuspensionServiceRequest
     manager = calendar_manager
@@ -195,6 +336,44 @@ def _make_run(**overrides) -> ProjectScheduleRunRecord:
     }
     values.update(overrides)
     return ProjectScheduleRunRecord(**values)
+
+
+@pytest.mark.asyncio
+async def test_unresolved_historical_chains_keep_legacy_order(calendar_manager, async_test_db_session):
+    from src.crud.project_schedule_run import get_latest_runs_by_schedule_ids
+
+    schedule_id = calendar_manager.get_job("project-1").kwargs["schedule_id"]
+    for day, key in ((1, "z-first"), (2, "a-last")):
+        created = datetime(2026, 2, day)
+        async_test_db_session.add(_make_run(
+            id=key, schedule_id=schedule_id, created_at=created, finished_at=created,
+            status=ProjectScheduleRunStatus.SUCCESS,
+        ))
+    await async_test_db_session.flush()
+    history = await get_latest_runs_by_schedule_ids(async_test_db_session, schedule_ids=[schedule_id])
+    assert history[schedule_id].id == "a-last"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "expected"), [
+    (TaskExecutionStatus.RUNNING, ProjectScheduleRunStatus.RUNNING),
+    (TaskExecutionStatus.SUCCESS, ProjectScheduleRunStatus.SUCCESS),
+    (TaskExecutionStatus.CANCELLED, ProjectScheduleRunStatus.CANCELLED),
+])
+async def test_lost_enqueue_response_follows_linked_task(monkeypatch, status, expected):
+    manager = ProjectSchedulerManager()
+    run = _make_run(status=ProjectScheduleRunStatus.STARTING)
+    task = SimpleNamespace(task_id="existing", status=status, termination_reason=None, message=None)
+    sessions = _FakeAsyncSessionFactory()
+    sessions.session.add = MagicMock()
+    monkeypatch.setattr(project_scheduler_module, "AsyncSession", sessions)
+    crud = project_scheduler_module.schedule_run_crud
+    monkeypatch.setattr(crud, "get_run_by_id", AsyncMock(return_value=run))
+    monkeypatch.setattr(crud, "get_attempt_task", AsyncMock(return_value=task))
+    await manager._record_attempt_failure_by_id(run_id=run.id, attempt_number=1, error="timeout")
+    assert run.current_task_id == "existing"
+    assert run.status == expected
+    assert run.next_retry_at is run.next_retry_at_utc is None
 
 
 def test_retry_delay_supports_fixed_and_capped_exponential_backoff():

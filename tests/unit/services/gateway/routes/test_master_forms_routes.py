@@ -675,10 +675,21 @@ async def test_forms_only_hides_project_information_but_preserves_delete_guard(
         assert (await client.delete(path)).status_code == 204
 
 
+@pytest.fixture
+async def committed_form_session(async_test_db_engine):
+    # The node resolves metadata and computes its Dask partition in separate connections.
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    async with AsyncSession(async_test_db_engine, expire_on_commit=False) as session:
+        yield session
+
+
 async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
-    async_test_db_session, monkeypatch,
+    committed_form_session, async_test_db_engine, monkeypatch,
 ):
-    session = async_test_db_session
+    from src.nodes.extract.read_master_form import ReadMasterForm
+
+    session = committed_form_session
     user = UserRecord(
         id="editor", organization_id="example", email="editor@example.org",
         auth_provider="email", hashed_password="unused",
@@ -693,7 +704,13 @@ async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         schema = {
-            "fields": [{"field_id": "t", "name": "Timestamp", "kind": "STRING"}],
+            "fields": [
+                {"field_id": "t", "name": "Timestamp", "kind": "STRING"},
+                {
+                    "field_id": "d", "name": "Day", "kind": "DATE",
+                    "has_default": True, "default_value": "2026-01-05",
+                },
+            ],
             "unique_key_field_ids": ["t"],
         }
         form = await client.post(FORMS, json={"name": "Events", "schema_snapshot": schema})
@@ -702,9 +719,13 @@ async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
         written = await client.patch(path + "/rows", json={"upserts": [
             {"values_by_field_id": {"t": "2026-01-05T12:00:00+03:00"}},
             {"values_by_field_id": {"t": "2026-01-05T09:00:00Z"}},
+            {"values_by_field_id": {"t": None}},
         ]})
         assert written.status_code == 200, written.text
-        schema["fields"][0].update(kind="DATETIME", type_params={"time_semantics": "instant_v1"})
+        schema["fields"][0].update(
+            kind="DATETIME", type_params={"time_semantics": "instant_v1"},
+            has_default=True, default_value="2026-01-05T11:00:00+03:00",
+        )
         request = {"schema_snapshot": schema}
         result = await client.post(path + "/schema/preview", json=request)
         assert result.status_code == 200, result.text
@@ -720,3 +741,46 @@ async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
         assert saved.status_code == 200, saved.text
         assert saved.json()["version"]["status"] == "MIGRATING"
         assert saved.json()["active_version_number"] == 1
+
+        # Repair the duplicate by supplying an instant on the previous UTC date.
+        row_id = written.json()["rows"][1]["row_id"]
+        repaired = await client.patch(path + "/rows", json={
+            "target_version_number": 2,
+            "upserts": [{
+                "row_id": row_id, "values_by_field_id": {"t": "2026-01-05T00:30:00+03:00"},
+            }],
+        })
+        assert repaired.status_code == 200, repaired.text
+        published = await client.post(path + "/draft/publish", json={})
+        assert published.status_code == 200, published.text
+        assert published.json()["version_number"] == 2
+        expected = [
+            {"d": "2026-01-05", "t": "2026-01-05T09:00:00Z"},
+            {"d": "2026-01-05", "t": "2026-01-04T21:30:00Z"},
+            {"d": "2026-01-05", "t": "2026-01-05T08:00:00Z"},
+        ]
+        rows = (await client.get(path + "/rows")).json()["rows"]
+        assert [row["values_by_field_id"] for row in rows] == expected
+        workbook = await client.get(path + "/excel/export")
+        assert workbook.status_code == 200
+        preview = await client.post(
+            path + "/excel/preview", files={"file": ("events.xlsx", workbook.content, XLSX)},
+            data={"import_mode": "upsert_by_key"},
+        )
+        assert preview.status_code == 200, preview.text
+        assert not preview.json()["issues"]
+        staged = preview.json()["rows"]
+        assert staged[2]["raw_values_by_field_id"]["t"] == "2026-01-05T08:00:00Z"
+        assert [row["canonical_values_by_field_id"] for row in staged] == expected
+        assert [row["matched_row_id"] for row in staged] == [row["row_id"] for row in rows]
+
+        node = ReadMasterForm(
+            user_id=user.id, project_id="reader", task_id="task", node_id="events",
+            form_id=form.json()["form"]["id"], organization_id="example",
+        )
+        node.metadata_connection = async_test_db_engine
+        node.process()
+        frame = node.output.compute()
+        assert frame["Timestamp"].iloc[1] == datetime(2026, 1, 4, 21, 30, tzinfo=UTC)
+        assert frame["Timestamp"].iloc[2] == datetime(2026, 1, 5, 8, tzinfo=UTC)
+        assert frame["Day"].iloc[1] == datetime(2026, 1, 5)

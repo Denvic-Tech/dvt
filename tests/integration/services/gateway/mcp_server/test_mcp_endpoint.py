@@ -464,4 +464,5 @@ async def test_list_projects_returns_json_with_iso_timestamps(mcp, sessions, own
     assert (item["id"], item["name"], item["graph_revision"]) == (created["id"], name, 0)
     async with sessions() as session:
         record = await session.get(ProjectRecord, created["id"])
-    assert datetime.fromisoformat(item["updated_at"]) == record.updated_at
+    assert record.updated_at_utc is not None
+    assert datetime.fromisoformat(item["updated_at"]) == record.updated_at_utc

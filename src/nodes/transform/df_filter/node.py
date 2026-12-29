@@ -21,7 +21,11 @@ from src.node_dsl.core.input_values import (
 )
 from src.types import EMPTY_STRING_VALUE, NULL_VALUE
 from src.utils import dtype_utils
-from src.utils.datetime_literals import DateTimePolicy, coerce_datetime_literal
+from src.utils.datetime_literals import (
+    DateTimePolicy,
+    coerce_datetime_literal,
+    fits_datetime_column,
+)
 
 _NULL_CHECK_OPERATORS = {"isnull", "notnull"}
 _BINARY_OPERATORS = {"==", "!=", ">", "<", ">=", "<="}
@@ -260,17 +264,22 @@ def _coerce_literal_for_series(
 
 def _coerce_literal_list_for_series(
     values: Any, series: dd.Series, policy: DateTimePolicy | None = None,
-) -> list[Any]:
+) -> list[Any] | pd.api.extensions.ExtensionArray:
     normalized_values = [_normalize_literal(item) for item in dtype_utils.parse_csv_or_list(values)]
 
     if pdt.is_bool_dtype(series.dtype):
         return [_coerce_bool_like(item) if item is not None else None for item in normalized_values]
 
     if policy is not None and pdt.is_datetime64_any_dtype(series.dtype):
-        return [
-            pd.NaT if item is None else coerce_datetime_literal(item, series.dtype, policy)
-            for item in normalized_values
-        ]
+        # Typed arrays preserve Arrow NULL and nanoseconds. Bare lists may round
+        # candidates to microseconds and match a different instant.
+        candidates = (
+            coerce_datetime_literal(item, series.dtype, policy) for item in normalized_values
+        )
+        return pd.array(
+            [item for item in candidates if fits_datetime_column(item, series.dtype)],
+            dtype=series.dtype,
+        )
     return dtype_utils.convert_list_to_dtype(normalized_values, series.dtype)
 
 

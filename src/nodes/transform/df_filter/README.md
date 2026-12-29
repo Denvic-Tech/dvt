@@ -52,3 +52,5 @@ Unknown columns, empty groups and malformed operands fail validation. Use isnull
 On individual comparison or membership conditions you can set `datetime_policy`. The field is optional. Omitting it keeps existing Filter behavior. The same rules apply to comparison literals, expression results and membership lists. The date picker emits UTC values. For civil inputs without offsets, use a literal or an expression.
 
 Use `{"version":2,"mode":"source_zone","source_zone":"Europe/Moscow"}` to declare the zone of readings without offsets. Two aware timestamps compare by instant. With two offsetless values the clock readings are compared directly. For mixed input, `strict` rejects the mismatch and `keep_wall` preserves the clock reading. These two modes omit `source_zone`. Ambiguous or missing local times fail when a unique interpretation is required. Compare matched rows on a copy before switching existing rules.
+
+With the policy enabled, use a complete ISO date or timestamp such as `2026-01-05` or `2026-01-05T09:00:00.123456+03:00`. Up to nine fractional digits are supported. Relative literals such as `now` and times without dates are rejected.

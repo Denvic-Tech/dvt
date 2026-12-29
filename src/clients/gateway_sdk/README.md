@@ -126,8 +126,9 @@ saved = await calendar.schedule.create(
 )
 ```
 
-Use `calendar.scheduled()` to refresh a row. Pass its `expected_row_version` to
+Use `calendar.scheduled()` to refresh a row. Pass its `row_version` as `expected_row_version` to
 `calendar.schedule.update(id=..., data=...)` and `calendar.schedule.delete(id=..., expected_row_version=...)`.
+Treat the value as opaque. Deleting and recreating a schedule invalidates earlier versions.
 Changing cron or zone and enabling a rule require a current preview token. A 409 means the client should
 read current state and review again. Never resubmit a zoned rule through legacy UTC methods.
 Closing activation leaves accepted rules running.

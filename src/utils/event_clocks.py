@@ -9,6 +9,14 @@ from datetime import UTC, datetime
 from core.time_zones import zone_info
 
 
+def event_time(record, field: str) -> datetime | None:
+    shadow = getattr(record, field + "_utc", None)
+    if isinstance(shadow, datetime):
+        # SQLite drops timezone information from the explicitly UTC shadow.
+        return shadow.replace(tzinfo=UTC) if shadow.tzinfo is None else shadow.astimezone(UTC)
+    return getattr(record, field, None)
+
+
 def candidates(raw: datetime, source_zone: str) -> set[datetime]:
     if raw.utcoffset() is not None:
         raise ValueError("Expected a local reading without a zone")

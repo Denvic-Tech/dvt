@@ -1,9 +1,11 @@
 """Event-only projections. Civil data in node inputs and form rows never passes here."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, WithJsonSchema, model_validator
+
+from src.utils.event_clocks import event_time
 
 # Existing API fields retain their old textual representation for unverified rows.
 # Distinguish that representation in OpenAPI so strict generated clients accept it.
@@ -18,14 +20,6 @@ EventTime = Annotated[
         }
     ),
 ]
-
-
-def event_time(record, field: str) -> datetime | None:
-    shadow = getattr(record, field + "_utc", None)
-    if isinstance(shadow, datetime):
-        # SQLite drops timezone information from the explicitly UTC shadow.
-        return shadow.replace(tzinfo=UTC) if shadow.tzinfo is None else shadow.astimezone(UTC)
-    return getattr(record, field, None)
 
 
 def event_payload(record, **options) -> dict:

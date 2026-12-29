@@ -163,3 +163,16 @@ async def test_missing_catalog_entry_does_not_break_profile_or_history(api, asyn
     assert (await client.get("/app-settings")).json()["runtime"]["time_zone"] == "Retired/Zone"
     assert (await client.post("/app-settings/runtime.time_zone", json="UTC")).status_code == 201
     assert "Retired/Zone" in (await client.get("/app-settings/history")).text
+
+
+@pytest.mark.parametrize("column", ["is_active", "is_verified"])
+async def test_stale_identity_cannot_write_after_access_is_revoked(api, async_test_db_engine, column):
+    client, _ = api
+    async with AsyncSession(async_test_db_engine) as session:
+        await session.execute(update(UserRecord).where(UserRecord.id == "self").values({column: False}))
+        await session.commit()
+    response = await client.patch("/user/time-zone", json={"mode": "named", "time_zone": "Asia/Tokyo"})
+    assert response.status_code == 403
+    async with AsyncSession(async_test_db_engine) as session:
+        account = await session.get(UserRecord, "self")
+        assert account.time_zone is None and account.time_zone_mode == "instance"

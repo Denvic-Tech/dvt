@@ -6,6 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.clients.scheduler_client import SchedulerClient
+from src.modules.project.domain.calendar import schedule_edit_version
 from src.modules.project.infra.db_models import ProjectScheduleRecord
 from src.modules.project_transfer.domain.entities import ScheduleSnapshot
 from src.modules.project_transfer.domain.gateways import ScheduleGateway
@@ -39,7 +40,7 @@ class ProjectSchedulerGateway(ScheduleGateway):
         ).scalars().first()
         if record is None:
             return None
-        self._versions[project_id] = record.row_version
+        self._versions[project_id] = schedule_edit_version(record.id, record.row_version)
         return ScheduleSnapshot(
             time_zone=record.time_zone,
             cron=record.cron,

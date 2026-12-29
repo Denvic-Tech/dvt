@@ -607,7 +607,9 @@ async def get_projects_route_impl(
     )
     if sort_by == "updated_at":
         base_stmt = base_stmt.order_by(
-            ProjectRecord.updated_at_utc.asc().nulls_last() if sort_order == "asc" else ProjectRecord.updated_at_utc.desc().nulls_last(),
+            (ProjectRecord.updated_at_utc.asc() if sort_order == "asc"
+             else ProjectRecord.updated_at_utc.desc()).nulls_last(),
+            ProjectRecord.updated_at.asc() if sort_order == "asc" else ProjectRecord.updated_at.desc(),
             ProjectRecord.id,
         )
     if limit is not None:

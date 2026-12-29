@@ -201,7 +201,7 @@ class ScheduleCapabilities(BaseModel):
 class SchedulePreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     project_id: str = Field(min_length=1)
-    cron: str = Field(min_length=1, max_length=256)
+    cron: str = Field(min_length=1, max_length=4096)
     time_zone: str = Field(min_length=1, max_length=128)
     instance_revision: str | None = None
 
@@ -226,7 +226,7 @@ class SchedulePreviewResponse(SchedulePreviewRequest):
 
 class ProjectScheduleV2Request(ProjectScheduleRequest):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    cron: str = Field(min_length=1, max_length=256)
+    cron: str = Field(min_length=1, max_length=4096)
     time_zone: str = Field(min_length=1, max_length=128)
     instance_revision: str | None = None
     preview_token: str = Field(min_length=1, max_length=128)
@@ -241,7 +241,7 @@ class ProjectScheduleV2ServiceRequest(ProjectScheduleV2Request):
 class ProjectScheduleV2Patch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     expected_row_version: int = Field(ge=1)
-    cron: str | None = Field(None, min_length=1, max_length=256)
+    cron: str | None = Field(None, min_length=1, max_length=4096)
     time_zone: str | None = Field(None, min_length=1, max_length=128)
     preview_token: str | None = Field(None, min_length=1, max_length=128)
     instance_revision: str | None = None

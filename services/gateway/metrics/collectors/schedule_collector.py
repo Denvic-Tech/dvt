@@ -7,6 +7,7 @@ from datetime import UTC, timedelta
 import sqlalchemy as sa
 
 from src.modules.project.infra.db_models import (
+    ProjectRecord,
     ProjectScheduleRecord,
     ProjectScheduleRunRecord,
     ScheduleOccurrenceRecord,
@@ -56,7 +57,9 @@ async def collect_schedule_metrics(session) -> CollectorResult:
                     schedule.suspension_reason.is_(None), schedule.next_planned_at.is_(None)
                 ),
                 sa.func.min(schedule.next_planned_at).filter(schedule.suspension_reason.is_(None)),
-            ).where(schedule.disabled.is_(False))
+            )
+            .join(ProjectRecord, schedule.project_id == ProjectRecord.id)
+            .where(schedule.disabled.is_(False), ProjectRecord.is_deleted.is_(False))
         )
     ).one()
     held, retry = (
@@ -64,7 +67,10 @@ async def collect_schedule_metrics(session) -> CollectorResult:
             sa.select(
                 sa.func.count().filter(run.clock_hold_reason.is_not(None)),
                 sa.func.min(run.next_retry_at_utc).filter(run.clock_hold_reason.is_(None)),
-            ).where(run.finished_at.is_(None))
+            )
+            .join(schedule, run.schedule_id == schedule.id)
+            .join(ProjectRecord, schedule.project_id == ProjectRecord.id)
+            .where(run.finished_at.is_(None), ProjectRecord.is_deleted.is_(False))
         )
     ).one()
 

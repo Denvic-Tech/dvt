@@ -34,7 +34,11 @@ async def get_favorite_projects_route_impl(
                 owner_column=ProjectRecord.user_id,
             ),
         )
-        .order_by(ProjectFavoriteRecord.created_at.desc(), ProjectRecord.id)
+        .order_by(
+            ProjectFavoriteRecord.created_at_utc.desc().nulls_last(),
+            ProjectFavoriteRecord.created_at.desc(),
+            ProjectRecord.id,
+        )
     )
     projects = (await session.execute(stmt)).scalars().all()
     if not projects:

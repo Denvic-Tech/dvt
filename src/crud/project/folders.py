@@ -89,6 +89,7 @@ def _item_select(
         name_column.label("name"),
         created_at_column.label("created_at"),
         updated_at_column.label("updated_at"),
+        model.updated_at_utc.label("updated_at_utc"),
     ).where(*filters)
 
 
@@ -102,6 +103,8 @@ def _build_page_order_by(
     if sort_by == "updated_at":
         sort_expression = items.c.updated_at.asc() if sort_order == "asc" else items.c.updated_at.desc()
         return [
+            (items.c.updated_at_utc.asc() if sort_order == "asc"
+             else items.c.updated_at_utc.desc()).nulls_last(),
             sort_expression,
             type_order,
             sa.func.lower(items.c.name),

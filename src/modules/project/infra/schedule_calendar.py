@@ -5,6 +5,11 @@ from datetime import UTC, datetime, timedelta
 
 from apscheduler import __version__ as scheduler_version
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.cron.expressions import (
+    LastDayOfMonthExpression,
+    MonthRangeExpression,
+    WeekdayRangeExpression,
+)
 
 from core.time_zones import time_zone_rules_version, validate_time_zone, zone_info
 
@@ -21,10 +26,20 @@ def calculation_version() -> str:
 
 
 def normalize_cron(cron: str) -> str:
-    value = " ".join(cron.split())
-    if not value or len(value) > 256:
-        raise ValueError("Expected a five-field cron expression of at most 256 characters")
-    return value
+    # The input limit belongs to the v2 API. Existing five-field rules may
+    # contain long explicit lists and must continue to execute unchanged.
+    return " ".join(cron.split())
+
+
+def has_ignored_suffix(cron: str) -> bool:
+    """APScheduler 3.x accepts a prefix for named parts (e.g. MON-FRI/2 runs every weekday)."""
+    patterns = (LastDayOfMonthExpression, MonthRangeExpression, WeekdayRangeExpression)
+    for field, compiler in zip(cron.split()[2:], patterns, strict=False):
+        for part in field.split(","):
+            match = compiler.value_re.match(part)
+            if match and match.end() != len(part):
+                return True
+    return False
 
 
 def forecast(cron: str, time_zone: str, after: datetime, count: int = 3) -> Forecast:
@@ -83,8 +98,12 @@ def _transitions(zone, start: datetime):
         left = right
 
 
-def preview(request: SchedulePreviewRequest, now: datetime) -> SchedulePreviewResponse:
+def preview(
+    request: SchedulePreviewRequest, now: datetime, *, existing_rule: bool = False,
+) -> SchedulePreviewResponse:
     cron = normalize_cron(request.cron)
+    if not existing_rule and has_ignored_suffix(cron):
+        raise ValueError("Unsupported suffix on a named cron field. Use numeric ranges for steps.")
     name = validate_time_zone(request.time_zone)
     result = forecast(cron, name, now)
     slots = [_item(slot) for slot in result.next_runs]
@@ -97,9 +116,16 @@ def preview(request: SchedulePreviewRequest, now: datetime) -> SchedulePreviewRe
             sample = forecast(cron, name, max(boundary, now), count=1)
             skipped.update(item.isoformat(timespec="minutes") for item in sample.skipped_slots)
             item = sample.next_runs[0]
-            if item.ambiguous:
+            # The first occurrence of every repeated minute still uses the old
+            # offset. Report all matching labels and sample the new offset after
+            # the fold, even when the next three dates are months away from it.
+            while item.ambiguous and item.planned_at < transition:
                 repeated.add(item.label)
-            if seasonal is None and item.offset_seconds != slots[0].offset_seconds:
+                item = forecast(cron, name, item.planned_at, count=1).next_runs[0]
+            if (
+                seasonal is None and item.offset_seconds != slots[0].offset_seconds
+                and item.planned_at > slots[-1].planned_at
+            ):
                 seasonal = _item(item)
     version = calculation_version()
     # Optimistic preview fingerprint, not a credential. Recompute under lock.
