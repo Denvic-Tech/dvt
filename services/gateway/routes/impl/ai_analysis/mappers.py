@@ -10,6 +10,7 @@ from src.schemas.http.ai_analysis_service import (
     AIServiceAnalysisResultSchema,
     AIServiceAnalysisStatus,
 )
+from src.schemas.http.event_time import event_time
 
 NON_TERMINAL_STATUSES = {AIAnalysisStatus.QUEUED, AIAnalysisStatus.RUNNING}
 
@@ -87,8 +88,8 @@ def request_to_read_schema(request: AIAnalysisRequestRecord) -> AIAnalysisReadSc
         title=request.title,
         result=_to_public_result(request.result),
         error=request.error,
-        created_at=request.created_at,
-        updated_at=request.updated_at,
+        created_at=event_time(request, "created_at"),
+        updated_at=event_time(request, "updated_at"),
         started_at=request.started_at,
         finished_at=request.finished_at,
     )
@@ -101,8 +102,8 @@ def request_to_history_item(request: AIAnalysisRequestRecord) -> AIAnalysisHisto
         task_id=request.task_id,
         status=request.status,
         title=request.title,
-        created_at=request.created_at,
-        updated_at=request.updated_at,
+        created_at=event_time(request, "created_at"),
+        updated_at=event_time(request, "updated_at"),
         started_at=request.started_at,
         finished_at=request.finished_at,
         error=request.error,

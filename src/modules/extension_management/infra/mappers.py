@@ -5,6 +5,7 @@ from src.modules.extension_management.domain.types import ExtensionDependencySta
 from src.modules.extension_management.domain.value_objects import ExtensionPackagePreview
 from src.modules.extension_management.infra.catalog import catalog_view
 from src.modules.extension_management.infra.db_models import ExtensionRecord
+from src.utils.event_clocks import event_time
 
 
 def extension_record_to_domain(record: ExtensionRecord) -> Extension:
@@ -30,9 +31,9 @@ def extension_record_to_domain(record: ExtensionRecord) -> Extension:
         catalog_versions=versions,
         recommended_version=recommended,
         error_message=record.error_message,
-        installed_at=record.installed_at,
-        created_at=record.created_at,
-        updated_at=record.updated_at,
+        installed_at=event_time(record, "installed_at"),
+        created_at=event_time(record, "created_at"),
+        updated_at=event_time(record, "updated_at"),
     )
 
 

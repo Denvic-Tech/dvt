@@ -18,6 +18,7 @@ from src.schemas.http.ai_analysis_service import (
     AIServicePipelineEdgeContextSchema,
     AIServicePipelineNodeContextSchema,
 )
+from src.schemas.http.event_time import event_time
 from src.version import get_version_from_pyproject
 
 from .parsing import (
@@ -122,7 +123,7 @@ async def build_remote_logs(
     logs_stmt = (
         sa.select(LogRecord)
         .where(LogRecord.task_id == task.task_id)
-        .order_by(sa.desc(LogRecord.created_at), sa.desc(LogRecord.id))
+        .order_by(*LogRecord.newest_first())
         .limit(MAX_REMOTE_LOG_ENTRIES)
     )
     log_entries = list((await session.execute(logs_stmt)).scalars().all())
@@ -134,7 +135,7 @@ async def build_remote_logs(
             LogRecord.task_id == task.task_id,
             LogRecord.exception_traceback.is_not(None),
         )
-        .order_by(sa.desc(LogRecord.created_at), sa.desc(LogRecord.id))
+        .order_by(*LogRecord.newest_first())
         .limit(1)
     )
     traceback_text = (await session.execute(traceback_stmt)).scalar_one_or_none()
@@ -143,7 +144,7 @@ async def build_remote_logs(
     for log_entry in log_entries:
         logs_payload.append(
             AIServiceLogEntrySchema(
-                timestamp=log_entry.created_at,
+                timestamp=event_time(log_entry, "created_at"),
                 level=log_entry.level,
                 service=log_entry.service_name,
                 module=log_entry.module,

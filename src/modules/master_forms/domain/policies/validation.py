@@ -15,6 +15,11 @@ _ISO_DATETIME = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:\d{2})?"
 )
 
+_INSTANT = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.0{1,6})?)?"
+    r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
+
 type _CellError = tuple[str, str]
 
 
@@ -134,7 +139,17 @@ def _canonicalize_nonempty(field: FieldSpec, value: Any) -> tuple[Any, _CellErro
         case FieldKind.DATE:
             value = _canonicalize_date(value)
         case FieldKind.DATETIME:
-            value = _canonicalize_datetime(value)
+            if field.is_instant:
+                if isinstance(value, str) and _INSTANT.fullmatch(value):
+                    value = datetime.fromisoformat(value)
+                if not isinstance(value, datetime) or value.utcoffset() is None or value.microsecond:
+                    return None, (
+                        "INVALID_INSTANT",
+                        f"Field '{field.name}' needs an ISO timestamp with Z or ±HH:MM at whole seconds",
+                    )
+                value = value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+            else:
+                value = _canonicalize_datetime(value)
         case FieldKind.CHOICE:
             if not isinstance(value, (str, int, float, Decimal)):
                 raise TypeError("Expected text")

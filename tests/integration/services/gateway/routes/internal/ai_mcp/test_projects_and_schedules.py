@@ -312,3 +312,45 @@ async def test_schedule_lifecycle_over_http(project_context, scheduler_service):
         await schedules.get_project_schedule(
             session=session, principal=restricted, project_id=sibling["id"],
         )
+
+
+async def test_named_schedule_preview_and_retry_patch_over_http(
+    project_context, scheduler_service, monkeypatch,
+):
+    from src.modules.app_settings.infra.db_models import AppSettingValueRecord
+
+    session, principal, _, _ = project_context
+    project = await create_project(session=session, principal=principal, name="Calendar test")
+    project_id = project["id"]
+    kwargs = {"session": session, "principal": principal, "project_id": project_id}
+    rule = {"cron": "0 9 * * *", "time_zone": "Europe/Berlin"}
+    with pytest.raises(AIMCPHTTPError) as denied:
+        await schedules.preview_project_schedule(
+            session=session, principal=restrict(principal, "other"), project_id=project_id, **rule
+        )
+    assert denied.value.status_code == 404
+    gate = AppSettingValueRecord(key="runtime.zoned_schedules_enabled", value="true")
+    session.add(gate)
+    await session.commit()
+    try:
+        monkeypatch.setattr(scheduler_module, "_utcnow", lambda: datetime(2026, 1, 5, tzinfo=UTC))
+        preview = await schedules.preview_project_schedule(**kwargs, **rule)
+        assert preview["next_runs"][0]["planned_at"] == "2026-01-05T08:00:00Z"
+        assert preview["seasonal_example"]["planned_at"].endswith("T07:00:00Z")
+        assert (await schedules.get_project_schedule(**kwargs))["schedule"] is None
+        created = await schedules.set_project_schedule(
+            **kwargs, **rule, preview_token=preview["preview_token"]
+        )
+        await schedules.update_project_schedule(**kwargs, patch={"retry_delay_seconds": 123})
+        current = (await schedules.get_project_schedule(**kwargs))["schedule"]
+        assert current["retry_delay_seconds"] == 123
+        assert current["time_zone"] == rule["time_zone"] and current["cron"] == rule["cron"]
+        assert current["next_run_time"] == created["next_run_time"]
+        with pytest.raises(AIMCPHTTPError) as conflict:
+            await schedules.update_project_schedule(
+                **kwargs, patch={"retry_delay_seconds": 99, "expected_row_version": created["row_version"]}
+            )
+        assert conflict.value.status_code == 409
+    finally:
+        await session.delete(gate)
+        await session.commit()

@@ -1,7 +1,10 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from sqlalchemy import case
 from sqlmodel import Field, SQLModel
+
+from src.models.mixins.timestamped import event_time_field
 
 
 class LogRecord(SQLModel, table=True):
@@ -21,7 +24,15 @@ class LogRecord(SQLModel, table=True):
     extra         - любые дополнительные данные (JSON).
     """
 
+    @classmethod
+    def newest_first(cls):
+        # Keep legacy readings in their original order within the unresolved group.
+        raw = case((cls.created_at_utc.is_(None), cls.created_at))
+        return cls.created_at_utc.desc().nulls_last(), raw.desc(), cls.id.desc()
+
     id: str | None = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    created_at_utc: datetime | None = event_time_field()
+
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(tz=UTC), nullable=False, index=True
     )

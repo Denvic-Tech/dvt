@@ -82,7 +82,7 @@ class MasterFormSummarySchema(_FromDomain):
     active_version: MasterFormVersionReadSchema | None
     migrating_version: MasterFormVersionReadSchema | None
     row_count: int
-    reader_project_count: int
+    reader_project_count: int | None = Field(default=None, exclude_if=lambda count: count is None)
 
 
 class MasterFormReaderSchema(_FromDomain):
@@ -95,7 +95,9 @@ class MasterFormReaderSchema(_FromDomain):
 
 
 class MasterFormDetailsSchema(MasterFormSummarySchema):
-    readers: list[MasterFormReaderSchema] = Field(default_factory=list)
+    readers: list[MasterFormReaderSchema] | None = Field(
+        default=None, exclude_if=lambda readers: readers is None
+    )
 
 
 class MasterFormCreateRequest(BaseModel):
@@ -117,6 +119,8 @@ class SaveFormSchemaRequest(BaseModel):
     schema_snapshot: MasterFormSchemaSnapshotSchema
     version_tag: str | None = None
     expected_schema_rev: int | None = None
+    expected_data_rev: int | None = None
+    expected_version: int | None = None
 
 
 class RowValidationIssueSchema(_FromDomain):
@@ -127,6 +131,16 @@ class RowValidationIssueSchema(_FromDomain):
     raw_value: Any
     code: str
     message: str
+
+
+class MasterFormSchemaPreviewResponse(_FromDomain):
+    version_number: int
+    schema_rev: int
+    data_rev: int
+    row_count: int
+    invalid_row_count: int
+    duplicate_row_count: int
+    issues: list[RowValidationIssueSchema]
 
 
 class SchemaSaveOutcomeResponse(_FromDomain):

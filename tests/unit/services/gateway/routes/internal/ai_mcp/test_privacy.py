@@ -14,7 +14,9 @@ from services.gateway.routes.internal.ai_mcp.schemas import ToolCallSchema
 
 
 async def _call(name):
-    principal = SimpleNamespace(user=SimpleNamespace(id="u"), token=SimpleNamespace(id="t"))
+    principal = SimpleNamespace(
+        user=SimpleNamespace(id="u", role="superadmin"), token=SimpleNamespace(id="t")
+    )
     return await call_tool(
         name,
         ToolCallSchema(arguments={}),

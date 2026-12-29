@@ -227,3 +227,18 @@ def test_unique_keys_highlight_all_collisions_and_skip_invalid_or_all_missing_ke
     )
     assert duplicates[2].raw_value == " WH-01 "
     assert [issue.row_index for issue in issues if issue.code == "INVALID_TYPE"] == [0, 8, 9]
+
+
+def test_explicit_instant_rejects_unknown_offset_and_preserves_legacy_behavior():
+    instant = FieldSpec(
+        "t", "When", FieldKind.DATETIME, has_default=True,
+        default_value="2026-01-05T00:30:00+03:00", type_params={"time_semantics": "instant_v1"},
+    )
+    for invalid in ["2026-01-05", "2026-01-05T12:00:00", "2026-01-05T12:00:00+01:60",
+                    "2026-01-05T12:00:00.123Z", datetime(2026, 1, 5)]:
+        assert validate_and_canonicalize_cell(instant, invalid)[1][0] == "INVALID_INSTANT"
+    assert validate_and_canonicalize_cell(instant, None, apply_default=True) == (
+        "2026-01-04T21:30:00Z", None
+    )
+    legacy = FieldSpec("t", "When", FieldKind.DATETIME)
+    assert validate_and_canonicalize_cell(legacy, instant.default_value) == ("2026-01-04T21:30:00", None)

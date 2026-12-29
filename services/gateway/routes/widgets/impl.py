@@ -31,10 +31,11 @@ from src.modules.task_execution.infra.queries import (
     get_runs_window_stats,
 )
 from src.modules.user.infra.db_models import UserRecord
-from src.modules.user.infra.fastapi.dependencies import UserAccessOnly
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.http.system import SystemInfo, WorkerSystemInfo
 from src.schemas.internal import ProjectScheduleResponse
 from src.utils.access_control import AccessScope, get_access_scope
+from src.utils.permissions import ModulePermission
 from src.utils.user_roles import user_has_global_access
 
 from .schemas import (
@@ -57,7 +58,13 @@ get_widgets_admin_user = build_user_dependency(
     require_verified=True,
     require_roles=[DVTDefaultRoles.SUPERADMIN, DVTDefaultRoles.ADMIN],
 )
-UserAdminAccess = Annotated[UserRecord, Depends(get_widgets_admin_user)]
+ProjectUser = Annotated[UserRecord, Depends(require_permission(ModulePermission.PROJECTS))]
+ScheduleUser = Annotated[
+    UserRecord, Depends(require_permission(ModulePermission.SCHEDULES, get_widgets_admin_user))
+]
+ServicesUser = Annotated[
+    UserRecord, Depends(require_permission(ModulePermission.DIAGNOSTICS, get_widgets_admin_user))
+]
 SchedulerClientDepends = Annotated[SchedulerClient, Depends(get_schedule_client)]
 OrchestratorClientDepends = Annotated[GrpcOrchestratorClient, Depends(get_orchestrator_client)]
 LimitQuery = Annotated[int, Query(ge=1, le=20, description="Максимум элементов")]
@@ -124,7 +131,7 @@ def _to_runs_schema(stats: RunsWindowStats, *, generated_at: datetime) -> RunsLa
 )
 async def get_runs_last_24h_widget(
         session: AsyncSessionDepends,
-        user: UserAccessOnly,
+        user: ProjectUser,
 ) -> RunsLast24hWidgetSchema:
     access_scope = get_access_scope(user)
     now = datetime.now(UTC)
@@ -156,7 +163,7 @@ def _schedule_last_run(runs: list[TaskReadModel]) -> tuple[TaskExecutionStatus |
 )
 async def get_scheduled_runs_widget(
         session: AsyncSessionDepends,
-        user: UserAdminAccess,
+        user: ScheduleUser,
         scheduler_client: SchedulerClientDepends,
         limit: LimitQuery = 5,
 ) -> ScheduledRunsWidgetSchema:
@@ -199,6 +206,7 @@ async def get_scheduled_runs_widget(
                 project_id=schedule.project_id,
                 project_name=projects[schedule.project_id].name,
                 cron=schedule.cron,
+                time_zone=schedule.time_zone,
                 next_run_time=_ensure_utc(schedule.next_run_time),
                 last_run_status=last_run_status,
                 last_run_time=last_run_time,
@@ -236,7 +244,7 @@ async def _timed_call[T](
     summary="Виджет: состояние сервисов",
 )
 async def get_services_widget(
-        _user: UserAdminAccess,
+        _user: ServicesUser,
         orchestrator_client: OrchestratorClientDepends,
         scheduler_client: SchedulerClientDepends,
         sys_info: Annotated[SystemInfo, Depends(get_sys_info)],
@@ -318,7 +326,7 @@ def _to_failing_project_schema(
 )
 async def get_failing_projects_widget(
         session: AsyncSessionDepends,
-        user: UserAccessOnly,
+        user: ProjectUser,
         limit: LimitQuery = 5,
 ) -> FailingProjectsWidgetSchema:
     now = datetime.now(UTC)

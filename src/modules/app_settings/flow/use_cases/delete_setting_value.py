@@ -3,6 +3,7 @@ from __future__ import annotations
 from ...domain.events import AppSettingDeleted
 from ...domain.gateways import AppSettingEventPublisher
 from ..providers import AppSettingsProvider
+from .set_setting_value import SetSettingValueUseCase
 
 
 class DeleteSettingValueUseCase:
@@ -22,6 +23,12 @@ class DeleteSettingValueUseCase:
         changed_by: str | None = None,
         change_reason: str | None = None,
     ) -> bool:
+        if key == "runtime.time_zone":
+            # Leave a concrete reset so installer hints can never take effect again.
+            await SetSettingValueUseCase(self.provider, event_publisher=self.event_publisher).execute(
+                key, "UTC", changed_by=changed_by, change_reason=change_reason or "Reset to UTC"
+            )
+            return True
         self.provider.registry.get_definition(key)
         change = await self.provider.repository.delete(
             key,

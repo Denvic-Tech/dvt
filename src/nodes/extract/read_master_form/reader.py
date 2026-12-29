@@ -176,14 +176,14 @@ def build_typed_dataframe(
             spec,
             kind=FieldKind.STRING if spec.kind == FieldKind.CHOICE else spec.kind,
             nullable=True,
-            type_params={},
+            type_params=spec.type_params if spec.is_instant else {},
         )
         values: list[Any] = []
         for row in row_payloads:
             canonical, issue = validate_and_canonicalize_cell(
                 projection_spec,
                 row.get(spec.field_id),
-                apply_default=(spec.field_id not in row),
+                apply_default=(spec.is_instant or spec.field_id not in row),
             )
             if issue is not None:
                 raise ValueError(
@@ -191,9 +191,12 @@ def build_typed_dataframe(
                 )
             values.append(canonical)
         if spec.kind in {FieldKind.DATE, FieldKind.DATETIME}:
-            # Normalize ISO timestamps with offsets to UTC before dropping timezone information.
+            # Only explicit instant fields retain UTC. Existing outputs stay timezone-naive.
             timestamps = pd.to_datetime(pd.Series(values), format="mixed", errors="raise", utc=True)
-            series = timestamps.dt.tz_localize(None).astype("datetime64[ns]")
+            series = (
+                timestamps.astype("datetime64[us, UTC]")
+                if spec.is_instant else timestamps.dt.tz_localize(None).astype("datetime64[ns]")
+            )
         else:
             if spec.kind == FieldKind.DECIMAL:
                 values = [float(value) if value is not None else pd.NA for value in values]

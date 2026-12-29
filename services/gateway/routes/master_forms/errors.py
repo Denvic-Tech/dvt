@@ -58,7 +58,7 @@ def _domain_error_response(exc: MasterFormsDomainError) -> Response:
     )
     if isinstance(exc, MasterFormRowValidationError):
         detail.issues = [RowValidationIssueSchema.model_validate(issue) for issue in exc.issues]
-    elif isinstance(exc, MasterFormInUseError):
+    elif isinstance(exc, MasterFormInUseError) and exc.usages is not None:
         detail.usages = [DependentProjectUsageSchema.model_validate(usage) for usage in exc.usages]
     elif isinstance(exc, MasterFormConcurrencyConflictError):
         detail.conflicting_row_ids = list(exc.conflicting_row_ids)

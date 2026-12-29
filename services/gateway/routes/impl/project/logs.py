@@ -2,8 +2,8 @@ import sqlalchemy as sa
 
 from src.db import AsyncSession
 from src.models import LogRecord
-from src.modules.task_execution.infra.db_models import TaskRecord
 from src.modules.project.infra.db_models import ProjectRecord
+from src.modules.task_execution.infra.db_models import TaskRecord
 from src.modules.user.infra.db_models import UserRecord
 from src.schemas.http.log import LogEntriesPageSchema, LogEntrySchema
 
@@ -44,7 +44,7 @@ async def get_project_logs_route_impl(
         sa.select(LogRecord)
         .join(TaskRecord, LogRecord.task_id == TaskRecord.task_id)
         .where(*filters)
-        .order_by(sa.desc(LogRecord.created_at), sa.desc(LogRecord.id))
+        .order_by(*LogRecord.newest_first())
         .limit(limit)
         .offset(offset)
     )

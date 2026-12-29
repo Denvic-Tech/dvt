@@ -220,3 +220,23 @@ async def test_get_project_logs_returns_404_for_inaccessible_project(
 
     assert response.status_code == 404, response.json()
     assert test_admin_project.id in response.text
+
+
+@pytest.mark.asyncio
+async def test_unresolved_logs_retain_wall_clock_order_after_upgrade(
+    gateway_client, router_prefix, db_session, test_user, test_user_project,
+):
+    task = _create_task(db_session, project=test_user_project, user=test_user)
+    for key, raw in (("z", "2026-01-04T23:59"), ("a", "2026-01-04T23:58")):
+        db_session.add(LogRecord(
+            id=key, created_at=datetime.fromisoformat(raw), task_id=task.task_id,
+            level="INFO", message=key, service_name="fixture", user_id=test_user.id,
+        ))
+    db_session.commit()
+    response = await gateway_client.get(
+        f"{router_prefix}/projects/{test_user_project.id}/logs",
+        params={"task_id": task.task_id, "limit": 10, "offset": 0},
+    )
+    items = response.json()["items"]
+    assert [item["message"] for item in items] == ["z", "a"]
+    assert all(item["unresolved_times"]["created_at"]["instant"] is None for item in items)

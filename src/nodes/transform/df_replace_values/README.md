@@ -112,3 +112,11 @@ Old ports and migration bookkeeping are retained for rollback. Repeated upgrades
 never overwrite configured contracts. Downgrade restores the original record when
 the contract is unchanged; edited contracts remain stored, while the previous
 application uses the retained old ports.
+
+## Date and time options
+
+Each column rule may opt into `params.datetime_policy` for both replacement keys and replacement values. Convert a legacy dictionary to explicit pairs first. Omitting the policy preserves all old behavior. A malformed date or duplicate key after conversion causes an error. JSON null remains distinct from an empty string.
+
+Use `{"version":2,"mode":"source_zone","source_zone":"Europe/Moscow"}` to declare the zone of readings without offsets. Two aware timestamps compare by instant. With two offsetless values the clock readings are compared directly. For mixed input, `strict` rejects the mismatch and `keep_wall` preserves the clock reading. These two modes omit `source_zone`. Ambiguous or missing local times fail when a unique interpretation is required. Compare matched rows on a copy before switching existing rules.
+
+With the policy enabled, use a complete ISO date or timestamp such as `2026-01-05` or `2026-01-05T09:00:00.123456+03:00`. Up to nine fractional digits are supported. Relative literals such as `now` and times without dates are rejected. The destination column must represent the new value exactly.

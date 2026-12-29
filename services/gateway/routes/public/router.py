@@ -1,9 +1,11 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from src.db import async_engine
 from src.modules.db_connection import build_db_connection_extension
 from src.modules.user.infra.fastapi.dependencies import get_user_any_auth
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.modules.user.infra.repositories import SQLAlchemyUserRepository
+from src.utils.permissions import ModulePermission
 
 import config
 
@@ -24,4 +26,7 @@ public_db_connections_ext = build_db_connection_extension(
     get_actor_dependency=get_user_any_auth,
     user_repository_factory=SQLAlchemyUserRepository,
 )
-public_db_connections_ext.install(router, prefix="/db-connections", tags=["DB Connections"])
+router.include_router(
+    public_db_connections_ext.build_router(prefix="/db-connections", tags=["DB Connections"]),
+    dependencies=[Depends(require_permission(ModulePermission.CONNECTIONS, get_user_any_auth))],
+)

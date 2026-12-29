@@ -1,5 +1,4 @@
-from datetime import datetime
-from typing import Dict, List, Any
+from typing import Any, Dict, List
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -7,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.types import Column
 
 from src.models.mixins.timestamped import _utcnow
+from src.schemas.http.event_time import EventRead, EventTime
 
 
 class QueueTopicCreateSchema(BaseModel):
@@ -16,13 +16,13 @@ class QueueTopicCreateSchema(BaseModel):
     columns_schema: list[Column] = Field(description="Data's schema of the topic")
 
 
-class QueueTopicReadSchema(BaseModel):
+class QueueTopicReadSchema(EventRead):
     """Schema for reading a queue topic."""
 
-    created_at: datetime = Field(
+    created_at: EventTime = Field(
         default_factory=_utcnow, description="Timestamp when the record was created"
     )
-    updated_at: datetime = Field(
+    updated_at: EventTime = Field(
         default_factory=_utcnow, description="Timestamp when the record was last updated"
     )
     id: str | None = Field(default_factory=lambda: str(uuid4()))

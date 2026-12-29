@@ -9,6 +9,7 @@ from src.modules.task_execution.domain.types import TaskExecutionStatus
 from src.modules.task_execution.infra.http_termination_detail import (
     TaskTerminationDetailSchema,
 )
+from src.schemas.http.event_time import EventRead, EventTime
 from src.schemas.http.project_variable import ProjectVariableBase
 
 
@@ -64,7 +65,7 @@ class ProjectCreateSchema(BaseModel):
     )
 
 
-class ProjectReadSchema(BaseModel):
+class ProjectReadSchema(EventRead):
     """Схема для чтения проекта с БД"""
 
     id: str = Field()
@@ -82,10 +83,10 @@ class ProjectReadSchema(BaseModel):
         default=False,
         description="Добавлен ли проект в избранное текущим пользователем",
     )
-    created_at: datetime = Field(
+    created_at: EventTime = Field(
         default_factory=_utcnow, description="Timestamp when the record was created"
     )
-    updated_at: datetime = Field(
+    updated_at: EventTime = Field(
         default_factory=_utcnow, description="Timestamp when the record was last updated"
     )
     name: str = Field(description="Name of the project")
@@ -169,7 +170,7 @@ class ProjectFolderUpdateSchema(BaseModel):
     parent_id: str | None = Field(default=None, description="Новый ID родительской папки")
 
 
-class ProjectFolderReadSchema(BaseModel):
+class ProjectFolderReadSchema(EventRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: str = Field(..., description="ID папки проектов")
@@ -179,8 +180,8 @@ class ProjectFolderReadSchema(BaseModel):
     user_email: str | None = Field(default=None, description="Email владельца папки")
     organization_id: str = Field(..., description="ID организации")
     is_deleted: bool = Field(False, description="Удалена ли папка")
-    created_at: datetime = Field(..., description="Дата создания")
-    updated_at: datetime = Field(..., description="Дата обновления")
+    created_at: EventTime = Field(..., description="Дата создания")
+    updated_at: EventTime = Field(..., description="Дата обновления")
 
 
 class ProjectFolderItemSchema(BaseModel):

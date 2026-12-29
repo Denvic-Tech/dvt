@@ -19,13 +19,18 @@ organization. It reads the published schema and the rows visible in the selected
 `output` is a Dask DataFrame with a positional index. Columns use the field names and order from
 the selected version. String and choice fields produce nullable strings, integer fields nullable
 integers, decimal fields nullable floats, boolean fields nullable booleans, and dates and timestamps
-timezone-naive nanosecond datetimes. Dates appear at midnight. Decimal values use floating-point
+timezone-naive nanosecond datetimes by default. Dates appear at midnight.
+The opt-in DATETIME rule `type_params.time_semantics = "instant_v1"` produces
+UTC-aware microsecond timestamps. These inputs require an explicit offset or Z
+at whole-second precision. The selected version determines the rule. Decimal values use floating-point
 precision.
 
 ## Behavior and limitations
 
 Rows appear in the form's visual order, with row ID breaking ties. A missing field uses its schema
-default when configured. An explicitly stored null remains null. An empty form produces zero rows
+default when configured. An explicitly stored null remains null for legacy fields. For an
+`instant_v1` field, the published default also applies to blank values inherited from previous
+versions, matching the form's unique-key checks and Excel export. An empty form produces zero rows
 with the same columns and types. Metadata inference reads the published schema, including
 descriptions and nullability, without reading any rows. Computing the output loads the visible
 rows into one partition in the worker's memory. The node does not modify the form.

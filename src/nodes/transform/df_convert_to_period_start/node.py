@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import ClassVar, Literal, Optional
 
 import dask.dataframe as dd
 
@@ -28,6 +28,7 @@ class DataFrameConvertToPeriodStart(ColumnRulesMixin, DFOutputBaseNode):
     ICON_KEY = "dataframe-convert-to-period-start"
     EMOJI = "🗓️"
     CATEGORY = "Transform"
+    ADDITIONAL_SCHEMA: ClassVar[dict] = {"calendar_rules_version": 2}
 
     df: dd.DataFrame = InputField(
         agent_description=(

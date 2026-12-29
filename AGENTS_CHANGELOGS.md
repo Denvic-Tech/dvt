@@ -4060,3 +4060,22 @@
 
 ### 2026-12-22 16:24:25
 - Add strict, anonymized and full MCP access modes. Preserve authorized operations in anonymized mode and mask SQL rows, file previews, paths, form samples and task logs. Verify live SQL, table creation, Python execution and pipeline correction on local DVT 1.25.0.
+
+### 2026-12-25 06:04:26
+- Add explicit module permissions, session grants and role assignment policy across Gateway routes, API keys, MCP and authenticated extensions. Update SDK types and add authorization regression tests.
+
+### 2026-12-28 02:09:39
+- Add MASTER_FORMS_ONLY as an organization-scoped role assignable by admins and superadmins. Omit project usage from restricted responses, keep deletion safeguards, close existing project sockets on reassignment and test sign-in and permission changes.
+
+### 2026-12-29 12:08:13
+- Добавлены часовые пояса установки, пользователя и расписания, расчёт календарных запусков с учётом переходов времени и защищённые операции API, MCP и переноса проектов.
+- Миграции 0077–0079 сохраняют прежние расписания в UTC и исходные метки времени. Добавлены проверка сроков повторов, восстановление истории по подтверждённым данным и контроль версий при обновлении.
+- Обновлены SDK, метрики и документация. Добавлены явные режимы времени для ETL и мастер-форм. Зафиксирована совместимая версия DVT UI 1f00816. Проверены миграции на PostgreSQL 15 и 18, установщик, запуск через рабочий процесс и повтор после ошибки.
+
+### 2026-12-29 12:37:37
+- Scoped schedule edits to a specific rule, fenced retries and deleted projects, corrected DST and long cron handling, and updated the SDK and UI pin.
+- Preserved historical order and timestamp precision across logs, project lists, connections, ETL comparisons and Master Forms. Fixed partial log batch shutdown.
+- Validated PostgreSQL 15 and 18 upgrades, scheduler crashes, real dispatch and retry, cross-version clients, account permissions and connector round trips in isolated fixtures.
+
+### 2026-12-29 13:44:27
+- Reconcile MCP module permissions and privacy modes during rebase. Preserve MCP settings and time zone initialization at startup, and use the same time-aware pagination for full and anonymized task logs without fetching sensitive log text in anonymized mode.

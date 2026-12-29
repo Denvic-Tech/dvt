@@ -7,11 +7,14 @@ from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from services.gateway.deps import set_user_log_context
 from services.gateway.main import app
 
 from src.db import get_async_session
+from src.enums import DVTDefaultRoles
+from src.models import OrganizationRecord
 from src.modules.master_forms.domain import (
     DependentProjectUsage,
     ExcelImportMode,
@@ -44,13 +47,15 @@ from src.modules.master_forms.domain import (
     VersionRestoreMode,
 )
 from src.modules.master_forms.facade import MasterFormsUseCases
+from src.modules.master_forms.infra.usage_gateway import SQLFormUsageGateway
+from src.modules.user.infra.db_models import UserRecord
 from src.modules.user.infra.fastapi.dependencies import get_user_access_only
 
 router_module = import_module("services.gateway.routes.master_forms.router")
 
 FORMS = "/master-forms"
 FORM = f"{FORMS}/form-1"
-ACTOR = MasterFormActor("user-1", "org-1")
+ACTOR = MasterFormActor("user-1", "org-1", can_view_projects=True)
 NOW = datetime(2026, 12, 11, tzinfo=UTC)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 FILENAME = "Финансовые условия-v2.xlsx"
@@ -272,6 +277,8 @@ def test_list_versions_returns_status_and_revisions(harness):
                 ),
                 "version_tag": None,
                 "expected_schema_rev": 1,
+                "expected_version": None,
+                "expected_data_rev": None,
             },
             {"change_kind": "new_version", "invalid_row_count": 1},
         ),
@@ -557,6 +564,7 @@ def test_gateway_openapi_exposes_master_form_operations_and_excel_binary():
         ("/{form_id}", "delete"),
         ("/{form_id}/versions", "get"),
         ("/{form_id}/schema", "post"),
+        ("/{form_id}/schema/preview", "post"),
         ("/{form_id}/editor", "post"),
         ("/{form_id}/scratch", "get"),
         ("/{form_id}/scratch", "put"),
@@ -603,3 +611,176 @@ def test_private_scratch_and_editor_routes(harness):
     assert harness.client.get(f"{FORM}/scratch").json() == scratch
     assert harness.client.delete(f"{FORM}/scratch").status_code == 204
     harness.use_cases.save_scratch.execute.assert_awaited_with(ACTOR, "form-1", None)
+
+
+async def test_forms_only_hides_project_information_but_preserves_delete_guard(
+    async_test_db_session, monkeypatch
+):
+    session = async_test_db_session
+    user = UserRecord(
+        id="author",
+        organization_id="org",
+        email="author@example.org",
+        auth_provider="email",
+        hashed_password="unused",
+        role=DVTDefaultRoles.MASTER_FORMS_ONLY.value,
+    )
+    session.add(OrganizationRecord(id="org", name="Organization"))
+    session.add(user)
+    await session.commit()
+    monkeypatch.setitem(app.dependency_overrides, get_async_session, lambda: session)
+    monkeypatch.setitem(app.dependency_overrides, set_user_log_context, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_user_access_only, lambda: user)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(FORMS, json={"name": "Inventory"})
+        assert created.status_code == 201, created.text
+        form_id = created.json()["form"]["id"]
+        path = f"{FORMS}/{form_id}"
+        # An account may still own projects from a previous role.
+        usage = DependentProjectUsage("private-id", "Private project", "node", "Reader", user.id)
+        readers = AsyncMock(return_value=[usage])
+        counts = AsyncMock(return_value={form_id: 1})
+        monkeypatch.setattr(SQLFormUsageGateway, "list_dependent_projects", readers)
+        monkeypatch.setattr(SQLFormUsageGateway, "count_reader_projects_for_forms", counts)
+        (summary,) = (await client.get(FORMS)).json()
+        details = await client.get(path)
+        assert details.status_code == 200
+        readers.assert_not_awaited()
+        counts.assert_not_awaited()
+        changed = await client.patch(path, json={"name": "Updated"})
+        assert changed.status_code == 200
+        for payload in (created.json(), summary, details.json(), changed.json()):
+            assert payload["form"]["id"] == form_id
+            assert "reader_project_count" not in payload
+            assert "readers" not in payload
+
+        assert (await client.get(FORMS, params={"organization_id": "other"})).status_code == 403
+        blocked = await client.delete(path)
+        assert blocked.status_code == 409
+        body = blocked.json()
+        assert body["name"] == "MASTER_FORM_IN_USE"
+        assert "usages" not in body
+        assert body["message"] == body["description"] == body["exc_data"]
+        assert "project" not in blocked.text.lower()
+        assert "node" not in blocked.text.lower()
+        assert form_id not in blocked.text
+
+        user.role = DVTDefaultRoles.USER.value
+        details = await client.get(path)
+        assert details.json()["reader_project_count"] == 1
+        assert details.json()["readers"][0]["project_id"] == usage.project_id
+        assert (await client.delete(path)).json()["usages"][0]["project_name"] == usage.project_name
+        user.role = DVTDefaultRoles.MASTER_FORMS_ONLY.value
+        readers.return_value = []
+        assert (await client.delete(path)).status_code == 204
+
+
+@pytest.fixture
+async def committed_form_session(async_test_db_engine):
+    # The node resolves metadata and computes its Dask partition in separate connections.
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    async with AsyncSession(async_test_db_engine, expire_on_commit=False) as session:
+        yield session
+
+
+async def test_instant_key_preview_is_read_only_and_refuses_stale_confirmation(
+    committed_form_session, async_test_db_engine, monkeypatch,
+):
+    from src.nodes.extract.read_master_form import ReadMasterForm
+
+    session = committed_form_session
+    user = UserRecord(
+        id="editor", organization_id="example", email="editor@example.org",
+        auth_provider="email", hashed_password="unused",
+        role=DVTDefaultRoles.MASTER_FORMS_ONLY.value,
+    )
+    session.add(OrganizationRecord(id="example", name="Example"))
+    session.add(user)
+    await session.commit()
+    monkeypatch.setitem(app.dependency_overrides, get_async_session, lambda: session)
+    monkeypatch.setitem(app.dependency_overrides, set_user_log_context, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_user_access_only, lambda: user)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        schema = {
+            "fields": [
+                {"field_id": "t", "name": "Timestamp", "kind": "STRING"},
+                {
+                    "field_id": "d", "name": "Day", "kind": "DATE",
+                    "has_default": True, "default_value": "2026-01-05",
+                },
+            ],
+            "unique_key_field_ids": ["t"],
+        }
+        form = await client.post(FORMS, json={"name": "Events", "schema_snapshot": schema})
+        assert form.status_code == 201
+        path = f"{FORMS}/{form.json()['form']['id']}"
+        written = await client.patch(path + "/rows", json={"upserts": [
+            {"values_by_field_id": {"t": "2026-01-05T12:00:00+03:00"}},
+            {"values_by_field_id": {"t": "2026-01-05T09:00:00Z"}},
+            {"values_by_field_id": {"t": None}},
+        ]})
+        assert written.status_code == 200, written.text
+        schema["fields"][0].update(
+            kind="DATETIME", type_params={"time_semantics": "instant_v1"},
+            has_default=True, default_value="2026-01-05T11:00:00+03:00",
+        )
+        request = {"schema_snapshot": schema}
+        result = await client.post(path + "/schema/preview", json=request)
+        assert result.status_code == 200, result.text
+        preview = result.json()
+        assert preview["duplicate_row_count"] == preview["invalid_row_count"] == 2
+        assert len((await client.get(path + "/versions")).json()) == 1
+        request.update(expected_schema_rev=preview["schema_rev"], expected_version=preview["version_number"],
+                       expected_data_rev=preview["data_rev"])
+        stale = await client.post(path + "/schema", json={**request, "expected_data_rev": 0})
+        assert stale.status_code == 409, stale.text
+        assert len((await client.get(path + "/versions")).json()) == 1
+        saved = await client.post(path + "/schema", json=request)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version"]["status"] == "MIGRATING"
+        assert saved.json()["active_version_number"] == 1
+
+        # Repair the duplicate by supplying an instant on the previous UTC date.
+        row_id = written.json()["rows"][1]["row_id"]
+        repaired = await client.patch(path + "/rows", json={
+            "target_version_number": 2,
+            "upserts": [{
+                "row_id": row_id, "values_by_field_id": {"t": "2026-01-05T00:30:00+03:00"},
+            }],
+        })
+        assert repaired.status_code == 200, repaired.text
+        published = await client.post(path + "/draft/publish", json={})
+        assert published.status_code == 200, published.text
+        assert published.json()["version_number"] == 2
+        expected = [
+            {"d": "2026-01-05", "t": "2026-01-05T09:00:00Z"},
+            {"d": "2026-01-05", "t": "2026-01-04T21:30:00Z"},
+            {"d": "2026-01-05", "t": "2026-01-05T08:00:00Z"},
+        ]
+        rows = (await client.get(path + "/rows")).json()["rows"]
+        assert [row["values_by_field_id"] for row in rows] == expected
+        workbook = await client.get(path + "/excel/export")
+        assert workbook.status_code == 200
+        preview = await client.post(
+            path + "/excel/preview", files={"file": ("events.xlsx", workbook.content, XLSX)},
+            data={"import_mode": "upsert_by_key"},
+        )
+        assert preview.status_code == 200, preview.text
+        assert not preview.json()["issues"]
+        staged = preview.json()["rows"]
+        assert staged[2]["raw_values_by_field_id"]["t"] == "2026-01-05T08:00:00Z"
+        assert [row["canonical_values_by_field_id"] for row in staged] == expected
+        assert [row["matched_row_id"] for row in staged] == [row["row_id"] for row in rows]
+
+        node = ReadMasterForm(
+            user_id=user.id, project_id="reader", task_id="task", node_id="events",
+            form_id=form.json()["form"]["id"], organization_id="example",
+        )
+        node.metadata_connection = async_test_db_engine
+        node.process()
+        frame = node.output.compute()
+        assert frame["Timestamp"].iloc[1] == datetime(2026, 1, 4, 21, 30, tzinfo=UTC)
+        assert frame["Timestamp"].iloc[2] == datetime(2026, 1, 5, 8, tzinfo=UTC)
+        assert frame["Day"].iloc[1] == datetime(2026, 1, 5)

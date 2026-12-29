@@ -2,7 +2,6 @@ from dataclasses import asdict
 from typing import Annotated
 
 import httpx
-
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.params import Query
 from fastapi.responses import FileResponse
@@ -12,7 +11,9 @@ from services.gateway.deps.extensions import get_extension_manager
 from src.modules.extension_management.domain.entities import Extension
 from src.modules.extension_management.flow.providers import ExtensionManagementProvider
 from src.modules.extension_management.infra.state_manager import ExtensionStateManager
-from src.modules.user.infra.fastapi.dependencies import UserAccessOnly, UserSuperadminAccessOnly
+from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.dependencies import get_user_superadmin_access_only
+from src.modules.user.infra.fastapi.permissions import require_permission
 from src.schemas.http.common import CommonResponse
 from src.schemas.http.extension import (
     ExtensionCatalogVersionSchema,
@@ -23,9 +24,14 @@ from src.schemas.http.extension import (
     ExtensionStateUpdateSchema,
     ExtensionUninstallSchema,
 )
+from src.utils.permissions import ModulePermission
 
 r = router = APIRouter(prefix="/extensions", tags=["Extensions"])
 
+ExtensionUser = Annotated[UserRecord, Depends(require_permission(ModulePermission.EXTENSIONS))]
+ExtensionAdmin = Annotated[
+    UserRecord, Depends(require_permission(ModulePermission.SYSTEM, get_user_superadmin_access_only))
+]
 ExtensionManagerDep = Annotated[ExtensionManagementProvider, Depends(get_extension_manager)]
 
 
@@ -59,7 +65,7 @@ def _to_extension_read(item: Extension) -> ExtensionReadSchema:
 
 @router.post("/sync", response_model=list[ExtensionReadSchema])
 async def sync_extensions(
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
 ) -> list[ExtensionReadSchema]:
     """Синхронизирует доступные расширения из дистрибьютора с состоянием БД."""
@@ -72,7 +78,7 @@ async def sync_extensions(
 
 @router.get("", response_model=list[ExtensionReadSchema])
 async def list_extensions(
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
 ) -> list[ExtensionReadSchema]:
     """Возвращает все записи о расширениях, известные системе."""
@@ -82,7 +88,7 @@ async def list_extensions(
 
 @router.post("/packages/preview", response_model=ExtensionPackagePreviewSchema)
 async def preview_extension_package(
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
     file: Annotated[UploadFile, File(...)],
 ) -> ExtensionPackagePreviewSchema:
@@ -96,7 +102,7 @@ async def preview_extension_package(
 @router.post("/packages/{package_id}/install", response_model=ExtensionReadSchema)
 async def install_extension_package(
     package_id: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
     allow_downgrade: Annotated[bool, Query()] = False,
     allow_reinstall: Annotated[bool, Query()] = False,
@@ -166,7 +172,7 @@ async def get_extension_frontend_asset(
 @router.delete("/{extension_name}/uninstall", response_model=ExtensionReadSchema)
 async def uninstall_extension(
     extension_name: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
     data: ExtensionUninstallSchema | None = None,
 ) -> ExtensionReadSchema:
@@ -186,7 +192,7 @@ async def uninstall_extension(
 @router.post("/{extension_name}/install", response_model=ExtensionReadSchema)
 async def install_extension(
     extension_name: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
     version: Annotated[str | None, Query()] = None,
     allow_downgrade: Annotated[bool, Query()] = False,
@@ -210,7 +216,7 @@ async def install_extension(
 @router.post("/{extension_name}/reload", response_model=ExtensionReadSchema)
 async def reload_extension(
     extension_name: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
     local_only: Annotated[bool, Query()] = False,
 ) -> ExtensionReadSchema:
@@ -227,7 +233,7 @@ async def reload_extension(
 @router.post("/{extension_name}/enable", response_model=ExtensionReadSchema)
 async def enable_extension(
     extension_name: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
 ) -> ExtensionReadSchema:
     """Включает расширение, делая его установленные узлы доступными в системе."""
@@ -245,7 +251,7 @@ async def enable_extension(
 @router.post("/{extension_name}/disable", response_model=ExtensionReadSchema)
 async def disable_extension(
     extension_name: str,
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
 ) -> ExtensionReadSchema:
     """Отключает расширение без удаления его записи или установленных файлов."""
@@ -258,7 +264,7 @@ async def disable_extension(
 
 @router.get("/{extension_name}/state", response_model=ExtensionStateReadSchema)
 async def get_extension_state(
-    user: UserAccessOnly,  # noqa: ARG001
+    user: ExtensionUser,  # noqa: ARG001
     extension_name: str,
     key: Annotated[str, Query()] = "default",
 ) -> ExtensionStateReadSchema:
@@ -272,7 +278,7 @@ async def get_extension_state(
 
 @router.put("/{extension_name}/state", response_model=ExtensionStateReadSchema)
 async def update_extension_state(
-    user: UserAccessOnly,  # noqa: ARG001
+    user: ExtensionUser,  # noqa: ARG001
     extension_name: str,
     data: ExtensionStateUpdateSchema,
     key: Annotated[str, Query()] = "default",
@@ -289,7 +295,7 @@ async def update_extension_state(
 
 @router.post("/reload-installed", response_model=CommonResponse)
 async def reload_installed_extensions(
-    user: UserSuperadminAccessOnly,  # noqa: ARG001
+    user: ExtensionAdmin,  # noqa: ARG001
     extension_manager: ExtensionManagerDep,
 ) -> CommonResponse:
     """Принудительно перезагружает в рантайм и синхронизирует с БД все установленные расширения."""

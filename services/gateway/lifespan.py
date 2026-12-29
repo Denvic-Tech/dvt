@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -31,17 +32,19 @@ from services.gateway.update_runtime import get_system_state_monitor
 from src.clients.denvic_extensions_distributor import DenvicExtensionsDistributor
 from src.db import async_engine, engine
 from src.db.session import AsyncSessionLocal
-from src.logger import DB_SINK, DB_SINK_HANDLER_ID, logger
+from src.logger import db_sink, logger
 
 # from src.managers.dcc_manager import get_dcc_manager  # TODO: Waiting DDC v2 before fixes and implementation
 from src.modules.ai_mcp_access.domain.schema_only import MCPAccessMode
 from src.modules.app_settings.infra.db_models import AppSettingChangeRecord, AppSettingValueRecord
 from src.modules.app_settings.public import helpers as app_settings_helpers
+from src.modules.app_settings.public.time_zones import initialize_time_zone
 from src.modules.extension_management.infra.dependency_bootstrap import (
     ensure_extension_deps_installed,
 )
 from src.runtime.extension_management import build_extension_management_provider
 from src.utils.cleanup import PgAdvisoryLock, clean_old_logs
+from src.utils.deployment_migrations import MigrationContext
 from src.utils.waiting import wait_for_alembic_migrations, wait_for_db
 
 import config
@@ -124,6 +127,16 @@ async def lifespan(_app: FastAPI):
         await session.commit()
         await carry_over_ai_mcp_switch(session)
         await carry_over_mcp_mode(session)
+        deployment = MigrationContext.read()
+        if await initialize_time_zone(
+            session,
+            candidate=os.getenv("DVT_INITIAL_TIME_ZONE", ""),
+            source=os.getenv("DVT_INITIAL_TIME_ZONE_SOURCE", "explicit"),
+            server_zone=os.getenv("TZ"),
+            upgrading=deployment is not None and deployment.source is not None,
+        ):
+            await session.commit()
+            await app_settings_helpers.invalidate_settings_cache()
 
     await ensure_extension_deps_installed()
     distributor_client = DenvicExtensionsDistributor(config.EXTENSIONS.DISTRIBUTOR_URL)
@@ -143,9 +156,7 @@ async def lifespan(_app: FastAPI):
 
     if config.LOGGING.LOG_TO_DB:
         try:
-            from src.logger import add_db_log_sink
-            loop = asyncio.get_event_loop()
-            add_db_log_sink(
+            db_sink.add_db_log_sink(
                 loop=loop,
                 level=config.LOGGING.LOG_LEVEL,
                 engine=async_engine,
@@ -270,11 +281,15 @@ async def lifespan(_app: FastAPI):
         except Exception as e:
             logger.exception("Error while stopping gRPC server", e)
 
-    if DB_SINK_HANDLER_ID is not None:
-        logger.remove(DB_SINK_HANDLER_ID)
+    # Read the current handles, which are assigned only after startup.
+    if db_sink.DB_SINK_HANDLER_ID is not None:
+        logger.remove(db_sink.DB_SINK_HANDLER_ID)
+        db_sink.DB_SINK_HANDLER_ID = None
 
-    if DB_SINK is not None:
+    if db_sink.DB_SINK is not None:
         try:
-            await DB_SINK.close()
-        except Exception as e:
-            logger.exception("Error while closing DB sink", e)
+            await db_sink.DB_SINK.close()
+        except Exception:
+            logger.exception("Error while closing DB sink")
+        finally:
+            db_sink.DB_SINK = None

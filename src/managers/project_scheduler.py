@@ -2,11 +2,14 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
+import sqlalchemy as sa
 from apscheduler.events import EVENT_JOB_ERROR, JobExecutionEvent
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.schedulers.base import undefined
-from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
+
+from core.time_zones import zone_info
 
 from src.crud import (
     project as project_crud,
@@ -20,8 +23,21 @@ from src.enums import RetryBackoff
 from src.exception_registry import ProjectNotFoundException
 from src.infra.task import enqueue_task_from_project
 from src.logger import logger
+from src.managers import schedule_dispatch as dispatch
+from src.modules.app_settings.public.time_zones import get_time_zone_settings
 from src.modules.project.domain import ProjectScheduleRunStatus
-from src.modules.project.infra.db_models import ProjectScheduleRecord, ProjectScheduleRunRecord
+from src.modules.project.domain.calendar import schedule_edit_version
+from src.modules.project.infra.db_models import (
+    ProjectScheduleRecord,
+    ProjectScheduleRunRecord,
+    ScheduleOccurrenceRecord,
+)
+from src.modules.project.infra.schedule_calendar import (
+    calculation_version,
+    forecast,
+    has_ignored_suffix,
+    normalize_cron,
+)
 from src.modules.task_execution.domain.exceptions import TASK_ADMISSION_CLOSED, WORKER_DRAIN
 from src.modules.task_execution.domain.types import (
     TaskExecutionStatus,
@@ -34,6 +50,12 @@ from src.schemas.internal.project_scheduler import (
     ProjectSchedulePatchRequest,
     ProjectScheduleResponse,
     ProjectScheduleRunChainResponse,
+    ProjectScheduleV2ServicePatch,
+    ProjectScheduleV2ServiceRequest,
+    ScheduleCapabilities,
+    SchedulePreviewRequest,
+    SchedulePreviewResponse,
+    ScheduleSuspensionServiceRequest,
     validate_retry_policy,
 )
 
@@ -46,15 +68,13 @@ def _utcnow() -> datetime:
     return datetime.now(tz=UTC)
 
 
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-
-
 class ProjectSchedulerManager:
     """Планирует cron-запуски и сопровождает устойчивые retry-цепочки."""
 
     def __init__(self):
-        self.scheduler = AsyncIOScheduler()
+        self.scheduler = AsyncIOScheduler(timezone=UTC)
+        self._repair_task: asyncio.Task | None = None
+        self._frozen_due: set[str] = set()
         self.scheduler.add_listener(self.job_error_listener, EVENT_JOB_ERROR)
         self._reconcile_task: asyncio.Task | None = None
         self._reconcile_wakeup = asyncio.Event()
@@ -63,6 +83,7 @@ class ProjectSchedulerManager:
 
     def start(self) -> None:
         self.scheduler.start()
+        self._repair_task = asyncio.create_task(self._repair_loop(), name="calendar-registration-repair")
         self._reconcile_task = asyncio.create_task(
             self._reconcile_loop(),
             name="project-schedule-reconciler",
@@ -70,35 +91,86 @@ class ProjectSchedulerManager:
         logger.info("AsyncIOScheduler and project schedule reconciler started")
 
     async def init_from_project_schedules(self) -> int:
-        scheduled_count = 0
-        async with AsyncSession(engine) as session:
-            schedules = await project_schedule_crud.get_project_schedules_by(
-                session=session,
-                disabled=False,
-            )
-
-            for schedule in schedules:
-                cron = (schedule.cron or "").strip()
-                if not cron:
-                    continue
-                try:
-                    self._schedule_project_in_memory(
-                        project_id=schedule.project_id,
-                        cron=cron,
-                        next_run_time=None,
-                    )
-                    scheduled_count += 1
-                except Exception as exc:
-                    logger.error(
-                        f"Failed to restore project schedule project_id={schedule.project_id} "
-                        f"cron='{cron}': {exc}"
-                    )
-
+        count = await self.repair_registrations(startup=True)
         self._reconcile_wakeup.set()
-        logger.info(f"ProjectScheduler initialized: scheduled={scheduled_count}")
-        return scheduled_count
+        logger.info("Project scheduler restored {} timers", count)
+        return count
+
+    async def _repair_loop(self) -> None:
+        while True:
+            await asyncio.sleep(10)
+            try:
+                await self.repair_registrations()
+            except Exception:
+                logger.exception("Failed to check schedule registrations")
+
+    async def repair_registrations(self, *, startup: bool = False) -> int:
+        """Repair the commit → timer gap. Never replay an outage."""
+        async with AsyncSession(engine) as session:
+            gate = await task_admission_state(session)
+            if gate.frozen:
+                return 0
+            rows = list(await project_schedule_crud.get_project_schedules_by(
+                session=session, disabled=False,
+            ))
+        count = 0
+        for row in rows:
+            job = self.get_job(row.project_id)
+            if row.suspension_reason:
+                continue
+            if (
+                not startup and job is not None
+                and row.calendar_version == calculation_version()
+                and job.kwargs == self._timer_identity(row)
+            ):
+                continue
+            try:
+                if await self._repair_one(row.id, startup=startup):
+                    count += 1
+            except Exception:
+                logger.exception("Schedule registration repair failed schedule_id={}", row.id)
+        return count
+
+    async def _repair_one(self, schedule_id: str, *, startup: bool) -> bool:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            gate = await task_admission_state(session, lock=True)
+            if gate.frozen:
+                return False
+            row = (await project_schedule_crud.get_project_schedules_by(
+                session=session, schedule_id=schedule_id, for_update=True, disabled=False,
+            )).first()
+            if row is None or row.suspension_reason:
+                return False
+            now = _utcnow()
+            due = dispatch.utc(row.next_planned_at)
+            try:
+                zone_info(row.time_zone)
+                if row.calendar_version != calculation_version() or due is None:
+                    dispatch.advance(row, now)
+                elif due <= now:
+                    # A due callback can be running between the in-memory pop and
+                    # DB commit. Leave it the entire grace period to acquire the lock.
+                    if not startup and now - due <= dispatch.GRACE:
+                        return False
+                    reason = "maintenance" if gate.operation_id or schedule_id in self._frozen_due else "outage"
+                    await dispatch.claim(session, row, now=now, skip=reason)
+            except (ValueError, OverflowError) as exc:
+                row.suspension_reason = f"Calendar unavailable: {exc}"
+                row.suspended_at = now
+                row.row_version += 1
+                session.add(dispatch.audit_control(row, "suspended", now, reason=row.suspension_reason))
+                logger.error("Suspending invalid calendar schedule_id={} reason={}", row.id, exc)
+            await session.commit()
+            self._frozen_due.discard(schedule_id)
+            self._register(row)
+            return not row.suspension_reason
 
     async def shutdown(self) -> None:
+        if self._repair_task is not None:
+            self._repair_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._repair_task
+            self._repair_task = None
         if self._reconcile_task is not None:
             self._reconcile_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -118,58 +190,35 @@ class ProjectSchedulerManager:
 
     # -------------------- cron and retry chains --------------------
 
-    async def start_scheduled_run(self, project_id: str) -> None:
-        """Create a durable run chain for one cron occurrence."""
-        now = _utcnow()
-        async with AsyncSession(engine) as session:
-            # Worker reconfiguration still records cron occurrences durably. Only
-            # deployment maintenance skips them.
+    async def start_scheduled_run(
+        self, project_id: str, *, schedule_id: str, rule_revision: int, planned_at: datetime,
+    ) -> None:
+        """The database fences callbacks from earlier rules, processes and deleted projects."""
+        observed = _utcnow()
+        async with AsyncSession(engine, expire_on_commit=False) as session:
             gate = await task_admission_state(session, lock=True)
-            if gate.operation_id is not None:
-                logger.info(f"Skipping cron during maintenance project_id={project_id}")
+            if gate.frozen:
+                self._frozen_due.add(schedule_id)
                 return
-            schedule = (
-                await project_schedule_crud.get_project_schedules_by(
-                    session=session,
-                    project_id=project_id,
-                    disabled=False,
-                )
-            ).first()
-            if schedule is None:
-                logger.warning(
-                    f"Skipping cron for missing or disabled schedule project_id={project_id}"
-                )
+            row = (await project_schedule_crud.get_project_schedules_by(
+                session=session, schedule_id=schedule_id, project_id=project_id,
+                disabled=False, for_update=True,
+            )).first()
+            if (
+                row is None or row.suspension_reason or row.rule_revision != rule_revision
+                or dispatch.utc(row.next_planned_at) != planned_at
+                or row.calendar_version != calculation_version() or observed < planned_at
+            ):
+                logger.info("Ignored stale or premature callback schedule_id={} due={}", schedule_id, planned_at)
                 return
-
-            active_run = await schedule_run_crud.get_active_run(
-                session,
-                schedule_id=schedule.id,
+            event = await dispatch.claim(
+                session, row, now=observed, skip="maintenance" if gate.operation_id is not None else None,
             )
-            if active_run is not None:
-                logger.warning(
-                    f"Skipping overlapping cron project_id={project_id} active_run_id={active_run.id}"
-                )
-                return
-
-            try:
-                run = await schedule_run_crud.create_project_schedule_run(
-                    session,
-                    schedule=schedule,
-                    scheduled_at=now,
-                )
-                run_id = run.id
-                max_attempts = run.max_retries + 1
-                await session.commit()
-            except IntegrityError:
-                await session.rollback()
-                logger.warning(
-                    f"Skipping concurrent cron project_id={project_id}: active run exists"
-                )
-                return
-
+            await session.commit()
+            self._register(row)
         logger.info(
-            f"Created schedule run chain run_id={run_id} project_id={project_id} "
-            f"max_attempts={max_attempts}"
+            "Schedule occurrence={} disposition={} lag_seconds={} chain={}",
+            event.id, event.disposition, (observed - planned_at).total_seconds(), event.run_id,
         )
         self._reconcile_wakeup.set()
 
@@ -206,12 +255,17 @@ class ProjectSchedulerManager:
             await self._reconcile_run(run_id)
         return len(run_ids)
 
-    async def _reconcile_run(self, run_id: str) -> None:
+    async def _reconcile_run(self, run_id: str) -> None:  # noqa: PLR0911 - guarded state transitions
         should_start_attempt = False
         attempt_number = 0
         now = _utcnow()
 
         async with AsyncSession(engine) as session:
+            # Match the order used by disable/delete (admission, then run). A
+            # frozen maintenance snapshot must not acquire new chain updates.
+            gate = await task_admission_state(session, lock=True)
+            if gate.frozen:
+                return
             run = await schedule_run_crud.get_run_by_id(
                 session,
                 run_id=run_id,
@@ -237,45 +291,61 @@ class ProjectSchedulerManager:
                 await session.commit()
                 return
 
-            if run.status == ProjectScheduleRunStatus.PENDING or (
-                run.status == ProjectScheduleRunStatus.WAITING_RETRY
-                and run.next_retry_at is not None
-                and _as_utc(run.next_retry_at) <= now
-            ):
-                gate = await task_admission_state(session)
+            queued = run.status in (
+                ProjectScheduleRunStatus.PENDING, ProjectScheduleRunStatus.WAITING_RETRY,
+            )
+            expected_attempt = run.attempt_number + 1 if queued else run.attempt_number
+            task = await schedule_run_crud.get_attempt_task(
+                session, run_id=run_id, attempt_number=expected_attempt,
+            )
+            if task is None and queued:
+                if run.status == ProjectScheduleRunStatus.WAITING_RETRY:
+                    due = schedule_run_crud.chain_instant(run, "next_retry_at")
+                    if due is None:
+                        await schedule_run_crud.hold_clock(session, run_id, schedule_run_crud.RETRY_HOLD)
+                        await session.commit()
+                        return
+                    if due > now:
+                        return
+                if run.clock_hold_reason is not None:
+                    return
                 if gate.operation_id is not None or gate.worker_operation_id is not None:
                     return
-                run.attempt_number += 1
+                run.attempt_number = expected_attempt
                 run.status = ProjectScheduleRunStatus.STARTING
-                run.attempt_started_at = now
+                schedule_run_crud.set_instant(run, "attempt_started_at", now)
                 run.current_task_id = None
-                run.next_retry_at = None
+                schedule_run_crud.set_instant(run, "next_retry_at", None)
                 schedule_run_crud.touch(run)
                 attempt_number = run.attempt_number
                 session.add(run)
                 await session.commit()
                 should_start_attempt = True
-            elif run.status in (
-                ProjectScheduleRunStatus.STARTING,
-                ProjectScheduleRunStatus.RUNNING,
-            ):
-                task = await schedule_run_crud.get_attempt_task(
-                    session,
-                    run_id=run_id,
-                    attempt_number=run.attempt_number,
-                )
-                if task is None:
-                    lease_started_at = run.attempt_started_at or run.updated_at
-                    if (now - _as_utc(lease_started_at)).total_seconds() >= START_LEASE_SECONDS:
-                        self._record_attempt_failure(
-                            run,
-                            now=now,
-                            error=f"Task start lease expired after {START_LEASE_SECONDS} seconds",
-                        )
-                        session.add(run)
-                        await session.commit()
+            elif task is None:
+                if gate.operation_id is not None or gate.worker_operation_id is not None:
                     return
-
+                lease_started_at = schedule_run_crud.chain_instant(
+                    run, schedule_run_crud.lease_field(run)
+                )
+                if lease_started_at is None:
+                    await schedule_run_crud.hold_clock(session, run_id, schedule_run_crud.LEASE_HOLD)
+                    await session.commit()
+                    return
+                if run.clock_hold_reason is not None:
+                    return
+                if (now - lease_started_at).total_seconds() >= START_LEASE_SECONDS:
+                    self._record_attempt_failure(
+                        run,
+                        now=now,
+                        error=f"Task start lease expired after {START_LEASE_SECONDS} seconds",
+                    )
+                    session.add(run)
+                    await session.commit()
+                return
+            else:
+                run.attempt_number = expected_attempt
+                run.clock_hold_reason = None
+                schedule_run_crud.set_instant(run, "next_retry_at", None)
                 run.current_task_id = task.task_id
                 if not self._apply_task_result(run, task=task, now=now):
                     run.status = ProjectScheduleRunStatus.RUNNING
@@ -295,6 +365,7 @@ class ProjectSchedulerManager:
                 if (
                     run is None
                     or run.finished_at is not None
+                    or run.status != ProjectScheduleRunStatus.STARTING
                     or run.attempt_number != attempt_number
                 ):
                     return
@@ -327,7 +398,7 @@ class ProjectSchedulerManager:
                         project_id=schedule.project_id,
                     )
                 ).first()
-                if project is None:
+                if project is None or project.is_deleted:
                     raise ProjectNotFoundException(schedule.project_id)
 
                 task = await enqueue_task_from_project(
@@ -350,6 +421,7 @@ class ProjectSchedulerManager:
                 if (
                     current_run is not None
                     and current_run.finished_at is None
+                    and current_run.status == ProjectScheduleRunStatus.STARTING
                     and current_run.attempt_number == attempt_number
                 ):
                     current_run.current_task_id = task.task_id
@@ -395,24 +467,33 @@ class ProjectSchedulerManager:
                 run_id=run_id,
                 for_update=True,
             )
-            if run is None or run.finished_at is not None or run.attempt_number != attempt_number:
+            if (
+                run is None or run.finished_at is not None or run.attempt_number != attempt_number
+                or run.status != ProjectScheduleRunStatus.STARTING
+            ):
                 return
             task = await schedule_run_crud.get_attempt_task(
                 session,
                 run_id=run_id,
                 attempt_number=attempt_number,
             )
-            if task is not None:
+            if task is not None and not (maintenance and task.status == TaskExecutionStatus.ERROR):
+                # The enqueue response can be lost after admission. The linked
+                # task is authoritative, including a success before our read.
                 run.current_task_id = task.task_id
-                error = task.message or task.termination_reason or error
-            if deferred and task is None:
+                if not self._apply_task_result(run, task=task, now=_utcnow()):
+                    run.status = ProjectScheduleRunStatus.RUNNING
+                    schedule_run_crud.touch(run)
+            elif deferred and task is None:
                 # The gate closed between STARTING and creation of the task.
                 # No attempt was admitted, so do not spend the retry budget.
                 run.status = ProjectScheduleRunStatus.PENDING
                 run.attempt_number -= 1
-                run.attempt_started_at = None
+                schedule_run_crud.set_instant(run, "attempt_started_at", None)
                 schedule_run_crud.touch(run)
             elif maintenance:
+                if task is not None:
+                    run.current_task_id = task.task_id
                 schedule_run_crud.finish_run(
                     run, status=ProjectScheduleRunStatus.CANCELLED,
                     now=_utcnow(), error=TASK_ADMISSION_CLOSED,
@@ -474,8 +555,8 @@ class ProjectSchedulerManager:
         if run.attempt_number <= run.max_retries:
             delay_seconds = self.calculate_retry_delay_seconds(run, run.attempt_number)
             run.status = ProjectScheduleRunStatus.WAITING_RETRY
-            run.next_retry_at = now + timedelta(seconds=delay_seconds)
-            run.updated_at = now
+            schedule_run_crud.set_instant(run, "next_retry_at", now + timedelta(seconds=delay_seconds))
+            schedule_run_crud.set_instant(run, "updated_at", now)
             logger.warning(
                 f"Schedule attempt failed; retry planned run_id={run.id} "
                 f"attempt={run.attempt_number} delay_seconds={delay_seconds} error={error}"
@@ -504,238 +585,234 @@ class ProjectSchedulerManager:
 
     # -------------------- scheduling configuration --------------------
 
+    @staticmethod
+    def _timer_identity(row: ProjectScheduleRecord) -> dict:
+        return {
+            "project_id": row.project_id, "schedule_id": row.id,
+            "rule_revision": row.rule_revision, "planned_at": dispatch.utc(row.next_planned_at),
+        }
+
+    def _register(self, row: ProjectScheduleRecord) -> None:
+        if row.disabled or row.suspension_reason or row.next_planned_at is None:
+            if self.get_job(row.project_id) is not None:
+                self.scheduler.remove_job(row.project_id)
+            return
+        try:
+            self._schedule_project_in_memory(**self._timer_identity(row))
+        except Exception:
+            # The commit is authoritative. The next repair sweep will retry.
+            logger.exception("Registration failed for committed schedule id={}", row.id)
+
     def _schedule_project_in_memory(
-        self,
-        *,
-        project_id: str,
-        cron: str,
-        next_run_time: datetime | None,
+        self, *, project_id: str, schedule_id: str, rule_revision: int, planned_at: datetime,
     ) -> None:
-        cron_trigger = CronTrigger.from_crontab(cron, timezone="UTC")
         self.scheduler.add_job(
             self.start_scheduled_run,
-            trigger=cron_trigger,
-            kwargs={"project_id": project_id},
-            id=project_id,
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            next_run_time=(next_run_time if next_run_time is not None else undefined),
+            trigger=DateTrigger(run_date=planned_at, timezone=UTC),
+            kwargs={
+                "project_id": project_id, "schedule_id": schedule_id,
+                "rule_revision": rule_revision, "planned_at": planned_at,
+            },
+            id=project_id, replace_existing=True, max_instances=1, coalesce=True,
+            # Let the callback record late skips durably using the same 1s tolerance.
+            misfire_grace_time=None,
+            next_run_time=planned_at,
         )
-        logger.info(f"Project ID={project_id} scheduled with cron '{cron}'")
+
+    async def capabilities(self) -> ScheduleCapabilities:
+        async with AsyncSession(engine) as session:
+            settings = await get_time_zone_settings(session)
+            # Probe the actual schema, including ledger, before promising v2 support.
+            await session.execute(sa.select(ProjectScheduleRecord.next_planned_at).limit(0))
+            await session.execute(sa.select(ScheduleOccurrenceRecord.id).limit(0))
+            zone_info("UTC")
+            return ScheduleCapabilities(
+                zoned_schedules_enabled=settings.zoned_schedules_enabled,
+                calculation_version=calculation_version(),
+                instance_time_zone=settings.time_zone,
+                instance_time_zone_revision=settings.revision,
+            )
+
+    async def preview_schedule(self, request: SchedulePreviewRequest) -> SchedulePreviewResponse:
+        async with AsyncSession(engine) as session:
+            existing_rule = False
+            if has_ignored_suffix(request.cron):
+                # Old clients could store these. Allow an unchanged rule to be
+                # previewed and re-enabled without legitimizing a new typo.
+                row = (await project_schedule_crud.get_project_schedules_by(
+                    session=session, project_id=request.project_id,
+                )).first()
+                existing_rule = (
+                    row is not None and row.time_zone == request.time_zone
+                    and normalize_cron(row.cron) == normalize_cron(request.cron)
+                )
+            return dispatch.checked_preview(
+                request, await get_time_zone_settings(session), _utcnow(), existing_rule=existing_rule,
+            )
 
     async def schedule_project(
-        self,
-        project_id: str,
-        cron: str,
-        scheduled_by_user_id: str,
-        next_run_time: datetime | None = None,
+        self, project_id: str, cron: str, scheduled_by_user_id: str,
         mode: PipelineExecutionMode = PipelineExecutionMode.FULL,
-        force_exec: bool = False,
-        max_retries: int = 0,
-        retry_delay_seconds: int = 60,
-        retry_backoff: RetryBackoff = RetryBackoff.FIXED,
-        retry_max_delay_seconds: int = 3600,
+        force_exec: bool = False, max_retries: int = 0, retry_delay_seconds: int = 60,
+        retry_backoff: RetryBackoff = RetryBackoff.FIXED, retry_max_delay_seconds: int = 3600,
         disabled: bool = False,
     ) -> None:
-        CronTrigger.from_crontab(cron, timezone="UTC")
-        validate_retry_policy(
-            retry_backoff=retry_backoff,
-            retry_delay_seconds=retry_delay_seconds,
-            retry_max_delay_seconds=retry_max_delay_seconds,
+        # V1 is always UTC. Ignore echoed next_run_time, which is server-owned.
+        await self._save_rule(project_id, {
+            "cron": cron, "scheduled_by_user_id": scheduled_by_user_id, "disabled": disabled,
+            "mode": mode, "force_exec": force_exec, "max_retries": max_retries,
+            "retry_delay_seconds": retry_delay_seconds, "retry_backoff": retry_backoff,
+            "retry_max_delay_seconds": retry_max_delay_seconds,
+        }, legacy=True, replace=True)
+
+    async def patch_project_schedule(self, project_id: str, patch: ProjectSchedulePatchRequest) -> None:
+        await self._save_rule(
+            project_id, patch.model_dump(exclude_unset=True, exclude_none=True), legacy=True, replace=False,
         )
 
-        async with AsyncSession(engine) as session:
-            project = (
-                await project_crud.get_projects_by(session=session, project_id=project_id)
-            ).first()
-            if project is None:
-                raise ProjectNotFoundException(project_id)
+    async def save_v2(
+        self, project_id: str, data: ProjectScheduleV2ServicePatch | ProjectScheduleV2ServiceRequest,
+    ) -> ProjectScheduleResponse:
+        replace = isinstance(data, ProjectScheduleV2ServiceRequest)
+        fields = data.model_dump(exclude={"project_id"}, exclude_unset=not replace, exclude_none=True)
+        await self._save_rule(project_id, fields, legacy=False, replace=replace)
+        return await self._read_saved(project_id)
 
-            schedule = (
-                await project_schedule_crud.get_project_schedules_by(
-                    session=session,
-                    project_id=project_id,
-                )
-            ).first()
-            values = {
-                "cron": cron,
-                "disabled": disabled,
-                "scheduled_by_user_id": scheduled_by_user_id,
-                "mode": mode,
-                "force_exec": force_exec,
-                "max_retries": max_retries,
-                "retry_delay_seconds": retry_delay_seconds,
-                "retry_backoff": retry_backoff,
-                "retry_max_delay_seconds": retry_max_delay_seconds,
-            }
-            if schedule is None:
-                await project_schedule_crud.create_project_schedule(
-                    session=session,
-                    project_id=project_id,
-                    **values,
-                )
-            else:
-                await project_schedule_crud.update_project_schedule(
-                    session=session,
-                    schedule=schedule,
-                    **values,
-                )
-            await session.commit()
+    async def _read_saved(self, project_id: str) -> ProjectScheduleResponse:
+        result = await self.get_scheduled_project(project_id)
+        if result is None:
+            raise HTTPException(409, "Schedule removed concurrently")
+        return result
 
-        if disabled:
-            if self.get_job(project_id) is not None:
-                self.scheduler.remove_job(project_id)
-            self._reconcile_wakeup.set()
-            logger.info(f"Project ID={project_id} schedule saved disabled with cron '{cron}'")
-            return
+    @staticmethod
+    async def _lock_schedule(session: AsyncSession, project_id: str) -> ProjectScheduleRecord | None:
+        gate = await task_admission_state(session, lock=True)
+        if gate.operation_id is not None or gate.frozen:
+            raise HTTPException(409, "Schedule changes are unavailable during maintenance")
+        return (await project_schedule_crud.get_project_schedules_by(
+            session=session, project_id=project_id, for_update=True,
+        )).first()
 
-        self._schedule_project_in_memory(
-            project_id=project_id,
-            cron=cron,
-            next_run_time=next_run_time,
-        )
+    async def _save_rule(self, project_id: str, fields: dict, *, legacy: bool, replace: bool) -> None:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            row = await self._lock_schedule(session, project_id)
+            expected = fields.pop("expected_row_version", None)
+            instance_revision = fields.pop("instance_revision", None)
+            token = fields.pop("preview_token", None)
+            edited = fields.keys() - {"scheduled_by_user_id"}
+            retry_only = not replace and bool(edited) and edited <= dispatch.RETRY_FIELDS
+            dispatch.check_version(row, expected, legacy=legacy, retry_only=retry_only)
+            if not row and not replace:
+                raise HTTPException(404, "Schedule not found")
+            if not row:
+                project = (await project_crud.get_projects_by(session=session, project_id=project_id)).first()
+                if project is None or project.is_deleted:
+                    raise HTTPException(404, "Project not found")
+            now = _utcnow()
+            cron = fields.get("cron", row.cron if row else "")
+            zone = fields.pop("time_zone", row.time_zone if row else "UTC")
+            disabled = fields.get("disabled", row.disabled if row else False)
+            changed = row is None or cron != row.cron or zone != row.time_zone
+            enabling = row is not None and row.disabled and not disabled
+            try:
+                validate_retry_policy(**{
+                    name: fields[name] if name in fields else getattr(row, name)
+                    for name in ("retry_backoff", "retry_delay_seconds", "retry_max_delay_seconds")
+                })
+                if not legacy and (replace or changed or enabling):
+                    result = dispatch.validate_calendar_change(
+                        project_id=project_id, cron=cron, name=zone,
+                        settings=await get_time_zone_settings(session, lock=True), token=token,
+                        instance_revision=instance_revision, now=now,
+                        previous_name=row.time_zone if row else "UTC",
+                        existing_rule=not changed,
+                    )
+                    # Preview normalizes whitespace and aliases. On a partial
+                    # edit keep omitted fields exactly as they were persisted.
+                    if "cron" in fields:
+                        fields["cron"] = result.cron
+                    if row is None or zone != row.time_zone:
+                        zone = result.time_zone
+                elif changed or enabling:
+                    forecast(cron, zone, now, count=1)
+            except (ValueError, OverflowError) as exc:
+                raise HTTPException(422, str(exc)) from exc
 
-    async def patch_project_schedule(
-        self,
-        project_id: str,
-        patch: ProjectSchedulePatchRequest,
-    ) -> None:
-        async with AsyncSession(engine) as session:
-            schedule = (
-                await project_schedule_crud.get_project_schedules_by(
-                    session=session,
-                    project_id=project_id,
-                )
-            ).first()
-            if schedule is None:
-                raise project_schedule_crud.ProjectScheduleNotFoundException(project_id)
-
-            current_job = None if schedule.disabled else self.get_job(project_id)
-            fields_set = patch.model_fields_set
-            cron = patch.cron if "cron" in fields_set and patch.cron is not None else schedule.cron
-            disabled = (
-                patch.disabled
-                if "disabled" in fields_set and patch.disabled is not None
-                else schedule.disabled
-            )
-            mode = patch.mode if "mode" in fields_set and patch.mode is not None else schedule.mode
-            force_exec = (
-                patch.force_exec
-                if "force_exec" in fields_set and patch.force_exec is not None
-                else schedule.force_exec
-            )
-            max_retries = (
-                patch.max_retries
-                if "max_retries" in fields_set and patch.max_retries is not None
-                else schedule.max_retries
-            )
-            retry_delay_seconds = (
-                patch.retry_delay_seconds
-                if "retry_delay_seconds" in fields_set and patch.retry_delay_seconds is not None
-                else schedule.retry_delay_seconds
-            )
-            retry_backoff = (
-                patch.retry_backoff
-                if "retry_backoff" in fields_set and patch.retry_backoff is not None
-                else schedule.retry_backoff
-            )
-            retry_max_delay_seconds = (
-                patch.retry_max_delay_seconds
-                if "retry_max_delay_seconds" in fields_set
-                and patch.retry_max_delay_seconds is not None
-                else schedule.retry_max_delay_seconds
-            )
-            validate_retry_policy(
-                retry_backoff=retry_backoff,
-                retry_delay_seconds=retry_delay_seconds,
-                retry_max_delay_seconds=retry_max_delay_seconds,
-            )
-
-            cron_changed = (
-                "cron" in fields_set and patch.cron is not None and patch.cron != schedule.cron
-            )
-            next_run_time = (
-                None
-                if cron_changed
-                else (current_job.next_run_time if current_job is not None else None)
-            )
-            if not disabled:
-                CronTrigger.from_crontab(cron, timezone="UTC")
-
-            update_values = {
-                "cron": cron,
-                "disabled": disabled,
-                "mode": mode,
-                "force_exec": force_exec,
-                "max_retries": max_retries,
-                "retry_delay_seconds": retry_delay_seconds,
-                "retry_backoff": retry_backoff,
-                "retry_max_delay_seconds": retry_max_delay_seconds,
-            }
-            if "scheduled_by_user_id" in fields_set and patch.scheduled_by_user_id is not None:
-                update_values["scheduled_by_user_id"] = patch.scheduled_by_user_id
-            await project_schedule_crud.update_project_schedule(
-                session=session,
-                schedule=schedule,
-                **update_values,
-            )
-            if disabled:
-                await self._cancel_active_run(session, schedule.id, "Schedule disabled")
-            await session.commit()
-
-        if disabled:
-            if current_job is not None:
-                self.scheduler.remove_job(project_id)
-            self._reconcile_wakeup.set()
-            return
-
-        self._schedule_project_in_memory(
-            project_id=project_id,
-            cron=cron,
-            next_run_time=next_run_time,
-        )
-
-    async def unschedule_project(self, project_id: str) -> None:
-        job = self.get_job(project_id)
-        if job is not None:
-            self.scheduler.remove_job(project_id)
-            logger.info(f"Project ID={project_id} unscheduled")
-
-        async with AsyncSession(engine) as session:
-            schedule = (
-                await project_schedule_crud.get_project_schedules_by(
-                    session=session,
-                    project_id=project_id,
-                )
-            ).first()
-            if schedule is not None:
-                await project_schedule_crud.update_project_schedule(
-                    session=session,
-                    schedule=schedule,
-                    disabled=True,
-                )
-                await self._cancel_active_run(session, schedule.id, "Schedule unscheduled")
+            try:
+                if row is None:
+                    row = await project_schedule_crud.create_project_schedule(
+                        session=session, project_id=project_id, **fields,
+                    )
+                else:
+                    row.row_version += 1
+                    if changed:
+                        row.rule_revision += 1
+                    await project_schedule_crud.update_project_schedule(session=session, schedule=row, **fields)
+                row.time_zone = zone
+                if disabled:
+                    await self._cancel_active_run(session, row.id, "Schedule disabled")
+                if disabled or row.suspension_reason:
+                    row.next_planned_at = None
+                    row.pending_gaps = None
+                elif changed or enabling or row.next_planned_at is None:
+                    dispatch.advance(row, now)
                 await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise HTTPException(409, "Concurrent schedule change. Reload the rule") from exc
+            self._register(row)
         self._reconcile_wakeup.set()
 
-    async def delete_project_schedule(self, project_id: str) -> None:
-        job = self.get_job(project_id)
-        if job is not None:
-            self.scheduler.remove_job(project_id)
-
-        async with AsyncSession(engine) as session:
-            schedule = (
-                await project_schedule_crud.get_project_schedules_by(
-                    session=session,
-                    project_id=project_id,
-                )
-            ).first()
-            if schedule is None:
-                raise project_schedule_crud.ProjectScheduleNotFoundException(project_id)
-            await self._cancel_active_run(session, schedule.id, "Schedule deleted")
-            await project_schedule_crud.delete_project_schedule(session=session, schedule=schedule)
+    async def suspend_schedule(
+        self, project_id: str, request: ScheduleSuspensionServiceRequest,
+    ) -> ProjectScheduleResponse:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            row = await self._lock_schedule(session, project_id)
+            dispatch.check_version(row, request.expected_row_version, legacy=False)
+            now = _utcnow()
+            session.add(dispatch.audit_control(
+                row, "suspended" if request.reason else "resumed", now,
+                actor=request.scheduled_by_user_id, reason=request.reason, since=dispatch.utc(row.suspended_at),
+            ))
+            row.row_version += 1
+            row.suspension_reason = request.reason
+            row.suspended_at = now if request.reason else None
+            row.next_planned_at = None
+            if not row.disabled and not request.reason:
+                try:
+                    dispatch.advance(row, now)
+                except (ValueError, OverflowError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
             await session.commit()
+            self._register(row)
+        return await self._read_saved(project_id)
+
+    async def unschedule_project(self, project_id: str) -> None:
+        async with AsyncSession(engine) as session:
+            row = await self._lock_schedule(session, project_id)
+            if row is None:
+                return
+            dispatch.check_version(row, None, legacy=True)
+            row.disabled = True
+            row.row_version += 1
+            row.next_planned_at = None
+            await self._cancel_active_run(session, row.id, "Schedule unscheduled")
+            await session.commit()
+        if self.get_job(project_id) is not None:
+            self.scheduler.remove_job(project_id)
+        self._reconcile_wakeup.set()
+
+    async def delete_project_schedule(self, project_id: str, expected_row_version: int | None = None) -> None:
+        async with AsyncSession(engine) as session:
+            row = await self._lock_schedule(session, project_id)
+            if row is None:
+                raise HTTPException(404, "Schedule not found")
+            dispatch.check_version(row, expected_row_version, legacy=expected_row_version is None)
+            await self._cancel_active_run(session, row.id, "Schedule deleted")
+            await project_schedule_crud.delete_project_schedule(session=session, schedule=row)
+            await session.commit()
+        if self.get_job(project_id) is not None:
+            self.scheduler.remove_job(project_id)
         self._reconcile_wakeup.set()
 
     async def _cancel_active_run(
@@ -780,11 +857,16 @@ class ProjectSchedulerManager:
                 session,
                 schedule_ids=[schedule.id for schedule, _ in schedules],
             )
+            events, linked = await dispatch.latest_occurrences(
+                session, [row.id for row, _ in schedules], [run.id for run in latest_runs.values()],
+            )
             return [
                 self._to_schedule_response(
                     schedule,
                     latest_runs.get(schedule.id),
                     project_name=project_name,
+                    latest_event=events.get(schedule.id),
+                    linked=linked,
                 )
                 for schedule, project_name in schedules
             ]
@@ -802,9 +884,14 @@ class ProjectSchedulerManager:
                 session,
                 schedule_ids=[schedule.id],
             )
+            events, linked = await dispatch.latest_occurrences(
+                session, [schedule.id], [run.id for run in latest_runs.values()],
+            )
             return self._to_schedule_response(
                 schedule,
-                latest_runs.get(schedule.id),
+                latest_run=latest_runs.get(schedule.id),
+                latest_event=events.get(schedule.id),
+                linked=linked,
                 project_name=project_name,
             )
 
@@ -813,24 +900,41 @@ class ProjectSchedulerManager:
         schedule: ProjectScheduleRecord,
         latest_run: ProjectScheduleRunRecord | None = None,
         project_name: str | None = None,
+        latest_event: ScheduleOccurrenceRecord | None = None,
+        linked: dict[str, ScheduleOccurrenceRecord] | None = None,
     ) -> ProjectScheduleResponse:
         job = None if schedule.disabled else self.get_job(schedule.project_id)
+        suspension = getattr(schedule, "suspension_reason", None)
+        if suspension or (job and job.kwargs != self._timer_identity(schedule)):
+            job = None
+        state = (
+            "suspended" if suspension else "disabled" if schedule.disabled
+            else "registered" if job else "unregistered"
+        )
         latest_run_chain = None
         if latest_run is not None:
             latest_run_chain = ProjectScheduleRunChainResponse(
                 run_id=latest_run.id,
+                occurrence=(linked or {}).get(latest_run.id),
+                clock_hold_reason=latest_run.clock_hold_reason,
                 state=latest_run.status,
                 attempt_number=latest_run.attempt_number,
                 max_attempts=latest_run.max_retries + 1,
                 current_task_id=latest_run.current_task_id,
-                next_retry_at=latest_run.next_retry_at,
+                next_retry_at=schedule_run_crud.chain_instant(latest_run, "next_retry_at") or latest_run.next_retry_at,
                 last_error=latest_run.last_error,
-                started_at=latest_run.created_at,
-                finished_at=latest_run.finished_at,
+                started_at=schedule_run_crud.chain_instant(latest_run, "created_at") or latest_run.created_at,
+                finished_at=schedule_run_crud.chain_instant(latest_run, "finished_at") or latest_run.finished_at,
             )
         return ProjectScheduleResponse(
             project_id=schedule.project_id,
             project_name=project_name,
+            time_zone=getattr(schedule, "time_zone", "UTC"),
+            rule_revision=getattr(schedule, "rule_revision", 1),
+            row_version=schedule_edit_version(schedule.id, getattr(schedule, "row_version", 1)),
+            suspension_reason=suspension,
+            registration_state=state,
+            latest_occurrence=latest_event,
             cron=schedule.cron,
             disabled=schedule.disabled,
             scheduled_by_user_id=schedule.scheduled_by_user_id,

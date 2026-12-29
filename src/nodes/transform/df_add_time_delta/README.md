@@ -101,3 +101,9 @@ Old ports and migration bookkeeping are retained for rollback. Repeated upgrades
 never overwrite configured contracts. Downgrade restores the original record when
 the contract is unchanged; edited contracts remain stored, while the previous
 application uses the retained old ports.
+
+## Date and time options
+
+A column rule defaults to `params.basis = "calendar"`. Choose `"elapsed"` for fixed duration arithmetic. In elapsed mode one day always adds 24 hours and months or years must be zero. Calendar days can span 23 or 25 hours. For example, Berlin noon on 28 March 2026 plus one calendar day gives noon on 29 March. Adding 24 elapsed hours gives 13:00.
+
+Column rules preserve the precision and zone of Arrow timestamps. Shifting an Arrow date yields a timestamp without a zone at microsecond precision.

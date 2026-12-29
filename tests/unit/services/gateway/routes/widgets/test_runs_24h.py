@@ -16,20 +16,21 @@ from src.pipeline.execution_mode import PipelineExecutionMode
 NOW = datetime(2026, 10, 14, 14, 37, 12, tzinfo=UTC)
 
 
-def test_compute_hourly_window_is_hour_aligned():
+def test_compute_hourly_window_spans_24_elapsed_hours():
     window_start, window_end = compute_hourly_window(NOW)
 
-    assert window_start == datetime(2026, 10, 13, 15, 0, tzinfo=UTC)
+    assert window_start == NOW - timedelta(hours=24)
     assert window_end == NOW
 
 
-def test_aggregate_runs_assigns_buckets_and_clamps_last_partial_bucket():
+def test_aggregate_runs_assigns_buckets_and_excludes_upper_bound():
     window_start, window_end = compute_hourly_window(NOW)
     rows = [
         (window_start, TaskExecutionStatus.SUCCESS),
         (window_start + timedelta(minutes=59, seconds=59), TaskExecutionStatus.SUCCESS),
         (window_start + timedelta(hours=1), TaskExecutionStatus.SUCCESS),
-        (window_end, TaskExecutionStatus.SUCCESS),
+        (window_end - timedelta(microseconds=1), TaskExecutionStatus.SUCCESS),
+        (window_end, TaskExecutionStatus.ERROR),
     ]
 
     stats = aggregate_runs(rows, window_start=window_start, window_end=window_end)
@@ -225,3 +226,21 @@ def test_runs_24h_is_exposed_in_openapi():
     assert "/widgets/runs-24h" in schema["paths"]
     properties = schema["components"]["schemas"]["RunsLast24hWidgetSchema"]["properties"]
     assert {"buckets", "success_ratio", "generated_at"} <= set(properties)
+
+
+@pytest.mark.parametrize("minute", [0, 15])
+def test_elapsed_buckets_include_both_fold_hours_and_exclude_upper_bound(minute):
+    from core.time_zones import zone_info
+
+    viewer = zone_info("Asia/Kathmandu")
+    berlin = zone_info("Europe/Berlin")
+    now = datetime(2026, 10, 25, 12, minute, tzinfo=UTC)
+    start, end = compute_hourly_window(now.astimezone(viewer))
+    repeated = datetime(2026, 10, 25, 2, 30, tzinfo=berlin)
+    stats = aggregate_runs(
+        [(at, "SUCCESS") for at in (start, repeated, repeated.replace(fold=1), end)],
+        window_start=start, window_end=end,
+    )
+    assert end == now and end - start == timedelta(hours=24)
+    assert [i for i, bucket in enumerate(stats.buckets) if bucket.total] == [0, 12, 13]
+    assert stats.total == 3

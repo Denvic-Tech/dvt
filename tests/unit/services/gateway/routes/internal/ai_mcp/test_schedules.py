@@ -237,3 +237,20 @@ async def test_scheduler_errors_are_safe(setup, status, code):
     assert error.value.detail["code"] == code
     assert "private-scheduler" not in str(error.value.detail)
     assert "secret-value" not in str(error.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_zoned_preview_and_conflict_do_not_fall_back_to_utc(setup):
+    setup.client.preview_schedule = AsyncMock(return_value=SimpleNamespace(
+        model_dump=lambda **kw: {"preview_token": "example"},
+    ))
+    args = {"project_id": "p", "cron": "0 9 * * *", "time_zone": "Europe/Berlin"}
+    preview = await invoke(setup, "preview_project_schedule", **args)
+    setup.accessible.assert_awaited_once()
+    setup.client.schedule_project.assert_not_awaited()
+    setup.client.schedule_project_v2 = AsyncMock(side_effect=HTTPException(409))
+    with pytest.raises(AIMCPHTTPError) as error:
+        await invoke(setup, "set_project_schedule", **args, **preview, expected_row_version=2)
+    assert error.value.detail["code"] == "SCHEDULE_CONFLICT"
+    assert setup.client.schedule_project_v2.await_args.kwargs["data"]["time_zone"] == "Europe/Berlin"
+    setup.client.schedule_project.assert_not_awaited()

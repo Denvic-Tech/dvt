@@ -10,7 +10,9 @@ from sqlmodel import Session
 from services.project_scheduler.deps import get_project_scheduler_manager
 from services.project_scheduler.routes.projects import router as project_router
 from services.project_scheduler.routes.stats import router as stats_router
-from src.db import engine
+
+from src.crud.project_schedule_run import protect_unresolved_chains
+from src.db import AsyncSessionLocal, engine
 from src.managers.dcc_manager import get_dcc_manager
 from src.schemas.http.common import CommonResponse
 from src.utils.waiting import wait_for_alembic_migrations, wait_for_db
@@ -35,6 +37,11 @@ async def lifespan(_app: FastAPI):
     dcc_manager = get_dcc_manager()
 
     project_scheduler_manager = get_project_scheduler_manager()
+    async with AsyncSessionLocal() as session:
+        held = await protect_unresolved_chains(session)
+        await session.commit()
+    if held:
+        logger.warning("Held {} chains with unresolved event timestamps", held)
     project_scheduler_manager.start()
     await project_scheduler_manager.init_from_project_schedules()
 

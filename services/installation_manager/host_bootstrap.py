@@ -44,6 +44,33 @@ SWITCH_RECORD_MAX_BYTES = 64 * 1024
 INSTALLER_INFO_MAX_BYTES = 4096
 
 
+def initial_time_zone():
+    """Run once inside the approved bootstrap image, using its offline rules."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    candidate = os.environ.get("DVT_INITIAL_TIME_ZONE")
+    if not candidate:
+        return {}
+    source = os.environ.get("DVT_INITIAL_TIME_ZONE_SOURCE", "explicit")
+    valid = (
+        len(candidate) <= 128
+        and (candidate in {"UTC", "Etc/UTC", "Etc/GMT"} or (
+            not candidate.startswith(("Etc/", "right/", "posix/"))
+            and re.fullmatch(r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)+", candidate)
+        ))
+    )
+    if valid and source in {"explicit", "host"}:
+        try:
+            ZoneInfo(candidate)
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+        else:
+            return {"initial_time_zone": candidate, "initial_time_zone_source": source}
+    if source == "host":
+        return {}
+    raise ValueError("Specify a supported IANA time zone such as Europe/Moscow")
+
+
 def host_os_release() -> Path:
     path = Path("/etc/os-release")
     return path if path.is_file() else Path("/usr/lib/os-release")
@@ -1144,6 +1171,7 @@ def bootstrap(args):
             "temporary": str(temporary),
             "backup": str(backup),
         }
+        config.update(initial_time_zone())
         if managed:
             config["manager_http"] = True
         if wizard_default:

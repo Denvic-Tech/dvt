@@ -25,6 +25,7 @@ def register_user(
             email=email,
             hashed_password=hash_password(password),
             auth_provider="email",
+            time_zone_mode="instance",
             is_verified=is_verified,
             is_active=True,
             role=role,

@@ -18,6 +18,7 @@ from src.modules.project_transfer.infra.graph_cloner import (
     read_graph_snapshot,
 )
 from src.modules.user.infra.fastapi.dependencies import UserAccessOnly
+from src.schemas.http.event_time import event_payload
 from src.schemas.http.project import ProjectReadSchema, ProjectUpdateSchema
 
 router = APIRouter()
@@ -102,6 +103,6 @@ async def copy_project(
     )
 
     return ProjectReadSchema(
-        **new_project.model_dump(),
+        **event_payload(new_project),
         user_email=user_emails.get(project.user_id),
     )

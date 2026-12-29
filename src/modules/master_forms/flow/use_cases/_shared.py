@@ -137,8 +137,14 @@ def make_row(
 
 
 def project_values(schema: FormSchemaSnapshot, values: Mapping[str, Any]) -> dict[str, Any]:
+    # An instant field may inherit a blank value from an older version. Use the
+    # same default as preview/publish for Excel export and in-place key checks.
     return {
-        field.field_id: values.get(field.field_id, field.default_value)
+        field.field_id: (
+            validate_and_canonicalize_cell(field, values.get(field.field_id), apply_default=True)[0]
+            if field.is_instant and field.has_default
+            else values.get(field.field_id, field.default_value)
+        )
         for field in schema.fields
         if field.field_id in values or field.has_default
     }

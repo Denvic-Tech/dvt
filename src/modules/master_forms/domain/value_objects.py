@@ -12,6 +12,7 @@ class MasterFormActor:
     organization_id: str | None
     is_admin: bool = False
     has_global_access: bool = False
+    can_view_projects: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,13 @@ class FieldSpec:
     default_value: Any = None
     description: str | None = None
     type_params: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_instant(self) -> bool:
+        return (
+            self.kind == FieldKind.DATETIME
+            and self.type_params.get("time_semantics") == "instant_v1"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

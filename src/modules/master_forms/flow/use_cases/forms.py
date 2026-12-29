@@ -86,13 +86,17 @@ class ListMasterForms:
                 if active is not None
             }
         )
-        project_counts = await self._usage.count_reader_projects_for_forms(org_id, form_ids)
+        project_counts = (
+            await self._usage.count_reader_projects_for_forms(org_id, form_ids)
+            if actor.can_view_projects
+            else None
+        )
         return [
             MasterFormSummary(
                 form,
                 *versions.get(form.id, (None, None)),
                 row_counts.get(form.id, 0),
-                project_counts.get(form.id, 0),
+                project_counts.get(form.id, 0) if project_counts is not None else None,
             )
             for form in forms
         ]
@@ -118,6 +122,9 @@ class GetMasterForm:
         row_count = (
             0 if active is None else await self._rows.count_rows(form.id, active.version_number)
         )
+        if not actor.can_view_projects:
+            return MasterFormDetails(form, active, migrating, row_count, None, readers=None)
+
         readers = await self._usage.list_dependent_projects(form.organization_id, form.id)
         # Preserve the organization-wide total without revealing other users' private graphs.
         visible = tuple(
@@ -205,7 +212,14 @@ class CreateMasterForm:
                 published_at=now,
             )
         )
-        return MasterFormDetails(form, version, None, 0, 0)
+        return MasterFormDetails(
+            form,
+            version,
+            None,
+            0,
+            reader_project_count=0 if actor.can_view_projects else None,
+            readers=() if actor.can_view_projects else None,
+        )
 
 
 class UpdateMasterFormMeta:
@@ -243,6 +257,6 @@ class DeleteMasterForm:
         form = await get_form(self._forms, actor, form_id, for_update=True)
         usages = await self._usage.list_dependent_projects(form.organization_id, form.id)
         if usages:
-            raise MasterFormInUseError(form.id, usages)
+            raise MasterFormInUseError(form.id, usages if actor.can_view_projects else None)
         now = datetime.now(UTC)
         await self._forms.update(replace(form, deleted_at=now, updated_at=now))

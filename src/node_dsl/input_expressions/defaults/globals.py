@@ -1,12 +1,11 @@
+from collections.abc import Callable
+from datetime import UTC, datetime
 from uuid import uuid4
 
-from datetime import datetime, UTC
-from typing import Dict, Tuple, Callable
-
+from src.node_dsl.input_expressions.run_clock import business_time, planned_time
 from src.node_dsl.input_expressions.types import EnvironmentGlobalDefinition
 
-
-DEFAULT_ENVIRONMENT_GLOBALS: Dict[str, Tuple[Callable, EnvironmentGlobalDefinition]] = {
+DEFAULT_ENVIRONMENT_GLOBALS: dict[str, tuple[Callable, EnvironmentGlobalDefinition]] = {
     "len": (len, EnvironmentGlobalDefinition(
         name="len",
         expression="len",
@@ -16,6 +15,16 @@ DEFAULT_ENVIRONMENT_GLOBALS: Dict[str, Tuple[Callable, EnvironmentGlobalDefiniti
         name="uuid",
         expression="uuid",
         description="Generate UUID4 string",
+    )),
+    "planned_time": (planned_time, EnvironmentGlobalDefinition(
+        name="planned_time",
+        expression="planned_time",
+        description="Planned UTC instant across retries and child runs, or original queue time for manual runs",
+    )),
+    "business_time": (business_time, EnvironmentGlobalDefinition(
+        name="business_time",
+        expression="business_time",
+        description="Planned time in the supplied IANA zone, e.g. business_time('Europe/Berlin')",
     )),
     "now": (datetime.now, EnvironmentGlobalDefinition(
         name="now",

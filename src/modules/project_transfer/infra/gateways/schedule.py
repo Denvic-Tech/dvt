@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.clients.scheduler_client import SchedulerClient
+from src.modules.project.domain.calendar import schedule_edit_version
 from src.modules.project.infra.db_models import ProjectScheduleRecord
 from src.modules.project_transfer.domain.entities import ScheduleSnapshot
 from src.modules.project_transfer.domain.gateways import ScheduleGateway
@@ -20,6 +23,14 @@ class ProjectSchedulerGateway(ScheduleGateway):
     def __init__(self, session: AsyncSession, client: SchedulerClient) -> None:
         self._session = session
         self._client = client
+        self._versions: dict[str, int] = {}
+        self._forecasts: dict[tuple[str, str], tuple[datetime, ...]] = {}
+
+    def version_for(self, project_id: str | None) -> int | None:
+        return self._versions.get(project_id) if project_id else None
+
+    def expect_forecast(self, schedule: ScheduleSnapshot, instants: tuple[datetime, ...]) -> None:
+        self._forecasts[schedule.cron, schedule.time_zone] = instants
 
     async def read(self, project_id: str) -> ScheduleSnapshot | None:
         record = (
@@ -29,7 +40,9 @@ class ProjectSchedulerGateway(ScheduleGateway):
         ).scalars().first()
         if record is None:
             return None
+        self._versions[project_id] = schedule_edit_version(record.id, record.row_version)
         return ScheduleSnapshot(
+            time_zone=record.time_zone,
             cron=record.cron,
             mode=_enum_value(record.mode),
             force_exec=record.force_exec,
@@ -41,7 +54,12 @@ class ProjectSchedulerGateway(ScheduleGateway):
         )
 
     async def disable(self, project_id: str) -> None:
-        await self._client.unschedule_project(project_id)
+        version = self._versions.get(project_id)
+        if version is None:
+            raise ValueError("Exported schedule version is unavailable")
+        await self._client.patch_project_schedule_v2(
+            project_id, {"expected_row_version": version, "disabled": True}
+        )
 
     async def apply(
         self,
@@ -50,10 +68,20 @@ class ProjectSchedulerGateway(ScheduleGateway):
         *,
         enabled: bool,
         actor: TransferActor,
-        replace_existing: bool,  # noqa: ARG002 - the scheduler upserts; the flow decides on conflicts
+        replace_existing: bool,
     ) -> None:
-        await self._client.schedule_project(
+        preview = await self._client.preview_schedule({
+            "project_id": project_id, "cron": schedule.cron, "time_zone": schedule.time_zone,
+        })
+        expected = self._forecasts.get((schedule.cron, schedule.time_zone))
+        if expected is not None and tuple(i.planned_at for i in preview.next_runs) != expected:
+            raise ValueError("Forecast changed. Review and apply the schedule separately.")
+        version = self._versions.get(project_id)
+        await self._client.schedule_project_v2(
             {
+                "time_zone": schedule.time_zone,
+                "preview_token": preview.preview_token,
+                **({"expected_row_version": version} if version is not None and replace_existing else {}),
                 "project_id": project_id,
                 "cron": schedule.cron,
                 "mode": schedule.mode,

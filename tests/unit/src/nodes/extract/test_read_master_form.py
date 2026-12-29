@@ -322,3 +322,31 @@ def test_inherited_string_values_canonicalize_after_zero_copy_type_upgrade():
     assert df["Сумма"].tolist() == [12.5, 100.0]
     assert df["Дата"].dt.strftime("%Y-%m-%d").tolist() == ["2026-12-10", "2026-12-11"]
 
+
+
+def test_read_instant_retains_utc_dtype_with_or_without_rows():
+    from src.nodes.extract.read_master_form.reader import (
+        build_empty_dataframe,
+        build_typed_dataframe,
+    )
+
+    schema = FormSchemaSnapshot((
+        FieldSpec("t", "Timestamp", FieldKind.DATETIME, type_params={"time_semantics": "instant_v1"}),
+        FieldSpec("d", "Day", FieldKind.DATE),
+        FieldSpec("x", "Local", FieldKind.DATETIME),
+    ))
+    result = build_typed_dataframe(schema, [{
+        "t": "2026-01-05T00:30:00+03:00", "d": "2026-01-05", "x": "2026-01-05T00:30:00"
+    }])
+    node = _node(None)
+    node._read_spec = SimpleNamespace(schema=schema)
+    metadata = node.infer_metadata()["output"].columns
+    assert metadata[0].dtype_metadata.timezone == "UTC"
+    assert metadata[1].dtype_metadata is None
+    assert result.dtypes.equals(build_empty_dataframe(schema).dtypes)
+    assert str(result.Timestamp.dtype) == "datetime64[us, UTC]"
+    assert result.Timestamp[0] == pd.Timestamp("2026-01-04 21:30:00+00:00")
+    assert result.Day[0] == pd.Timestamp("2026-01-05")
+    assert result.Local[0] == pd.Timestamp("2026-01-05 00:30:00")
+    with pytest.raises(ValueError, match="Timestamp"):
+        build_typed_dataframe(schema, [{"t": "2026-01-05T00:30:00"}])

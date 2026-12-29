@@ -7,7 +7,10 @@ from services.gateway.deps.node_documentation import reset_node_documentation_re
 from services.gateway.routes.internal.ai_mcp import context, router
 from services.gateway.routes.internal.ai_mcp.errors import AIMCPHTTPError
 from services.gateway.routes.internal.ai_mcp.schemas import ToolCallSchema
-from src.modules.node_documentation.infra.repositories import node_documentation as repository_module
+
+from src.modules.node_documentation.infra.repositories import (
+    node_documentation as repository_module,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +23,7 @@ def _builtin_catalog(monkeypatch):
 
 async def _call(tool, **arguments):
     principal = SimpleNamespace(
-        user=SimpleNamespace(id="user-id"), token=SimpleNamespace(id="token-id"),
+        user=SimpleNamespace(role="user", id="user-id"), token=SimpleNamespace(id="token-id"),
     )
     response = await router.call_tool(
         tool, ToolCallSchema(arguments=arguments), AsyncMock(), principal, None, None,

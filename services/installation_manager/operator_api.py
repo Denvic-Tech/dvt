@@ -437,6 +437,9 @@ def operator_router(config, store, auth, snapshot, start, diagnostics, static_di
                         request_directory(control, key, intent)
                     if isinstance(payload, InstallRequest):
                         values = initial_settings()
+                        if config.get("initial_time_zone"):
+                            values["DVT_INITIAL_TIME_ZONE"] = config["initial_time_zone"]
+                            values["DVT_INITIAL_TIME_ZONE_SOURCE"] = config["initial_time_zone_source"]
                         if payload.public_urls:
                             values["DVT_PUBLIC_URL"] = ";".join(payload.public_urls)
                         if any(urlsplit(url).scheme == "https" for url in

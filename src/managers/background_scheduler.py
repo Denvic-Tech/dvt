@@ -1,14 +1,13 @@
 from datetime import timezone
 from typing import Any, Callable, ContextManager, Optional
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.events import EVENT_JOB_ERROR, JobExecutionEvent
-from apscheduler.triggers.cron import CronTrigger
 from apscheduler.job import Job
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 
-from src.logger import logger
 from src import exceptions as exc
-
+from src.logger import logger
 
 LockFactory = Callable[[], ContextManager[Any]]
 
@@ -46,7 +45,7 @@ class BackgroundSchedulerManager:
 
         job = self.scheduler.add_job(
             wrapped,
-            trigger=CronTrigger.from_crontab(cron),
+            trigger=CronTrigger.from_crontab(cron, timezone=self.scheduler.timezone),
             id=job_id,
             replace_existing=replace_existing,
             jitter=jitter,

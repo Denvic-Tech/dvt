@@ -12,6 +12,8 @@ from src.exception_registry.handlers import exception_handler
 
 
 class _RollbackExpiringIdentity:
+    role = "user"
+
     def __init__(self, identity: str) -> None:
         self._identity = identity
         self.expired = False

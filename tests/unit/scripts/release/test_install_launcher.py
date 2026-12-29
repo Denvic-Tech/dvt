@@ -118,7 +118,13 @@ elif args[0] == "run":
         if mount.endswith(",dst=/run/dvt-launch,readonly"):
             bootstrap_src = mount.split(",")[1].removeprefix("src=")
             container = [value.replace("/run/dvt-launch/", bootstrap_src + "/") for value in container]
-    result = subprocess.call([sys.executable, "-I", *container])
+    env = os.environ.copy()
+    for index, arg in enumerate(flags):
+        if arg == "--env":
+            key, _, value = flags[index + 1].partition("=")
+            if key in {"DVT_INITIAL_TIME_ZONE", "DVT_INITIAL_TIME_ZONE_SOURCE"}:
+                env[key] = value
+    result = subprocess.call([sys.executable, "-I", *container], env=env)
     if result == 0 and "--wizard-source" in container and os.environ.get("DVT_FIXTURE_INTERRUPT"):
         os.kill(os.getppid(), signal.SIGKILL)
     raise SystemExit(result)
@@ -507,6 +513,28 @@ output.write_bytes(reply.read_bytes())
         self.assertEqual(config["project"], "dvt-local")
         self.assertEqual(config["address"], "0.0.0.0")
         self.assertEqual(config["local_ui_image"], LOCAL_UI_PIN)
+
+    def test_time_zone_override_is_forwarded_only_on_first_install(self):
+        result = self.launch("--time-zone", "Asia/Tokyo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.data / ".bootstrap" / "host.json"
+        saved = json.loads(config.read_bytes())
+        self.assertEqual(saved["initial_time_zone"], "Asia/Tokyo")
+        self.assertEqual(saved["initial_time_zone_source"], "explicit")
+        result = self.launch("--time-zone", "Europe/Berlin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(config.read_bytes())["initial_time_zone"], "Asia/Tokyo")
+
+    def test_detected_time_zone_comes_from_the_host(self):
+        self.launcher = self.root / "installer.sh"
+        self.launcher.write_text(LAUNCHER.read_text().replace(
+            "realpath /etc/localtime", "echo /usr/share/zoneinfo/Europe/Moscow"
+        ))
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads((self.data / ".bootstrap" / "host.json").read_bytes())
+        self.assertEqual(config["initial_time_zone"], "Europe/Moscow")
+        self.assertEqual(config["initial_time_zone_source"], "host")
 
     def test_explicit_channel_pins_release_and_resume_checks_saved_version(self):
         result = self.launch("--channel", "rc", legacy_rc=False)

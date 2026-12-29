@@ -15,7 +15,7 @@ export function EmergencyRollback({ operation, disabled, run }) {
     <h2>{network ? 'Изменение доступа к DVT' : 'Настройка воркеров'}</h2>
     <p>Операция <code>{operation.id}</code></p>
     {operation.stage === 'confirming' ? <p>
-      Подтвердите доступ в DVT по основному адресу до {new Date(operation.deadline).toLocaleTimeString('ru-RU')}.
+      Подтвердите доступ в DVT по основному адресу до {new Date(operation.deadline).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'long' })}.
       Без подтверждения мастер вернёт прежние настройки.
     </p> : <p role="status">{operation.detail || 'Мастер применяет и проверяет настройки.'}</p>}
     {['confirming', 'recovery_required'].includes(operation.stage) && <>

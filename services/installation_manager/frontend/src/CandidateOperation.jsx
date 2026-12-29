@@ -141,7 +141,7 @@ const operationDisplay = {
   },
 }
 const stateLabels = { pending: 'В ожидании', active: 'Выполняется', done: 'Готово', failed: 'Ошибка' }
-const timeFormat = new Intl.DateTimeFormat('ru-RU', { timeStyle: 'medium' })
+const timeFormat = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'shortOffset' })
 const formatTime = (line) => line.at ? timeFormat.format(new Date(line.at)) : ''
 
 function useOperationFeed(id) {

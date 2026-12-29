@@ -395,7 +395,7 @@ Schedule tools require ADMIN/SUPERADMIN and access to the project through both t
 | `update_project_schedule(project_id, patch)` | Change supplied settings, preserving omitted values and enabled state. |
 | `set_project_schedule_enabled(project_id, enabled)` | Enable or disable an existing schedule without replacing its settings. |
 
-Cron uses five fields in **UTC**. Ask for the user's timezone when local-time intent is ambiguous.
+Use `preview_project_schedule(project_id, cron, time_zone)` for named zones. Save local cron with the same `time_zone` and `preview_token`. Supply `expected_row_version` for edits and a fresh token on enable. Re-read after conflict. Legacy cron uses five fields in **UTC**. Ask for the user's timezone when local-time intent is ambiguous.
 Settings follow Scheduler defaults: `force_exec=false`,
 `max_retries=0` (0–10), `retry_delay_seconds=60` (1–86400),
 `retry_backoff="fixed"` (or `"exponential"`), `retry_max_delay_seconds=3600` (1–86400).

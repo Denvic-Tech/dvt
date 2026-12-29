@@ -147,6 +147,7 @@ def _bundle(minimum="1.25.0"):
         id=uuid4(), pin=_PIN, signed=_SIGNED, index={"platform": "linux/amd64"},
         release=SimpleNamespace(
             channel="stable",
+            database_schema=SimpleNamespace(target_revision="0080"),
             compatibility=SimpleNamespace(minimum_preparer_version=minimum),
             platforms={"linux/amd64": SimpleNamespace(images={"installation_manager": image})},
         ),
@@ -179,7 +180,7 @@ def h_host(tmp_path, monkeypatch):
 
     def configuration(*_):
         events.append("configuration")
-        return None, {"DVT_FIXTURE": "1"}
+        return SimpleNamespace(revision="0079"), {"DVT_FIXTURE": "1"}
 
     def save_config(saved_store, _values):
         config_id = uuid4()
@@ -473,3 +474,14 @@ def test_wait_tolerates_the_hand_over_gap_and_a_replaced_journal(h_host, monkeyp
     offline_bundles._wait(h_host.config, operation.id)
     assert capsys.readouterr().err.splitlines() == ["Stage: installer", "Stage: prepared"]
     assert polls[-1] == 202
+
+
+def test_offline_installer_refuses_legacy_schedule_target_before_handoff(h_host):
+    bundle = _bundle()
+    bundle.release.database_schema.target_revision = "0078"
+    with pytest.raises(StagingError, match="0079"):
+        offline_bundles._update_through_installer(
+            _args(), h_host.config, None, bundle, h_host.info,
+        )
+    assert h_host.events == ["configuration"]
+    assert h_host.store.active() is None

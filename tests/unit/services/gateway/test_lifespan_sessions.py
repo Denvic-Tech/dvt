@@ -34,15 +34,24 @@ class _StopAfterExtensionSync(RuntimeError):
 
 
 @pytest.mark.asyncio
-async def test_lifespan_uses_shared_async_session_factory(monkeypatch) -> None:
+@pytest.mark.parametrize("seeded", [True, False])
+async def test_lifespan_uses_shared_async_session_factory(monkeypatch, seeded) -> None:
     sync_session = object()
-    app_settings_session = SimpleNamespace(commit=AsyncMock())
+    app_settings_session = SimpleNamespace(commit=AsyncMock(), scalar=AsyncMock(return_value=None))
     extension_session = object()
     sessions = iter((app_settings_session, extension_session))
     async_session_local = Mock(
         side_effect=lambda: _AsyncSessionContext(next(sessions))
     )
 
+    initialize_time_zone = AsyncMock(return_value=seeded)
+    invalidate_cache = AsyncMock()
+    monkeypatch.setattr(lifespan_module, "initialize_time_zone", initialize_time_zone)
+    monkeypatch.setattr(lifespan_module.app_settings_helpers, "invalidate_settings_cache", invalidate_cache)
+    monkeypatch.setattr(lifespan_module.MigrationContext, "read", Mock(return_value=None))
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE", "Europe/Moscow")
+    monkeypatch.setenv("DVT_INITIAL_TIME_ZONE_SOURCE", "host")
+    monkeypatch.setenv("TZ", "UTC")
     ensure_setting_value = AsyncMock()
     ensure_extension_deps_installed = AsyncMock()
     sync_installed_extensions = AsyncMock()
@@ -114,7 +123,11 @@ async def test_lifespan_uses_shared_async_session_factory(monkeypatch) -> None:
     ]
     assert async_session_local.call_count == 2
     assert ensure_setting_value.await_args.kwargs["session"] is app_settings_session
-    app_settings_session.commit.assert_awaited_once_with()
+    initialize_time_zone.assert_awaited_once_with(
+        app_settings_session, candidate="Europe/Moscow", source="host", server_zone="UTC", upgrading=False,
+    )
+    assert app_settings_session.commit.await_args_list == [call()] * (2 if seeded else 1)
+    assert invalidate_cache.await_args_list == ([call()] if seeded else [])
     ensure_extension_deps_installed.assert_awaited_once_with()
     extension_management_factory.assert_called_once_with(
         extension_session,

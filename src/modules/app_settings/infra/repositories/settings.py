@@ -61,7 +61,10 @@ class SQLAppSettingsRepository(AppSettingsRepository):
         now = datetime.now(UTC)
         row = (
             await self.session.execute(
-                sa.select(AppSettingValueRecord).where(AppSettingValueRecord.key == value.key)
+                sa.select(AppSettingValueRecord)
+                .where(AppSettingValueRecord.key == value.key)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalars().first()
 
@@ -154,3 +157,33 @@ class SQLAppSettingsRepository(AppSettingsRepository):
             )
             for row in rows
         ]
+
+
+async def insert_initial_time_zone(
+    session: AsyncSession, *, name: str, source: str
+) -> bool:
+    """Record the winning installation choice and its history atomically."""
+    if session.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+
+    key = "runtime.time_zone"
+    actor = f"setup:{source}"
+    now = datetime.now(UTC)
+    value = SettingValueCodec().dumps(name)
+    saved = await session.scalar(
+        insert(AppSettingValueRecord)
+        .values(key=key, version=1, value=value, updated_at=now, updated_by=actor)
+        .on_conflict_do_nothing(index_elements=["key"])
+        .returning(AppSettingValueRecord.id)
+    )
+    if saved is None:
+        return False
+    session.add(
+        AppSettingChangeRecord(
+            key=key, new_value=value, changed_at=now, changed_by=actor,
+            change_reason=f"Initial DVT time zone ({source})",
+        )
+    )
+    return True

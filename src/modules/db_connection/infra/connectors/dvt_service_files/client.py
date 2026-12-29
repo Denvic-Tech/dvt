@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from src.modules.file_storage.infra.db_models import DVTServiceFileObjectRecord
+from src.utils.event_clocks import event_time
 
 
 def _utcnow() -> datetime:
@@ -292,7 +293,7 @@ class DVTServiceFilesClient:
                 size=row.size,
                 content_type=row.content_type,
                 sha256=row.sha256,
-                updated_at=row.updated_at,
+                updated_at=event_time(row, "updated_at"),
             )
             for row in rows
         ]
@@ -330,7 +331,7 @@ class DVTServiceFilesClient:
                 size=row.size,
                 content_type=row.content_type,
                 sha256=row.sha256,
-                updated_at=row.updated_at,
+                updated_at=event_time(row, "updated_at"),
             )
 
     def stat(self, path: str | None = None, filename: str | None = None):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -13,7 +13,7 @@ from services.gateway.routes.impl import task as task_impl
 from src.clients.orchestrator_client import GrpcOrchestratorClient
 from src.crud import graph as graph_crud
 from src.infra.task import ExecutionGraph
-from src.models import LogRecord
+from src.models import ClockBatchRecord, LogRecord
 from src.modules.task_execution.domain.types import (
     TERMINAL_STATUSES,
     TaskExecutionStatus,
@@ -25,6 +25,7 @@ from src.modules.task_execution.infra.http_termination_detail import (
 )
 from src.modules.task_execution.infra.queries import get_accessible_task
 from src.pipeline.execution_mode import PipelineExecutionMode
+from src.schemas.http.event_time import event_time
 from src.schemas.http.project_variable import ProjectVariableBase
 from src.utils.access_control import get_access_scope
 
@@ -238,23 +239,53 @@ async def wait_task(
         await asyncio.sleep(min(0.5, max(0.0, deadline - asyncio.get_running_loop().time())))
 
 
-def _encode_log_cursor(created_at: datetime, log_id: str) -> str:
-    payload = json.dumps(
-        {"created_at": created_at.isoformat(), "id": log_id},
-        separators=(",", ":"),
-    ).encode()
-    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+def _encode_log_cursor(
+    created_at: datetime | None, log_id: str, generation: int | None = None
+) -> str:
+    payload = {"created_at": created_at.isoformat() if created_at else None, "id": log_id}
+    if generation is not None:
+        # v2 placed unknowns in ID order. v3 carries the unmodified raw
+        # reading and keeps that group in the historical (reading, ID) order.
+        version = 3 if created_at is not None and created_at.utcoffset() is None else 2
+        payload.update(version=version, generation=generation)
+    encoded = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
 
 
-def _decode_log_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+def _decode_log_cursor(cursor: str | None) -> tuple[datetime | None, str, int | None] | None:
     if not cursor:
         return None
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
-        return datetime.fromisoformat(payload["created_at"]), str(payload["id"])
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        version = payload.get("version", 1)
+        value = payload["created_at"]
+        if version == 1:
+            return datetime.fromisoformat(value), str(payload["id"]), None
+        if version not in (2, 3) or type(payload["generation"]) is not int:
+            raise ValueError("Unknown cursor")
+        instant = datetime.fromisoformat(value) if value is not None else None
+        if version == 3 and (instant is None or instant.utcoffset() is not None):
+            raise ValueError("Expected a raw reading")
+        if version == 2 and instant is not None and instant.utcoffset() is None:
+            raise ValueError("Missing offset")
+        return instant, str(payload["id"]), payload["generation"]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise AIMCPHTTPError(422, "GRAPH_VALIDATION_FAILED", "Invalid log cursor.") from exc
+
+
+async def _clock_generation(session) -> int:
+    # The per-batch resolved count commits with the corresponding historical clock edits.
+    return int(await session.scalar(
+        sa.select(sa.func.sum(ClockBatchRecord.counts["resolved"].as_integer()))
+        .where(ClockBatchRecord.scope["table"].as_string() == "logs")
+    ) or 0)
+
+
+def _restart_cursor() -> AIMCPHTTPError:
+    return AIMCPHTTPError(
+        409, "LOG_CURSOR_EXPIRED", "Historical log times changed. Restart without a cursor."
+    )
 
 
 async def get_task_logs(
@@ -278,63 +309,82 @@ async def get_task_logs(
     filters = [LogRecord.task_id == task_id]
     if level:
         filters.append(LogRecord.level == level.upper())
-    decoded_cursor = _decode_log_cursor(cursor)
-    if decoded_cursor is not None:
-        created_at, log_id = decoded_cursor
-        filters.append(
-            sa.or_(
-                LogRecord.created_at > created_at,
-                sa.and_(LogRecord.created_at == created_at, LogRecord.id > log_id),
+    decoded = _decode_log_cursor(cursor)
+    legacy = decoded is not None and decoded[2] is None
+    generation = None if legacy else await _clock_generation(session)
+    clock = LogRecord.created_at if legacy else LogRecord.created_at_utc
+    # For known instants the ID is the sole tie breaker, even if raw offsets differ.
+    raw_order = sa.case((clock.is_(None), LogRecord.created_at))
+    order = [clock.asc().nulls_last()]
+    if not legacy:
+        order.append(raw_order.asc())
+    if decoded is not None:
+        created_at, log_id, saved_generation = decoded
+        if saved_generation != generation:
+            raise _restart_cursor()
+        if created_at is None:
+            # Finish a v2 traversal which already entered the ID-only group.
+            order = []
+            filters.extend((clock.is_(None), LogRecord.id > log_id))
+        elif not legacy and created_at.utcoffset() is None:
+            filters.extend((
+                clock.is_(None),
+                sa.tuple_(LogRecord.created_at, LogRecord.id) > (created_at, log_id),
+            ))
+        else:
+            greater = sa.or_(
+                clock > created_at,
+                sa.and_(clock == created_at, LogRecord.id > log_id),
             )
-        )
+            filters.append(greater if legacy else sa.or_(greater, clock.is_(None)))
     if schema_only:
         # Do not even load log messages or tracebacks for a masked response.
-        statement = (
-            sa.select(
-                LogRecord.id, LogRecord.created_at, LogRecord.level,
-                LogRecord.module, LogRecord.function,
-            )
-            .where(*filters)
-            .order_by(LogRecord.created_at.asc(), LogRecord.id.asc())
-            .limit(limit + 1)
+        statement = sa.select(
+            LogRecord.id, LogRecord.created_at, LogRecord.created_at_utc,
+            LogRecord.level, LogRecord.module, LogRecord.function,
         )
-        entries = (await session.execute(statement)).all()
-        page = entries[:limit]
+    else:
+        statement = sa.select(LogRecord)
+    result = await session.execute(
+        statement.where(*filters)
+        .order_by(*order, LogRecord.id.asc())
+        .limit(limit + 1)
+    )
+    rows = result.all() if schema_only else result.scalars().all()
+    if not legacy and await _clock_generation(session) != generation:
+        raise _restart_cursor()
+    page = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        last = page[-1]
+        timestamp = last.created_at if legacy else last.created_at_utc
+        if not legacy and timestamp is not None and timestamp.utcoffset() is None:
+            timestamp = timestamp.replace(tzinfo=UTC)  # SQLite UTC shadow
+        if timestamp is None and order:
+            timestamp = last.created_at
+        next_cursor = _encode_log_cursor(timestamp, last.id, generation)
+    if schema_only:
         return {
             "task": _task_payload(task, schema_only=True),
             "items": [
                 {
-                    "created_at": row.created_at.isoformat(),
+                    "created_at": event_time(row, "created_at").isoformat(),
                     "level": row.level,
                     "module": row.module,
                     "function": row.function,
                 }
                 for row in page
             ],
-            "next_cursor": (
-                _encode_log_cursor(page[-1].created_at, page[-1].id)
-                if len(entries) > limit else None
-            ),
+            "next_cursor": next_cursor,
         }
-    rows = list(
-        (
-            await session.execute(
-                sa.select(LogRecord)
-                .where(*filters)
-                .order_by(LogRecord.created_at.asc(), LogRecord.id.asc())
-                .limit(limit + 1)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    has_more = len(rows) > limit
-    page = rows[:limit]
     return {
         "items": [
             {
                 "id": item.id,
-                "created_at": item.created_at.isoformat(),
+                "created_at": event_time(item, "created_at").isoformat(),
+                **({"unresolved_times": {"created_at": {
+                    "raw": item.created_at.isoformat(), "status": "unknown", "instant": None,
+                }}} if item.created_at_utc is None else {}),
                 "level": item.level,
                 "service_name": item.service_name,
                 "message": redact_log_message(item.message),
@@ -344,9 +394,7 @@ async def get_task_logs(
             }
             for item in page
         ],
-        "next_cursor": (
-            _encode_log_cursor(page[-1].created_at, page[-1].id) if page and has_more else None
-        ),
+        "next_cursor": next_cursor,
     }
 
 

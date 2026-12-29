@@ -51,6 +51,18 @@ REQUIRED_SERVICES = frozenset(
 )
 
 
+def preserves_schedule_contract(source: str, target: str) -> bool:
+    """A forward-only floor for the sequential four-digit DVT schema line.
+
+    Even a disabled non-UTC rule could be re-enabled as UTC by a previous
+    scheduler. Protect the whole installation without racing schedule writes
+    during release selection. Older nonsequential sources use signed edges.
+    """
+    if len(source) != 4 or not source.isdecimal() or int(source) < 79:
+        return True
+    return len(target) == 4 and target.isdecimal() and int(target) >= 79
+
+
 class StagingError(RuntimeError):
     def __init__(
         self, reason: FailureReason, problem: str, action: str, *, retryable: bool = False

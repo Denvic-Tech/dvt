@@ -11,6 +11,7 @@ from openpyxl import Workbook
 from services.gateway.routes.master_forms import router
 
 from src.db import get_async_session
+from src.enums import DVTDefaultRoles
 from src.models import OrganizationRecord
 from src.modules.master_forms.infra.repositories import SQLMasterFormRepository
 from src.modules.user.infra.db_models import UserRecord
@@ -20,16 +21,22 @@ INFER = "/master-forms/excel/infer"
 CREATE = "/master-forms/excel/create"
 
 
+@pytest.fixture(params=[DVTDefaultRoles.USER, DVTDefaultRoles.MASTER_FORMS_ONLY])
+def form_role(request):
+    return request.param
+
+
 @pytest.fixture
-async def client(async_test_db_session):
+async def client(async_test_db_session, form_role):
     session = async_test_db_session
     session.add(OrganizationRecord(id="org", name="Organization"))
     await session.flush()
-    user = SimpleNamespace(id="user", organization_id="org", role="user")
+    user = SimpleNamespace(id="user", organization_id="org", role=form_role.value)
     session.add(
         UserRecord(
             id=user.id,
             organization_id=user.organization_id,
+            role=user.role,
             auth_provider="email",
             email="excel@example.com",
             hashed_password="unused",
@@ -77,7 +84,7 @@ def upload():
     return {"file": ("sales.xlsx", buf.getvalue())}
 
 
-async def test_infer_preview_and_create_reviewed_columns(client, upload):
+async def test_infer_preview_and_create_reviewed_columns(client, upload, form_role):
     response = await client.post(INFER, files=upload)
     assert response.status_code == 200, response.text
     preview = response.json()
@@ -119,6 +126,12 @@ async def test_infer_preview_and_create_reviewed_columns(client, upload):
     )
     assert response.status_code == 201, response.text
     created = response.json()
+    if form_role is DVTDefaultRoles.MASTER_FORMS_ONLY:
+        assert "reader_project_count" not in created
+        assert "readers" not in created
+    else:
+        assert created["reader_project_count"] == 0
+        assert created["readers"] == []
     assert created["row_count"] == 12
     assert created["active_version"]["schema_snapshot"] == schema
     stored = await client.get(f"/master-forms/{created['form']['id']}/rows")

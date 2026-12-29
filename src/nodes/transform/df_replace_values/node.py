@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import ClassVar, Optional
 
 import dask.dataframe as dd
 
@@ -17,6 +17,7 @@ class DataFrameReplaceValues(ColumnRulesMixin, DFOutputBaseNode):
     ICON_KEY = "dataframe-replace-values"
     EMOJI = "🔃"
     CATEGORY = "Transform"
+    ADDITIONAL_SCHEMA: ClassVar[dict] = {"calendar_rules_version": 2}
 
     df: dd.DataFrame = InputField(
         agent_description=(

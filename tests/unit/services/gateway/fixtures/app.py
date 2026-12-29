@@ -18,10 +18,9 @@ from src.db.session import (
 from src.modules.user.infra.db_models import UserRecord as UserModel
 from src.modules.user.infra.fastapi.dependencies import (
     get_user_access_only,
+    get_user_any_auth,
     get_user_superadmin_access_only,
 )
-
-from .config import app_config, router_config
 
 
 class _AsyncSessionAdapter:
@@ -56,9 +55,13 @@ def _override_user_dependencies(app: FastAPI, user: UserModel) -> None:
     from services.gateway.routes.public.organization import crud as public_organization_crud
     from services.gateway.routes.public.project import task as public_project_task
 
+    # Simulate the role guaranteed by this specific authentication dependency.
+    superadmin = user.model_copy(update={"role": "superadmin"})
+    app.dependency_overrides[get_user_superadmin_access_only] = lambda: superadmin
+
     dependencies = [
-        get_user_superadmin_access_only,
         get_user_access_only,
+        get_user_any_auth,
         get_optional_user_any,
         organization_crud._get_user,
         public_organization_crud._get_user,
@@ -106,7 +109,7 @@ async def gateway_client(
     auth_app: FastAPI,
     test_user_email: str,
     test_user_password: str,
-) -> AsyncGenerator[AsyncClient, None]:
+) -> AsyncGenerator[AsyncClient]:
     # 1) Заставляем gateway-шлюз использовать именно наш AuthApp
     from services.gateway import auth_app as auth_app_module
     monkeypatch.setattr(auth_app_module, "create_auth_app", lambda: auth_app)
@@ -149,7 +152,7 @@ async def unauthenticated_gateway_client(
     monkeypatch,
     db_session: Session,
     auth_app: FastAPI,
-) -> AsyncGenerator[AsyncClient, None]:
+) -> AsyncGenerator[AsyncClient]:
     # 1) Заставляем gateway-шлюз использовать именно наш AuthApp
     from services.gateway import auth_app as auth_app_module
     monkeypatch.setattr(auth_app_module, "create_auth_app", lambda: auth_app)

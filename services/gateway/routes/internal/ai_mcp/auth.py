@@ -13,6 +13,7 @@ from src.modules.ai_mcp_access.domain import (
 from src.modules.ai_mcp_access.flow import AuthenticateMCPToken
 from src.modules.ai_mcp_access.infra import SQLAlchemyMCPTokenRepository
 from src.modules.user.infra.db_models import UserRecord
+from src.utils.permissions import ModulePermission, has_permission
 
 from .errors import AIMCPHTTPError
 
@@ -48,4 +49,6 @@ async def authenticate_mcp_token(session: AsyncSession, raw_token: str) -> MCPPr
     user = await session.get(UserRecord, token.user_id)
     if user is None or not user.is_verified or not user.is_active:
         raise AIMCPHTTPError(401, "AUTH_INVALID", "Invalid MCP token.")
+    if not has_permission(user, ModulePermission.MCP):
+        raise AIMCPHTTPError(403, "SCOPE_DENIED", "MCP access denied.")
     return MCPPrincipal(user=user, token=token)

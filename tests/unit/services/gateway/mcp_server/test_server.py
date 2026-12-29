@@ -36,6 +36,7 @@ REQUIRED_TOOLS = {
     "create_project",
     "list_project_schedules",
     "get_project_schedule",
+    "preview_project_schedule",
     "set_project_schedule",
     "update_project_schedule",
     "set_project_schedule_enabled",

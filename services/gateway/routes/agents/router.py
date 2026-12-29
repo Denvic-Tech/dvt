@@ -30,7 +30,9 @@ from src.modules.agent_connect.flow import (
 )
 from src.modules.agent_connect.infra import ValkeyAgentConnectCodeRepository
 from src.modules.ai_mcp_access.infra import SQLAlchemyMCPTokenRepository
-from src.modules.user.infra.fastapi.dependencies import UserAccessOnly
+from src.modules.user.infra.db_models import UserRecord
+from src.modules.user.infra.fastapi.permissions import require_permission
+from src.utils.permissions import ModulePermission
 
 import config
 
@@ -48,6 +50,7 @@ router = APIRouter(
     dependencies=[Depends(require_ai_mcp_enabled)],
 )
 
+MCPUser = Annotated[UserRecord, Depends(require_permission(ModulePermission.MCP))]
 RedisDepends = Annotated[Redis, Depends(get_redis_bytes)]
 
 _MARKDOWN = "text/markdown; charset=utf-8"
@@ -77,7 +80,7 @@ def _read(code: AgentConnectCode) -> ConnectLinkReadSchema:
 )
 async def create_connect_link(
     payload: ConnectLinkCreateSchema,
-    user: UserAccessOnly,
+    user: MCPUser,
     redis: RedisDepends,
 ) -> ConnectLinkCreatedSchema:
     """Create a one-time link that an AI agent exchanges for its own MCP token."""
@@ -104,7 +107,7 @@ async def create_connect_link(
 
 
 @router.get("/connect", response_model=ConnectLinkListSchema)
-async def list_connect_links(user: UserAccessOnly, redis: RedisDepends) -> ConnectLinkListSchema:
+async def list_connect_links(user: MCPUser, redis: RedisDepends) -> ConnectLinkListSchema:
     codes = await ListConnectCodes(_codes(redis)).execute(user_id=user.id)
     return ConnectLinkListSchema(items=[_read(code) for code in codes])
 
@@ -112,7 +115,7 @@ async def list_connect_links(user: UserAccessOnly, redis: RedisDepends) -> Conne
 @router.delete("/connect/{code_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_connect_link(
     code_id: str,
-    user: UserAccessOnly,
+    user: MCPUser,
     redis: RedisDepends,
     session: AsyncSessionDepends,
 ) -> Response:

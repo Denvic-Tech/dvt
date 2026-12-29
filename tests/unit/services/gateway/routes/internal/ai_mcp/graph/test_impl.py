@@ -43,7 +43,7 @@ def context(monkeypatch):
     project = SimpleNamespace(
         id="project", user_id="user", organization_id="org", variables={}, graph_revision=0
     )
-    principal = SimpleNamespace(user=SimpleNamespace(id="user"), token=SimpleNamespace(id="token"))
+    principal = SimpleNamespace(user=SimpleNamespace(role="user", id="user"), token=SimpleNamespace(id="token"))
     session = AsyncMock()
     monkeypatch.setattr(graph, "get_accessible_project", AsyncMock(return_value=project))
     monkeypatch.setattr(graph_crud, "get_graph_by", AsyncMock(return_value=([], [], [])))

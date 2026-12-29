@@ -1,5 +1,6 @@
 import asyncio
 import sys
+from datetime import UTC
 from typing import Optional, List, Dict, Any, Callable
 
 from loguru import logger as loguru_logger
@@ -59,6 +60,8 @@ class BatchedDBSink:
         record = message.record
         extra = record["extra"] or {}
 
+        timestamp = record["time"]
+        instant = timestamp.astimezone(UTC) if timestamp.utcoffset() is not None else None
         payload = {
             "level": record["level"].name,
             "service_name": self.service_name,
@@ -70,7 +73,8 @@ class BatchedDBSink:
             "line": record["line"],
             "user_id": extra.get("user_id"),
             "task_id": extra.get("task_id"),
-            "created_at": record["time"],
+            "created_at": instant.replace(tzinfo=None) if instant else timestamp,
+            "created_at_utc": instant,
         }
 
         if self._closed:
@@ -97,7 +101,11 @@ class BatchedDBSink:
 
         self._closed = True
         try:
-            await self.queue.put(_SENTINEL)
+            # Use the same scheduling path as the producer. A direct queue.put
+            # can overtake writes already submitted from the logging thread.
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self.queue.put(_SENTINEL), self.loop)
+            )
         except Exception:
             pass
 
@@ -137,8 +145,6 @@ class BatchedDBSink:
                 item = None
 
             if item is _SENTINEL:
-                if batch:
-                    await self._flush_batch(batch)
                 break
 
             if item is not None:
@@ -175,6 +181,7 @@ class BatchedDBSink:
                 user_id=b.get("user_id"),
                 task_id=b.get("task_id"),
                 created_at=b.get("created_at"),
+                created_at_utc=b.get("created_at_utc"),
             )
             for b in batch
         ]

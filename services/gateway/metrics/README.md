@@ -19,12 +19,12 @@
 - Gateway, scheduler and task-worker-pool resource metrics
 - Adoption metrics: projects created, active users, runs per active user, node type usage
 - Freshness and cache health metrics
+- Schedule occurrence counts by disposition over 24 hours, trigger lag, overdue jobs and retries, missing cursors, suspended rules and clock holds. An outage record can cover multiple slots.
 - Runtime `gateway_graph_operations_total`
 
 ## Currently unavailable from persisted sources
 
 - Full node stability metrics
-- Schedule reliability and missed runs
 - Worker heartbeat gap / stale workers
 - Reliable `graph_version` dimension
 - Exact node-level attribution for pipeline errors

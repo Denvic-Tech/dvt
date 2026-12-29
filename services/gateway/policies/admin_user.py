@@ -2,12 +2,18 @@ from services.gateway.exceptions.admin import user as admin_user_exc
 
 from src.modules.user.infra.db_models import UserRecord
 from src.schemas.http.admin.user import AdminUserUpdateSchema
+from src.utils.permissions import assignable_roles
 from src.utils.user_roles import normalize_user_role, user_has_admin_access
 
 
 def ensure_admin_access(user: UserRecord) -> None:
     if not user_has_admin_access(user):
         raise admin_user_exc.UserActionForbiddenHTTPError("Admin access required")
+
+
+def ensure_role_assignable(actor: UserRecord, role: object) -> None:
+    if role not in assignable_roles(actor.role):
+        raise admin_user_exc.UserActionForbiddenHTTPError("Cannot assign this role")
 
 
 def ensure_self_update_allowed(user: UserRecord, user_data: AdminUserUpdateSchema) -> None:

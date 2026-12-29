@@ -24,6 +24,7 @@ from src.modules.pipeline_cache import (
 )
 from src.modules.pipeline_cache.domain.dataframe_cache import DataFrameExecutionOrder
 from src.modules.pipeline_cache.domain.fingerprints import create_node_runtime_fingerprint
+from src.modules.task_execution.domain.types import TaskSource
 from src.node_dsl import IO, registry
 from src.node_dsl.base_node.df_output import DFOutputBaseNode
 from src.node_dsl.constants import (
@@ -40,6 +41,7 @@ from src.node_dsl.core.input_values import (
 )
 from src.node_dsl.exceptions import NodeExecutionCancelled, NodeValidationError
 from src.node_dsl.execution_settings import ExecutionSettings
+from src.node_dsl.input_expressions.run_clock import bind_run_clock
 from src.node_dsl.node_typing import contains_exact_io
 from src.node_dsl.types import (
     NodeOutput,
@@ -60,6 +62,7 @@ from .graph_utils import (
     select_runtime_inputs,
     topological_sort,
 )
+from .time_dependencies import clock_dependencies
 from .types import (
     OnTaskCancelledCallback,
     OnTaskErrorCallback,
@@ -126,6 +129,7 @@ class PipelineProcessor:
         self.task_id = task.task_id
         self.user_id = task.user_id
         self.pipeline = task.pipeline
+        self._clock_dependent = clock_dependencies(self.pipeline)
         self.target_nodes = task.target_nodes
         self.changed_node_ids = task.changed_node_ids or task.metadata_changed_node_ids or []
         self.metadata_changed_node_ids = self.changed_node_ids
@@ -207,6 +211,8 @@ class PipelineProcessor:
         return self._affected_metadata_nodes
 
     def _metadata_cache_allowed_for_node(self, node_id: str) -> bool:
+        if node_id in self._clock_dependent:
+            return False
         if not self._incremental_metadata_enabled():
             return True
         return node_id not in self._get_affected_metadata_nodes()
@@ -291,6 +297,7 @@ class PipelineProcessor:
             can_restore = all((
                 node_id not in affected_node_ids,
                 node_id not in fresh_paths,
+                node_id not in self._clock_dependent,
                 bool(node_data.store_enabled),
                 DFOutputBaseNode in node_class.__mro__,
                 not node_class.OUTPUT_NODE,
@@ -942,7 +949,10 @@ class PipelineProcessor:
                 metadata=resolved_metadata,
             )
 
-        if current_node_instance.CACHABLE and self.metadata_store is not None and resolved_metadata:
+        if (
+            current_node_instance.CACHABLE and self.metadata_store is not None
+            and resolved_metadata and node_id not in self._clock_dependent
+        ):
             await self.metadata_store.put(
                 key=meta_cache_key,
                 obj=MetadataCacheEntry.create(outputs=current_outputs, metadata=resolved_metadata),
@@ -983,6 +993,19 @@ class PipelineProcessor:
         return False, False, False, None
 
     async def process(self) -> ProcessResult:
+        # Legacy execution contexts without a source have no provable run clock.
+        # They can still run graphs that do not use the opt-in expressions.
+        source = getattr(self.task, "source", None)
+        if source in (TaskSource.SCHEDULER, TaskSource.NODE):
+            instant = getattr(self.task, "planned_at_utc", None)
+        elif source in (TaskSource.UI, TaskSource.API, TaskSource.MCP):
+            instant = self.task.queued_at
+        else:
+            instant = None
+        with bind_run_clock(instant):
+            return await self._process_with_shuffle()
+
+    async def _process_with_shuffle(self) -> ProcessResult:
         shuffle_method = self.task.project_settings.shuffle_method
         if shuffle_method is None:
             return await self._run_pipeline()

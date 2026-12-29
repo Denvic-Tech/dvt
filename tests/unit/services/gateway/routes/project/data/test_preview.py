@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pandas as pd
 import pyarrow as pa
@@ -11,6 +12,23 @@ from services.gateway.routes.project.data.preview import dataframe_preview_value
 from src.modules.kafka_consumption.domain.entities import RawMessage
 from src.modules.kafka_consumption.domain.value_objects import TopicPartition
 from src.modules.kafka_consumption.infra.dataframe import messages_to_dataframe
+
+
+def test_preview_retains_calendar_dates_and_submillisecond_instants():
+    frame = pd.DataFrame({
+        "day": pd.Series([date(2026, 1, 5), None], dtype=pd.ArrowDtype(pa.date32())),
+        "local": pd.to_datetime(["2026-01-05T00:30:00.123456", None]),
+        "instant": pd.Series(
+            [pd.Timestamp("2026-01-05T00:30:00.123456789+03:00"), None],
+            dtype=pd.ArrowDtype(pa.timestamp("ns", tz="Europe/Moscow")),
+        ),
+    })
+    original = frame.copy(deep=True)
+    assert dataframe_preview_values(frame) == [
+        ["2026-01-05T00:00:00.000", "2026-01-05T00:30:00.123456", "2026-01-04T21:30:00.123456789Z"],
+        [None, None, None],
+    ]
+    pd.testing.assert_frame_equal(frame, original)
 
 
 @pytest.mark.parametrize("empty", [False, True])

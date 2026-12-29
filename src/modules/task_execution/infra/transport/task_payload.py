@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from src.modules.task_execution.domain.types import TaskSource
 from src.pipeline.execution_mode import PipelineExecutionMode
@@ -61,6 +61,10 @@ class TaskInternal(TaskInternalBase):
     graph_revision: int | None = Field(
         None,
         description="Снимок ревизии вычислительной части графа",
+    )
+    planned_at_utc: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Immutable UTC calendar occurrence or inherited root run instant",
     )
     schedule_run_id: str | None = Field(None, description="ID scheduler run chain")
     schedule_attempt: int | None = Field(None, ge=1, description="Номер попытки")

@@ -1,14 +1,15 @@
 from typing import Optional
-from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.schemas.http.event_time import EventRead, EventTime
 
-class LogEntrySchema(BaseModel):
+
+class LogEntrySchema(EventRead):
     """
     Схема для передачи структурированной записи лога через WebSocket.
     """
-    created_at: datetime = Field(description="Время создания записи")
+    created_at: EventTime = Field(description="Время создания записи")
     level: str = Field(description="Уровень лога (INFO, DEBUG, etc.)")
     service_name: str = Field(description="Имя сервиса, сгенерировавшего лог")
     message: str = Field(description="Текст сообщения")

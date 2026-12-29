@@ -11,6 +11,7 @@ from .validation import _format_decimal, _parse_decimal, validate_and_canonicali
 
 _ALLOWED_PARAMS = {
     FieldKind.STRING: {"max_length"},
+    FieldKind.DATETIME: {"time_semantics"},
     FieldKind.INT: {"min_value", "max_value"},
     FieldKind.DECIMAL: {"scale", "min_value", "max_value"},
     FieldKind.CHOICE: {"options"},
@@ -55,6 +56,7 @@ def classify_schema_change(
         if (
             old_field.name != new_field.name
             or old_field.kind != new_field.kind
+            or old_field.is_instant != new_field.is_instant
             or old_field.nullable != new_field.nullable
         ):
             return SchemaChangeKind.NEW_VERSION
@@ -108,6 +110,8 @@ def _normalize_type_params(kind: FieldKind, name: str, raw: Mapping[str, Any]) -
         raise MasterFormSchemaInvalidError(f"Unknown type parameters for '{name}': {keys}")
 
     params = dict(raw)
+    if kind == FieldKind.DATETIME and params and params.get("time_semantics") != "instant_v1":
+        raise MasterFormSchemaInvalidError(f"Unknown time semantics for '{name}'")
     if kind == FieldKind.STRING:
         max_length = _optional_int(params, "max_length", name)
         if max_length is not None and max_length < 1:

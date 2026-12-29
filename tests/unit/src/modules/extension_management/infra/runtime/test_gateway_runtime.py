@@ -447,8 +447,8 @@ gateway_entrypoint = "backend.gateway:router"
     )
     assert not report.failures
     extension_app = report.apps["auth-extension"].app
-    extension_app.dependency_overrides[get_user_access_only] = lambda: SimpleNamespace(id="user-1")
-    extension_app.dependency_overrides[get_user_admin_access_only] = lambda: SimpleNamespace(id="admin-1")
+    extension_app.dependency_overrides[get_user_access_only] = lambda: SimpleNamespace(id="user-1", role="user")
+    extension_app.dependency_overrides[get_user_admin_access_only] = lambda: SimpleNamespace(id="admin-1", role="admin")
     runtime = ExtensionGatewayRuntime()
     runtime.swap(report.apps)
     client = _client(runtime)

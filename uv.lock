@@ -213,14 +213,14 @@ wheels = [
 
 [[package]]
 name = "apscheduler"
-version = "3.11.0"
+version = "3.11.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "tzlocal" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/00/6d6814ddc19be2df62c8c898c4df6b5b1914f3bd024b780028caa392d186/apscheduler-3.11.0.tar.gz", hash = "sha256:4c622d250b0955a65d5d0eb91c33e6d43fd879834bf541e0a18661ae60460133", size = 107347, upload-time = "2024-11-24T19:39:26.463Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/3d/963e2e1cbda552fe468cf4cf4012d2578b284329b97d1cd8689afdb13636/apscheduler-3.11.4.tar.gz", hash = "sha256:057fc1520780346156f980dfb74e67ac37a447f09ae0502d0acf814b2d157ed8", size = 118733, upload-time = "2026-12-21T01:47:27.456Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/ae/9a053dd9229c0fde6b1f1f33f609ccff1ee79ddda364c756a924c6d8563b/APScheduler-3.11.0-py3-none-any.whl", hash = "sha256:fc134ca32e50f5eadcc4938e3a4545ab19131435e851abb40b34d63d5141c6da", size = 64004, upload-time = "2024-11-24T19:39:24.442Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/94/9a4213c49d7a0af57f3e707d0f2bb0b9cb1b7f8bb466700ee835e1c88e75/apscheduler-3.11.4-py3-none-any.whl", hash = "sha256:3f2382b3159137bd690363b816a44e8055f0a71b9365abe092d5883f9e1c9ab9", size = 65534, upload-time = "2026-12-21T01:47:25.96Z" },
 ]
 
 [[package]]
@@ -835,6 +835,7 @@ application = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "tzdata" },
 ]
 asgi = [
     { name = "cryptography" },
@@ -844,6 +845,7 @@ asgi = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 backend = [
@@ -888,6 +890,7 @@ backend = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
 ]
@@ -967,6 +970,7 @@ dev = [
     { name = "starlette" },
     { name = "testcontainers" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
     { name = "uvicorn" },
@@ -1034,6 +1038,7 @@ gateway = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
     { name = "uvicorn" },
@@ -1047,6 +1052,7 @@ installation-manager = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 migrations = [
@@ -1109,6 +1115,7 @@ nodes = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
 ]
@@ -1162,6 +1169,7 @@ orchestrator = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
 ]
@@ -1208,6 +1216,7 @@ project-scheduler = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
     { name = "uvicorn" },
@@ -1225,6 +1234,7 @@ release-tools = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 storage = [
@@ -1294,6 +1304,7 @@ task-benchmarking = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
 ]
@@ -1355,6 +1366,7 @@ task-worker = [
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
 ]
@@ -1426,6 +1438,7 @@ tester = [
     { name = "starlette" },
     { name = "testcontainers" },
     { name = "tomli" },
+    { name = "tzdata" },
     { name = "unidecode" },
     { name = "usrak" },
     { name = "uvicorn" },
@@ -1443,6 +1456,7 @@ application = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
+    { name = "tzdata", specifier = "==2026.6" },
 ]
 asgi = [
     { name = "cryptography", specifier = "==50.0.1" },
@@ -1452,6 +1466,7 @@ asgi = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "uvicorn", specifier = "==0.58.0" },
 ]
 backend = [
@@ -1496,6 +1511,7 @@ backend = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
 ]
@@ -1508,7 +1524,7 @@ dev = [
     { name = "aiokafka", specifier = "==0.12.0" },
     { name = "aiosqlite", specifier = "==0.20.0" },
     { name = "alembic", specifier = "==1.16.1" },
-    { name = "apscheduler", specifier = "==3.11.0" },
+    { name = "apscheduler", specifier = "==3.11.4" },
     { name = "billiard", specifier = "==4.3.2" },
     { name = "blake3", specifier = "==1.0.5" },
     { name = "boto3", specifier = "==1.40.18" },
@@ -1575,6 +1591,7 @@ dev = [
     { name = "starlette", specifier = "==0.52.1" },
     { name = "testcontainers", specifier = "==4.15.0" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
     { name = "uvicorn", specifier = "==0.58.0" },
@@ -1589,7 +1606,7 @@ gateway = [
     { name = "aiokafka", specifier = "==0.12.0" },
     { name = "aiosqlite", specifier = "==0.20.0" },
     { name = "alembic", specifier = "==1.16.1" },
-    { name = "apscheduler", specifier = "==3.11.0" },
+    { name = "apscheduler", specifier = "==3.11.4" },
     { name = "billiard", specifier = "==4.3.2" },
     { name = "blake3", specifier = "==1.0.5" },
     { name = "boto3", specifier = "==1.40.18" },
@@ -1642,6 +1659,7 @@ gateway = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
     { name = "uvicorn", specifier = "==0.58.0" },
@@ -1655,6 +1673,7 @@ installation-manager = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "uvicorn", specifier = "==0.58.0" },
 ]
 migrations = [{ name = "alembic", specifier = "==1.16.1" }]
@@ -1715,6 +1734,7 @@ nodes = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
 ]
@@ -1768,6 +1788,7 @@ orchestrator = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
 ]
@@ -1776,7 +1797,7 @@ project-scheduler = [
     { name = "aiokafka", specifier = "==0.12.0" },
     { name = "aiosqlite", specifier = "==0.20.0" },
     { name = "alembic", specifier = "==1.16.1" },
-    { name = "apscheduler", specifier = "==3.11.0" },
+    { name = "apscheduler", specifier = "==3.11.4" },
     { name = "billiard", specifier = "==4.3.2" },
     { name = "blake3", specifier = "==1.0.5" },
     { name = "cachetools", specifier = "==6.1.0" },
@@ -1814,6 +1835,7 @@ project-scheduler = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
     { name = "uvicorn", specifier = "==0.58.0" },
@@ -1831,6 +1853,7 @@ release-tools = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "starlette", specifier = "==0.52.1" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "uvicorn", specifier = "==0.58.0" },
 ]
 storage = [
@@ -1900,6 +1923,7 @@ task-benchmarking = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
 ]
@@ -1961,6 +1985,7 @@ task-worker = [
     { name = "sqlmodel", specifier = "==0.0.24" },
     { name = "starlette", specifier = "==0.52.1" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
 ]
@@ -1973,7 +1998,7 @@ tester = [
     { name = "aiokafka", specifier = "==0.12.0" },
     { name = "aiosqlite", specifier = "==0.20.0" },
     { name = "alembic", specifier = "==1.16.1" },
-    { name = "apscheduler", specifier = "==3.11.0" },
+    { name = "apscheduler", specifier = "==3.11.4" },
     { name = "billiard", specifier = "==4.3.2" },
     { name = "blake3", specifier = "==1.0.5" },
     { name = "boto3", specifier = "==1.40.18" },
@@ -2032,6 +2057,7 @@ tester = [
     { name = "starlette", specifier = "==0.52.1" },
     { name = "testcontainers", specifier = "==4.15.0" },
     { name = "tomli", specifier = "==2.3.0" },
+    { name = "tzdata", specifier = "==2026.6" },
     { name = "unidecode", specifier = "==1.4.0" },
     { name = "usrak", specifier = "==0.5.0" },
     { name = "uvicorn", specifier = "==0.58.0" },

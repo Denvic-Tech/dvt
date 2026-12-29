@@ -62,7 +62,7 @@ class MasterFormSummary:
     active_version: MasterFormVersion | None
     migrating_version: MasterFormVersion | None
     row_count: int
-    reader_project_count: int
+    reader_project_count: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +71,19 @@ class MasterFormDetails:
     active_version: MasterFormVersion | None
     migrating_version: MasterFormVersion | None
     row_count: int
-    reader_project_count: int
-    readers: tuple[DependentProjectUsage, ...] = ()
+    reader_project_count: int | None
+    readers: tuple[DependentProjectUsage, ...] | None = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaPreview:
+    version_number: int
+    schema_rev: int
+    data_rev: int
+    row_count: int
+    invalid_row_count: int
+    duplicate_row_count: int
+    issues: tuple[RowValidationIssue, ...]
 
 
 @dataclass(frozen=True, slots=True)

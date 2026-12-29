@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import ClassVar, Optional
 
 import pandas as pd
 from dask import dataframe as dd
@@ -19,6 +19,7 @@ class AddTimeDeltaToDataFrame(ColumnRulesMixin, DFOutputBaseNode):
     ICON_KEY = "add-timedelta-to-dataframe"
     EMOJI = "⏳"
     CATEGORY = "Transform"
+    ADDITIONAL_SCHEMA: ClassVar[dict] = {"calendar_rules_version": 2}
 
     df: dd.DataFrame = InputField(
         agent_description=(

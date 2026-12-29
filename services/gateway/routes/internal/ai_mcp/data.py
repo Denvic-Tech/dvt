@@ -29,6 +29,7 @@ from src.modules.file_storage.domain.entities import StorageFileNode
 from src.modules.file_storage.domain.value_objects import StorageRelativePath
 from src.modules.user.infra.repositories import SQLAlchemyUserRepository
 from src.node_dsl.core.input_values import parse_node_input_value
+from src.schemas.http.event_time import event_time
 
 import config
 
@@ -107,7 +108,7 @@ async def list_connections(
                             "storage_list": True,
                             "storage_preview": True,
                         },
-                        "updated_at": project.updated_at.isoformat(),
+                        "updated_at": event_time(project, "updated_at").isoformat(),
                     }
                 )
     deduplicated = {item["id"]: item for item in items}
@@ -149,7 +150,7 @@ async def get_connection(*, session, principal: MCPPrincipal, connection_id: str
                 "storage_list": True,
                 "storage_preview": True,
             },
-            "updated_at": project.updated_at.isoformat(),
+            "updated_at": event_time(project, "updated_at").isoformat(),
         }
     return connection_public_payload(await get_accessible_connection(principal, connection_id))
 

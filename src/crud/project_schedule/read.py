@@ -27,7 +27,7 @@ def _build_project_schedules_stmt(
     disabled: bool | None = None,
     scheduled_by_user_id: str | None = None,
 ) -> sa.Select:
-    filters: list[sa.ColumnExpressionArgument[bool]] = []
+    filters: list[sa.ColumnExpressionArgument[bool]] = [ProjectRecord.is_deleted.is_(False)]
 
     if schedule_id is not None:
         filters.append(ProjectScheduleRecord.id == schedule_id)
@@ -60,6 +60,7 @@ async def get_project_schedules_by(
     organization_id: str | None = None,
     disabled: bool | None = None,
     scheduled_by_user_id: str | None = None,
+    for_update: bool = False,
 ) -> sa.ScalarResult[ProjectScheduleRecord]:
     stmt = _build_project_schedules_stmt(
         ProjectScheduleRecord,
@@ -70,6 +71,8 @@ async def get_project_schedules_by(
         disabled=disabled,
         scheduled_by_user_id=scheduled_by_user_id,
     )
+    if for_update:
+        stmt = stmt.with_for_update(of=ProjectScheduleRecord)
     return (await session.execute(stmt)).scalars()
 
 

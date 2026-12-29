@@ -13,6 +13,7 @@ from ...domain import (
     MasterFormRepository,
     MasterFormRow,
     MasterFormRowValidationError,
+    MasterFormSchemaInvalidError,
     MasterFormVersion,
     MasterFormVersionRepository,
     RowValidationIssue,
@@ -20,6 +21,7 @@ from ...domain import (
     SchemaSaveOutcome,
     VersionRestoreMode,
 )
+from ...domain.entities import SchemaPreview
 from ...domain.policies import classify_schema_change, validate_and_normalize_schema, validate_rows
 from ._shared import (
     assert_tag_available,
@@ -165,6 +167,35 @@ class SaveFormSchema:
         self._versions = version_repo
         self._rows = row_storage
 
+    async def preview(
+        self,
+        actor: MasterFormActor,
+        form_id: str,
+        schema: FormSchemaSnapshot,
+        *,
+        expected_schema_rev: int | None = None,
+        expected_version: int | None = None,
+    ) -> SchemaPreview:
+        form = await get_form(self._forms, actor, form_id)
+        active = await get_version(self._versions, form)
+        check_revision(expected_version, active.version_number, subject="form version")
+        check_revision(expected_schema_rev, active.schema_rev, subject="form schema")
+        schema = validate_and_normalize_schema(schema)
+        rows = await self._rows.list_rows(form.id, active.version_number)
+        _, issues = validate_rows(
+            schema, [(row.row_id, row.values_by_field_id) for row in rows], apply_defaults=True
+        )
+        # Report total affected rows, keeping the sample bounded on large imports.
+        return SchemaPreview(
+            version_number=active.version_number,
+            schema_rev=active.schema_rev,
+            data_rev=active.data_rev,
+            row_count=len(rows),
+            invalid_row_count=len({issue.row_index for issue in issues}),
+            duplicate_row_count=sum(issue.code == "DUPLICATE_UNIQUE_KEY" for issue in issues),
+            issues=tuple(issues[:20]),
+        )
+
     async def execute(
         self,
         actor: MasterFormActor,
@@ -172,6 +203,8 @@ class SaveFormSchema:
         schema: FormSchemaSnapshot,
         version_tag: str | None = None,
         expected_schema_rev: int | None = None,
+        expected_version: int | None = None,
+        expected_data_rev: int | None = None,
     ) -> SchemaSaveOutcome:
         form = await get_form(self._forms, actor, form_id, for_update=True)
         if await self._versions.get_migrating(form.id, for_update=True) is not None:
@@ -181,6 +214,16 @@ class SaveFormSchema:
         active = await get_version(self._versions, form, for_update=True)
         check_revision(expected_schema_rev, active.schema_rev, subject="form schema")
         schema = validate_and_normalize_schema(schema)
+        previous_instants = {f.field_id for f in active.schema_snapshot.fields if f.is_instant}
+        new_instants = {f.field_id for f in schema.fields if f.is_instant}
+        if previous_instants != new_instants and None in (
+            expected_schema_rev, expected_version, expected_data_rev
+        ):
+            raise MasterFormSchemaInvalidError(
+                "Preview the schema and submit its version, schema and data revisions"
+            )
+        check_revision(expected_version, active.version_number, subject="form version")
+        check_revision(expected_data_rev, active.data_rev, subject="form data")
         change_kind = classify_schema_change(active.schema_snapshot, schema)
         tag = normalize_tag(version_tag)
         await assert_tag_available(

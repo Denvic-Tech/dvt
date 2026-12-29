@@ -15,11 +15,31 @@ def _preview_value(value):
     return value
 
 
+def _preview_timestamp(value) -> str | None:
+    if pd.isna(value):
+        return None
+    stamp = pd.Timestamp(value)
+    if stamp.tz is not None:
+        stamp = stamp.tz_convert("UTC")
+    # Preserve the established .000Z shape for exact milliseconds, and retain
+    # extra digits when two rows differ only below the millisecond boundary.
+    scale = "milliseconds"
+    if stamp.nanosecond:
+        scale = "nanoseconds"
+    elif stamp.microsecond % 1000:
+        scale = "microseconds"
+    return stamp.isoformat(timespec=scale).replace("+00:00", "Z")
+
+
 def dataframe_preview_values(frame: pd.DataFrame) -> list[list]:
     preview = frame.copy(deep=False)
     for index, dtype in enumerate(frame.dtypes):
         arrow = dtype.pyarrow_dtype if isinstance(dtype, pd.ArrowDtype) else None
-        if arrow is not None and (
+        if pd.api.types.is_datetime64_any_dtype(dtype) and (
+            arrow is None or pa.types.is_timestamp(arrow)
+        ):
+            preview.isetitem(index, frame.iloc[:, index].map(_preview_timestamp))
+        elif arrow is not None and (
             pa.types.is_binary(arrow)
             or pa.types.is_large_binary(arrow)
             or pa.types.is_fixed_size_binary(arrow)

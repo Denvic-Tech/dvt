@@ -100,3 +100,9 @@ Old ports and migration bookkeeping are retained for rollback. Repeated upgrades
 never overwrite configured contracts. Downgrade restores the original record when
 the contract is unchanged; edited contracts remain stored, while the previous
 application uses the retained old ports.
+
+## Date and time options
+
+Enable `params.report_nat` on a column rule to log the total NaT count and row count per evaluated partition, including existing missing values. Repeated evaluations can emit repeated counts. This option does not force computation or change values. It defaults to false.
+
+Arrow column rules handle gaps and folds like pandas columns. Date-only readings represent local midnight.
