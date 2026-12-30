@@ -21,6 +21,7 @@ from src.modules.extension_management.infra.runtime.connection_types import (
 from src.modules.extension_management.infra.runtime.registry import pending_one_c_provider
 from src.modules.user.infra.repositories import SQLAlchemyUserRepository
 from src.node_dsl.connection_types import OneCConnectionRecord
+from src.utils.event_clocks import event_time
 
 import config
 
@@ -35,9 +36,12 @@ def ensure_current_revision(
     """A connection was authorized at resolution. An edit invalidates that decision."""
     model = DVTStoredConnectionRecord
     with engine.connect() as db:
-        updated = db.scalar(
-            select(model.updated_at).where(model.id == connection_id, model.deleted_at.is_(None))
-        )
+        row = db.execute(
+            select(model.updated_at, model.updated_at_utc).where(
+                model.id == connection_id, model.deleted_at.is_(None)
+            )
+        ).one_or_none()
+    updated = event_time(row, "updated_at") if row is not None else None
     if updated is None or updated.isoformat() != revision:
         raise OneCRevisionError("The 1C connection changed. Refresh its metadata.")
     try:
