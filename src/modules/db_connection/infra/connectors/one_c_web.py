@@ -1,4 +1,4 @@
-"""Bounded readiness probe for a trusted 1C Extractor Web publication."""
+"""Bounded readiness probe for a 1C Extractor Web publication."""
 
 import asyncio
 import base64
@@ -14,7 +14,7 @@ from db_connection.domain.entities import ConnectionCheckResult, ValidatedConnec
 
 from src.modules.extension_management.domain.value_objects import ONE_C_WEB
 
-from .one_c import require_one_c_available, require_trusted_publication
+from .one_c import require_one_c_available
 
 _LIMIT = 1024 * 1024
 
@@ -52,7 +52,6 @@ class OneCWebConnector(Connector):
     async def check(self, connection: ValidatedConnection) -> ConnectionCheckResult:
         require_one_c_available(ONE_C_WEB)
         url = connection.properties.url
-        require_trusted_publication(url, ONE_C_WEB)
         try:
             async with (
                 asyncio.timeout(30),

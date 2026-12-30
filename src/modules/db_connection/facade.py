@@ -42,7 +42,6 @@ from .infra.connectors.one_c import (
     OneCWebProperties,
     one_c_properties_model,
     require_one_c_available,
-    require_trusted_publication,
 )
 from .infra.connectors.one_c_web import OneCWebConnector
 from .infra.connectors.smbprotocol import SMBProtocolConnector
@@ -119,7 +118,6 @@ def _validate_one_c_settings(connection_type, properties, secrets) -> str:
         OneCSecrets.model_validate(secrets)
     except ValueError:
         raise ValidationFailedError("Provide a valid 1C URL, login and password.") from None
-    require_trusted_publication(url, connection_type)
     return url
 
 

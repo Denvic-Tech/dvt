@@ -14,7 +14,6 @@ from src.modules.db_connection.infra.connectors.one_c import (
     OneCSecrets,
     one_c_properties_model,
     require_one_c_available,
-    require_trusted_publication,
 )
 from src.modules.extension_management.infra.runtime.connection_types import (
     refresh_pending_connection_types,
@@ -82,7 +81,6 @@ async def resolve_one_c_connection(
         OneCSecrets.model_validate(record.secrets)
         if url != record.properties["url"]:
             raise ValueError
-        require_trusted_publication(url, record.type)
     except ValidationFailedError as exc:
         raise ValueError(exc.message) from None
     except ValueError:
