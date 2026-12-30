@@ -22,7 +22,7 @@ The `connection` output carries a server-side `OneCConnectionRecord` on
 
 DVT checks the executing user's access in both modes. Resolving the connection bypasses
 result caching. The enabled, ready connector must declare the selected type.
-The administrator must trust the publication in Gateway and each Task Worker.
+Gateway and Task Workers need network access to the publication. Prefer HTTPS.
 
 ## Examples
 
@@ -40,5 +40,4 @@ OData metadata or calls `service/readiness` for Web. Neither check starts an exp
 ## Common errors
 
 If lookup fails, check the ID and the executing user's permissions. Enable the compatible
-extension if the type is unavailable. For an untrusted address, ask the administrator to
-check `DVT_ONE_C_TRUSTED_PUBLICATIONS`. Re-enter both credentials when changing the URL or login.
+extension if the type is unavailable. Re-enter both credentials when changing the URL or login.

@@ -4049,6 +4049,18 @@
 ### 2026-12-18 15:57:32
 - Added scripts/.pre_commit/run_unit_tests.py and updated the pre-push unit-tests hook to temporarily skip host pytest runs on Windows while keeping Linux pre-push unit tests intact.
 
+### 2026-12-22 18:27:50
+- Removed the environment allowlist for 1C OData and Web publication URLs from catalog validation, gateway probes, runtime resolution and Compose. Updated documentation and verified internal URLs with credential and revision checks.
+
+### 2026-12-23 16:35:47
+- Обновлено ТЗ 1C Connector до редакции 1.2. Уточнены смена подключения, выбор и создание проекта, SQL-приёмник, личные соответствия и проверки перед выполнением.
+
+### 2026-12-23 16:53:53
+- В API расширений добавлена серверная функция resolve_sql_connection для Gateway и Task Worker с проверкой прав и целостности записи. В repr SQL-подключения оставлен только ID. Проверены 51 тест и Ruff.
+
+### 2026-12-28 17:08:57
+- Уточнено ТЗ 1C Connector для частичного поиска проектов Web, подтверждения риска дубликата и повторной проверки перед созданием.
+
 ### 2026-12-21 01:12:07
 - Added eight superadmin MCP tools for extension discovery, marketplace installs and updates, chunked .dvtx preview and installation, enablement and removal with optional data erasure. Documented the workflow and tested scope checks, audit redaction and package lifecycle.
 

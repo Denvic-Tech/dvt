@@ -13,8 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.modules.extension_management.domain.value_objects import ONE_C_ODATA, ONE_C_WEB
 from src.modules.extension_management.infra.runtime.registry import one_c_available
 
-import config
-
 _ODATA_PATH = "/odata/standard.odata"
 _WEB_PATH = "/hs/extractor-projects/v1"
 _MAX_BYTES = 64 * 1024**2
@@ -57,16 +55,6 @@ def publication_url(value: str, connection_type: str = ONE_C_ODATA) -> str:
 def require_one_c_available(connection_type: str = ONE_C_ODATA) -> None:
     if not one_c_available(connection_type):
         raise ValidationFailedError("Enable support for this 1C connection type in DVT.")
-
-
-def require_trusted_publication(url: str, connection_type: str = ONE_C_ODATA) -> None:
-    for entry in config.ONE_C.TRUSTED_PUBLICATIONS:
-        try:
-            if publication_url(entry, connection_type) == url:
-                return
-        except ValueError:
-            continue
-    raise ValidationFailedError("The 1C publication is not trusted by this DVT installation.")
 
 
 class OneCPublicationInput(BaseModel):
@@ -160,7 +148,6 @@ class OneCODataConnector(Connector):
     async def check(self, connection: ValidatedConnection) -> ConnectionCheckResult:
         require_one_c_available()
         url = connection.properties.url
-        require_trusted_publication(url)
         auth = httpx.BasicAuth(connection.secrets.login, connection.secrets.password)
         try:
             async with (

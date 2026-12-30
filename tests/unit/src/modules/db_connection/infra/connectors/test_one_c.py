@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from cryptography.fernet import Fernet
-from db_connection import ConnectionDraft, ValidationFailedError
+from db_connection import ConnectionDraft
 from db_connection.application.validation import ValidationService
 from db_connection.runtime import FernetEncryptionProvider
 from dvt_extension_api.v1.gateway import resolve_one_c_connection
@@ -27,8 +27,6 @@ from src.modules.project_transfer.domain.value_objects import TransferActor
 from src.modules.project_transfer.infra.gateways.connections import ConnectionServiceGateway
 from src.node_dsl.runtime.integrations import one_c
 
-import config
-
 ROOT = "https://example.test/erp"
 URL = ROOT + "/odata/standard.odata"
 SECRETS = {"login": "test-reader", "password": "test-password"}
@@ -46,7 +44,6 @@ Namespace="StandardODATA"/></DataServices></Edmx>"""
 
 @pytest.fixture
 def provider(monkeypatch):
-    monkeypatch.setattr(config.ONE_C, "TRUSTED_PUBLICATIONS", (ROOT, ROOT + "-other"))
     monkeypatch.setattr(registry, "_EXTENSIONS", {})
     manifest = registry.RegisteredExtension(
         name=ONE_C_EXTENSION,
@@ -177,13 +174,16 @@ async def test_catalog_runtime_and_authorized_resolution(
         assert not await transfer.exists(cid, actor=owner, expected_type="s3")
         assert "test-password" not in repr(await transfer.describe(cid, actor=owner, ref="c1"))
 
-        override = {"properties": {"url": ROOT + "-other"}}
+        other_root = "http://erp.internal:8080/other"
+        override = {"properties": {"url": other_root}}
         assert (await client.patch(path, json=override)).status_code == 422
         assert (await client.post(path + "/check", json=override)).status_code == 422
         assert (await client.patch(path, json={"secrets": {"login": "new"}})).status_code == 422
         updated = await client.patch(path, json={**override, "secrets": SECRETS})
         assert updated.is_success, updated.text
-        assert updated.json()["properties"]["url"] == url.replace(ROOT, ROOT + "-other")
+        assert updated.json()["properties"]["url"] == url.replace(ROOT, other_root)
+        changed = await resolve_one_c_connection(cid, user=actor)
+        assert changed.properties["url"] == url.replace(ROOT, other_root)
         assert (await client.get(path)).json()["properties"] == updated.json()["properties"]
         with pytest.raises(ValueError, match="changed"):
             await resolve_one_c_connection(
@@ -263,10 +263,6 @@ async def test_web_probe_only_calls_readiness(provider, monkeypatch, variant):
     assert request.method == "POST" and request.content == b"{}"
     assert str(request.url) == url + "/service/readiness"
     assert request.headers["Authorization"].startswith("Basic ")
-    monkeypatch.setattr(config.ONE_C, "TRUSTED_PUBLICATIONS", (ROOT + "-other",))
-    with pytest.raises(ValidationFailedError, match="not trusted"):
-        await OneCWebConnector().check(connection)
-    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
@@ -304,10 +300,6 @@ async def test_metadata_probe(provider, monkeypatch, status, body, ok):
     assert "secret-response" not in repr(result)
     assert [str(req.url) for req in requests] == [URL + "/$metadata"]
     assert requests[0].headers["Authorization"].startswith("Basic ")
-    monkeypatch.setattr(config.ONE_C, "TRUSTED_PUBLICATIONS", (ROOT + "-other",))
-    with pytest.raises(ValidationFailedError, match="not trusted"):
-        await OneCODataConnector().check(connection)
-    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
