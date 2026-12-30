@@ -71,6 +71,9 @@ class ConnectionRecordWrapper:
 class SqlConnectionRecord(ConnectionRecordWrapper):
     EXPECTED_KINDS = frozenset({"sql"})
 
+    def __repr__(self) -> str:
+        return f"SqlConnectionRecord(id={self.id!r})"
+
 
 @dataclass(frozen=True, slots=True)
 class FileConnectionRecord(ConnectionRecordWrapper):

@@ -109,11 +109,10 @@ Each type is inactive unless explicitly listed. Activation also requires success
 an enabled installation and ready dependencies. Disabling the extension preserves
 stored records. DVT owns the schemas, permission checks, encryption and catalog routes.
 
-Configure the same comma-separated list of exact publication roots on Gateway and
-every Task Worker, for example `DVT_ONE_C_TRUSTED_PUBLICATIONS=https://erp.example/erp`.
-The list defaults to empty. DVT accepts the publication root or the full path ending
-in `/odata/standard.odata` for OData or `/hs/extractor-projects/v1` for Web. Use HTTPS
-with a trusted certificate. Only use an explicit HTTP entry for an isolated test publication.
+Set the publication URL in the connection catalog. Gateway and Task Workers need
+network access to it. DVT accepts the root or the full service path ending in
+`/odata/standard.odata` for OData or `/hs/extractor-projects/v1` for Web.
+Prefer HTTPS with a trusted certificate. HTTP sends credentials without transport encryption.
 Catalog checks use Basic authentication and disable redirects. The OData check requests
 `$metadata` with a 64 MiB limit and a 120 second timeout. The Web check posts to
 `service/readiness` with a 1 MiB limit and a 30 second timeout. It does not start an export.
@@ -146,9 +145,30 @@ fetching another password. An edit or deletion raises `OneCRevisionError` (a sub
 of `ValueError` from `dvt_extension_api.v1.gateway`). The caller must stop the read.
 
 The resolver rejects a stale revision, a missing or inaccessible record, an unavailable
-extension and an untrusted publication. A record with the wrong kind or type raises
+extension or invalid connection settings. A record with the wrong kind or type raises
 `TypeError`. Map failures to safe extension responses. Never take the actor, publication
 address or credentials from the graph or the editor request.
+
+## Resolving a saved SQL connection
+
+Store the catalog ID in an `IO.DB_CONNECTION_ID` input. Resolve it on the server at the
+point of use with exactly one authenticated identity.
+
+```python
+from dvt_extension_api.v1.db_read import resolve_sql_connection
+
+# In a Gateway handler, user comes from CurrentUserDep.
+connection = await resolve_sql_connection(connection_id, user=user)
+
+# In a Task Worker node, use the actual execution identity, including scheduled runs.
+connection = await resolve_sql_connection(self.connection_id, user_id=self.user_id)
+```
+
+The resolver checks catalog permissions and validates the SQL settings. It raises
+`ValueError` on missing, inaccessible, non-SQL or damaged records. It does not open the
+target database or verify SELECT privileges. The returned `SqlConnectionRecord` contains
+credentials. Never serialize it, log it or store it in the graph. Use only the server's
+authenticated actor or execution user ID. Never accept either from editor input.
 
 ## SQL reads using DB Read V3
 
