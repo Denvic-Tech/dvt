@@ -16,7 +16,7 @@ from src.db.session import (
     get_session as gateway_get_session,
 )
 from src.modules.user.infra.db_models import UserRecord as UserModel
-from src.modules.user.infra.fastapi.dependencies import get_user_access_only
+from src.modules.user.infra.fastapi.dependencies import get_user_access_only, get_user_any_auth
 
 class _AsyncSessionAdapter:
     def __init__(self, session: Session):
@@ -176,6 +176,7 @@ async def gateway_app(
         app.dependency_overrides.pop(gateway_get_async_session, None)
         app.dependency_overrides.pop(get_redis_bytes, None)
         app.dependency_overrides.pop(get_user_access_only, None)
+        app.dependency_overrides.pop(get_user_any_auth, None)
         app.dependency_overrides.pop(get_optional_user_any, None)
         for route in app.router.routes:
             if isinstance(route, Mount) and hasattr(route, "app"):
@@ -208,12 +209,14 @@ async def gateway_client(
     gateway_app.dependency_overrides[get_user_access_only] = (
         lambda: gateway_fixture_context.user
     )
+    gateway_app.dependency_overrides[get_user_any_auth] = lambda: gateway_fixture_context.user
     gateway_app.dependency_overrides[get_optional_user_any] = lambda: gateway_fixture_context.user
     gateway_app.dependency_overrides[project_schedule._get_user] = lambda: gateway_fixture_context.user
 
     yield gateway_http_client
 
     gateway_app.dependency_overrides.pop(get_user_access_only, None)
+    gateway_app.dependency_overrides.pop(get_user_any_auth, None)
     gateway_app.dependency_overrides.pop(get_optional_user_any, None)
     gateway_app.dependency_overrides.pop(project_schedule._get_user, None)
     gateway_fixture_context.user = None
@@ -229,6 +232,7 @@ async def unauthenticated_gateway_client(
 ) -> AsyncGenerator[AsyncClient, None]:
     gateway_fixture_context.db_session = db_session
     gateway_app.dependency_overrides.pop(get_user_access_only, None)
+    gateway_app.dependency_overrides.pop(get_user_any_auth, None)
     gateway_app.dependency_overrides.pop(get_optional_user_any, None)
 
     yield gateway_http_client
