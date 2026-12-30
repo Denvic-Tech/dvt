@@ -823,7 +823,7 @@ wheels = [
 
 [[package]]
 name = "dvt"
-version = "1.25.0"
+version = "1.26.0rc1"
 source = { virtual = "." }
 
 [package.dev-dependencies]
