@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -48,15 +48,24 @@ def catalog(monkeypatch):
         definitions.build(cls)
 
 
-def test_revision_check_detects_edits_and_deletion(monkeypatch, catalog):
+@pytest.mark.parametrize(
+    ("kind", "utc_time"),
+    [
+        ("one_c_odata", None),
+        ("one_c_web", datetime(2026, 1, 1, 12, 0, 0, 446860, tzinfo=UTC)),
+        ("one_c_odata", datetime(2026, 1, 1, 9, 0, 0, 446860, tzinfo=UTC)),
+    ],
+)
+def test_revision_check_detects_edits_and_deletion(monkeypatch, catalog, kind, utc_time):
     extensions.add(
         extensions.RegisteredExtension(
             name=ONE_C_EXTENSION,
             version="1",
             connection_types_ready=True,
-            backend={"connection_types": ["one_c_odata"]},
+            backend={"connection_types": [kind]},
         )
     )
+    raw_time = datetime(2026, 1, 1, 12, 0, 0, 446860)
     table = DVTStoredConnectionRecord.__table__
     db = sa.create_engine("sqlite://")
     monkeypatch.setattr(one_c, "engine", db)
@@ -69,26 +78,30 @@ def test_revision_check_detects_edits_and_deletion(monkeypatch, catalog):
                 user_id="user",
                 organization_id="org",
                 kind="one_c",
-                type="one_c_odata",
+                type=kind,
                 properties_json={},
                 labels_json={},
                 metadata_json={},
                 extra_json={},
                 secrets_ciphertext="opaque",
                 created_at=datetime(2026, 1, 1),
-                updated_at=datetime(2026, 1, 1),
+                updated_at=raw_time,
+                updated_at_utc=utc_time,
             )
         )
-    revision = "2026-01-01T00:00:00"
-    one_c.ensure_current_revision("revision-test", revision)
+    current = utc_time or raw_time
+    one_c.ensure_current_revision("revision-test", current.isoformat(), kind)
+    changed = current + timedelta(microseconds=1)
+    field = table.c.updated_at_utc if utc_time else table.c.updated_at
     with db.begin() as conn:
-        conn.execute(table.update().values(updated_at=datetime(2026, 1, 2)))
+        conn.execute(table.update().values({field: changed}))
     with pytest.raises(OneCRevisionError):
-        one_c.ensure_current_revision("revision-test", revision)
+        one_c.ensure_current_revision("revision-test", current.isoformat(), kind)
+    one_c.ensure_current_revision("revision-test", changed.isoformat(), kind)
     with db.begin() as conn:
         conn.execute(table.update().values(deleted_at=datetime(2026, 1, 3)))
     with pytest.raises(OneCRevisionError):
-        one_c.ensure_current_revision("revision-test", "2026-01-02T00:00:00")
+        one_c.ensure_current_revision("revision-test", changed.isoformat(), kind)
     db.dispose()
 
 
